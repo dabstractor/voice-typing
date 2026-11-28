@@ -178,6 +178,46 @@ never resends.
 
 ```bash
 cd integrations/pi
-timeout 180 npm test            # shared vectors + client laws + S1 wrapper/smoke + real-socket smoke
+timeout 180 npm test            # shared vectors + client laws + S1 wrapper/smoke + real-socket smoke + S3 target/guard
 timeout 120 npx tsc --noEmit -p .   # the type gate
 ```
+
+## Target pinning, context opt-out and target-loss triggers (P1.M2.T1.S3)
+
+At an explicit Start the pinned-target guard snapshots the ACTUAL editor in one
+synchronous turn — identity (reference), revision, caret, supported mode — and
+derives the §4.8.1 A context seed: the newest ≤ 4 KiB pre-caret UTF-8 suffix
+across lines (`getLines()` joined with `\n` plus the caret line's `[0, col)`
+slice, truncated on a code-point boundary by `protocol.truncateUtf8`).
+
+- **Eligibility (fail closed, refuse visibly, never fall back).** A Start is
+  refused with ONE concise reason — paste-marker segment pending, active
+  selection, unsupported mode (only Pi's prompt editor is supported), missing
+  `getLines`/`getCursor` on the actual instance, or an unmounted/replaced slot —
+  and NOTHING is written to the socket. `getExpandedText()` is used only as a
+  paste-marker eligibility signal, never as an offset space.
+- **Context opt-out.** `send_context:false` (per the §4.8.1 A option) still pins
+  the target but seeds `""`; whitespace-only drafts seed `""` too (the daemon
+  reports `context_seeded:false`). The seed is never logged and never includes
+  selection, after-caret text, history, or terminal output; nothing is mutated
+  to gather it.
+- **Target-loss triggers (revoke BEFORE delegation/mutation, sticky).** Every
+  one of these marks the checkpoint invalid FIRST (`client.lost()` — local
+  delivery dead synchronously), then the user's input/action proceeds byte-
+  unchanged: a user key, the external-editor chord (`app.editor.external` as
+  resolved by the KEYBINDINGS matcher — remaps included — intercepted before
+  the base/matcher dispatch), any external edit (including edit-and-return
+  where text+caret end at the pinned state), a caret move (keyboard or a
+  caret-positioning mouse fall-through), a paste marker appearing, submit,
+  a selection or mode change, slot replacement (`Mount.valid()` false),
+  `session_shutdown`, and client end/loss. Only the own-mutation bracket
+  (S4's verified splice) is exempt; only a re-pin after a verified edit
+  advances the checkpoint, once. Revocation never un-revokes — a new explicit
+  Start builds a fresh guard; on a guard that lost its target, `pin()` refuses.
+
+Modules: `src/target.ts` (checkpoint contract, `pinTarget`, `readContextSeed`,
+`isCheckpointLive`, pure `eligibilityOf`), `src/guard.ts` (`TargetGuard`:
+pin/revoke/assertLive + own-mutation bracket). S1's factory/mount composition
+is untouched; S2's client is untouched (only session.ts's Start path and
+loss/shutdown callbacks were wired to the guard).
+

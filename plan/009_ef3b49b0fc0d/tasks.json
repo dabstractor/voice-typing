@@ -664,7 +664,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S3",
                   "title": "Pin the live Pi target and revoke before mutation",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S1",
@@ -689,7 +689,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S4",
                   "title": "Splice and verify one undoable Pi final",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T3.S2",
@@ -713,7 +713,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S5",
                   "title": "Expose editor-local Pi actions and opt-in installation",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T5.S2",

@@ -63,6 +63,11 @@ export class VoiceEditor extends CustomEditor {
 	 * Genuine `Editor` bases (the default editor / another CustomEditor) keep their hook
 	 * surface for S3/S4 chaining; the type is the factory's EditorComponent contract. */
 	readonly base: EditorComponent | undefined;
+	/** The app keybindings manager (S3: the remap-aware matcher source —
+	 * voiceKeybindings.matches(data, "app.editor.external") recognizes an
+	 * external-editor chord, remaps included; named to avoid the base's
+	 * private `keybindings`). */
+	readonly voiceKeybindings: KeybindingsManager;
 	/** Fires for every keystroke the editor handles (smoke: a typed key reaches THE mounted
 	 * editor — a second connection/frame source would mean an orphan). */
 	onKeyObserved: ((data: string) => void) | null = null;
@@ -70,6 +75,12 @@ export class VoiceEditor extends CustomEditor {
 	onTextChanged: ((text: string) => void) | null = null;
 	/** Fires for editor-local invocation surface activations (pointer control). */
 	onVoiceAction: ((action: VoiceAction, source: "pointer") => void) | null = null;
+	/** Fires for submit activations BEFORE the app's submit chain (S3: revoke-
+	 * before-submit; the app handler still runs afterward). */
+	onSubmitObserved: ((text: string) => void) | null = null;
+	/** Fires AFTER the base applied keyboard input or a caret-positioning mouse
+	 * fall-through (S3: caret-move/paste detection at the settled observation). */
+	onInputSettled: (() => void) | null = null;
 	/** Monotonic text revision — bumped on every change event (S3 pins this on the live target). */
 	revision = 0;
 	/** Keystrokes handled through this wrapper (diagnostics + smoke no-orphan proof). */
@@ -87,6 +98,7 @@ export class VoiceEditor extends CustomEditor {
 	) {
 		super(tui, theme, keybindings, options);
 		this.base = options.base;
+		this.voiceKeybindings = keybindings;
 		const self = this;
 		// CRITICAL: the app reassigns these AFTER the factory returns — intercept the property
 		// so assignments chain (ours first, then the app's/previous handler), never clobber.
@@ -106,7 +118,8 @@ export class VoiceEditor extends CustomEditor {
 			configurable: true,
 			enumerable: true,
 			get: () => (text: string) => {
-				self._appOnSubmit?.(text); // preserve the app/previous chain (S3 hooks here)
+				self.onSubmitObserved?.(text); // S3 revokes BEFORE the app chain
+				self._appOnSubmit?.(text); // preserve the app/previous chain
 			},
 			set: (fn: SubmitHandler | undefined) => {
 				self._appOnSubmit = fn;
@@ -115,11 +128,14 @@ export class VoiceEditor extends CustomEditor {
 	}
 
 	/** Pure pass-through — we consume ZERO keys (app keybindings + text editing stay native;
-	 * editor_apis.md + CustomEditor key points). Only observes. */
+	 * editor_apis.md + CustomEditor key points). Only observes: pre-input (onKeyObserved),
+	 * then delegate, then settle (onInputSettled) — S3's revoke-before-delegation lives in
+	 * that first observation. */
 	override handleInput(data: string): void {
 		this.keyStrokeCount++;
 		this.onKeyObserved?.(data);
 		super.handleInput(data);
+		this.onInputSettled?.();
 	}
 
 	/** Pointer control on the top-border row (public Editor.handleMouse surface — component-
@@ -137,7 +153,9 @@ export class VoiceEditor extends CustomEditor {
 				return undefined;
 			}
 		}
-		return super.handleMouse(event);
+		const result = super.handleMouse(event);
+		if (result === undefined) this.onInputSettled?.(); // caret-positioning fall-through
+		return result;
 	}
 
 	/** Map a component-local column on the border row to a voice action (or null). */

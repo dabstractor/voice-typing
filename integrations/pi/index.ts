@@ -20,12 +20,15 @@ import type { Editor, EditorComponent, EditorTheme, TUI } from "@earendil-works/
 import { VoiceEditor, type VoiceAction } from "./editor.ts";
 import { SocketPeerRuntime, xdgControlSocketPath, type EditorRuntime } from "./runtime.ts";
 import {
+	currentVoiceClient,
 	ensureVoiceClient,
 	releaseVoiceClient,
 	runVoiceAction,
 	setNotifySink,
+	setTargetGuardFactory,
 	wireVoiceActions,
 } from "./session.ts";
+import { TargetGuard } from "./src/guard.ts";
 
 /** Mirrors the app's internal EditorFactory (not re-exported at the package root):
  * (tui, theme, keybindings) => EditorComponent (docs/extensions.md:3165-3173). */
@@ -77,6 +80,21 @@ function mountEditor(ctx: ExtensionContext): void {
 			base: base as Editor | undefined,
 		});
 		state.mounted = editor;
+		// P1.M2.T1.S3: the pinned-target guard factory — EVERY explicit Start
+		// builds a FRESH guard over THIS editor instance (a revoked guard never
+		// resurrects; sticky). The mount adapter reads module state, so slot
+		// replacement/unmount flips validity without resnapshotting.
+		setTargetGuardFactory(() => {
+			return new TargetGuard({
+				mount: {
+					instance: () => state.mounted,
+					checkMounted: () => state.mounted === editor,
+					valid: () => state.mounted === editor && !state.unsupported,
+				},
+				editor,
+				client: () => currentVoiceClient(),
+			});
+		});
 		editor.onKeyObserved = (data) => {
 			// Smoke/no-orphan telemetry: one frame per keystroke from THE mounted editor only.
 			if (state.runtime?.connected) {
@@ -157,8 +175,9 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 		const rt = state.runtime;
 		state.runtime = null;
 		rt?.close();
-		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (no loss on shutdown)
+		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (revokes the pinned target: shutdown)
 		state.mounted = null;
+		setTargetGuardFactory(null); // P1.M2.T1.S3: this wave's target factory is gone
 		// NOTE: `unsupported` is intentionally sticky across waves; a /reload re-evaluates
 		// this module (fresh state) so a reload can legitimately retry the mount.
 	});

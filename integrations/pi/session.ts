@@ -16,6 +16,8 @@ import { NativeSessionClient } from "./native-client.ts";
 import { connectNativeSocket } from "./net-transport.ts";
 import { xdgControlSocketPath } from "./runtime.ts";
 import type { EndReason } from "./protocol.ts";
+import type { TargetGuard } from "./src/guard.ts";
+import { describeRefusal } from "./src/target.ts";
 
 /** Structural command host (S1's ExtensionAPI surface this module touches). The handler
  * returns Promise<void> — the real RegisteredCommand shape (public type). */
@@ -52,13 +54,28 @@ function notifyUser(msg: string, level: NotifyLevel = "info"): void {
 	else console.log(msg);
 }
 
-/** The §4.8.1 A context source (the newest pre-caret editor text). S2 ships the neutral
- * "" default — the daemon then reports context_seeded=false/context_reason=empty; S3/S4
- * refine this to the live draft. Injectable, never read from anywhere else. */
-let contextSource: () => string = () => "";
+/** The pinned-target guard factory (P1.M2.T1.S3): index.ts installs it when the
+ * editor mounts; EVERY explicit Start builds a FRESH guard (a revoked guard
+ * never resurrects — sticky). Null ⇒ Start refuses (no editor target), never
+ * falls back to global delivery. */
+let targetGuardFactory: (() => TargetGuard) | null = null;
+/** The guard from the MOST RECENT Start — the live target's guard (client
+ * loss/shutdown and S4 route through it). */
+let currentTarget: TargetGuard | null = null;
 
-export function setContextSource(fn: () => string): void {
-	contextSource = fn;
+export function setTargetGuardFactory(fn: (() => TargetGuard) | null): void {
+	targetGuardFactory = fn;
+	currentTarget = null;
+}
+
+/** The guard pinned by the most recent Start (null before any Start). */
+export function currentTargetGuard(): TargetGuard | null {
+	return currentTarget;
+}
+
+function makeTargetGuard(): TargetGuard | null {
+	if (targetGuardFactory === null) return null;
+	return targetGuardFactory();
 }
 
 /** The production clock (real timers — tests inject a fake into the client directly). */
@@ -133,9 +150,12 @@ export function ensureVoiceClient(): NativeSessionClient | null {
 			notifyUser("voice-typing: finishing…");
 		},
 		onEnded: (end) => {
+			// P1.M2.T1.S3: the pinned target dies with the session (sticky).
+			currentTargetGuard()?.revoke("client_lost");
 			notifyUser(endMessage(end, client?.id ?? ""), "info");
 		},
 		onLoss: (reason) => {
+			currentTargetGuard()?.revoke("client_lost");
 			notifyUser(lossMessage(reason, client?.id ?? ""), "warning");
 		},
 		onRejected: (code) => {
@@ -155,8 +175,10 @@ export function ensureVoiceClient(): NativeSessionClient | null {
 	return client;
 }
 
-/** Idempotent release (session_shutdown). Fires no loss — a shutdown is not a failure. */
+/** Idempotent release (session_shutdown). Fires no loss — a shutdown is not a failure.
+ * P1.M2.T1.S3: the pinned target is invalidated FIRST (sticky, idempotent). */
 export function releaseVoiceClient(): void {
+	currentTargetGuard()?.revoke("shutdown");
 	if (client !== null) client.close();
 	client = null;
 }
@@ -168,6 +190,7 @@ export function releaseVoiceClient(): void {
 export function runVoiceAction(
 	action: "start" | "stop" | "cancel",
 	source?: string,
+	opts?: { sendContext?: boolean },
 ): { notify: string; sent: boolean } {
 	void source; // the editor-local vs command route — same native surface (S5 may differentiate)
 	let c = ensureVoiceClient();
@@ -188,7 +211,24 @@ export function runVoiceAction(
 		if (c.state !== "idle") {
 			return { notify: `voice-typing: already ${c.state} — stop first`, sent: false };
 		}
-		void c.start({ context: contextSource() }); // failures surface via onLoss/onRejected
+		// P1.M2.T1.S3: the guard-gated Start — pin the live target in ONE turn;
+		// a refusal is surfaced visibly and NOTHING is written to the socket (no
+		// global-delivery fallback exists).
+		const guard = makeTargetGuard();
+		if (guard === null) {
+			const line =
+				"voice-typing: no mounted editor target — dictation starts from the editor's [start] control";
+			notifyUser(line, "warning");
+			return { notify: line, sent: false };
+		}
+		const pinned = guard.pin({ sendContext: opts?.sendContext });
+		if (!pinned.ok) {
+			const line = `voice-typing: dictation refused here — ${describeRefusal(pinned.reason)}; nothing was armed (no global fallback)`;
+			notifyUser(line, "warning");
+			return { notify: line, sent: false };
+		}
+		currentTarget = guard; // adopted ONLY once actually pinned (loss routes hit the live target)
+		void c.start({ context: pinned.context }); // failures surface via onLoss/onRejected
 		return { notify: "voice-typing: starting dictation…", sent: true };
 	}
 	if (c.state === "idle") {

@@ -25,6 +25,7 @@
     "net-transport.ts",
     "native-client.ts",
     "session.ts",
+    "src/**/*.ts",
     "test/**/*.ts"
   ]
 }
