@@ -315,35 +315,89 @@ The module defines `VoiceTypingStarting` / `VoiceTypingListening` /
 defines them). Labels: `🎙 Starting` → `🎙 Listening` → `🎙 Finishing` → `""` on
 every termination. No transcript is ever shown.
 
+### Setup — `require("voice_typing").setup{ … }` (P1.M3.T2.S2)
+
+One call builds ONE actions controller (`actions.new`) and wires every entry
+point to it: the Lua API, the `:VoiceTyping` command, the `<Plug>` hooks and
+the `VimLeavePre` teardown. `setup{}` binds **no user key** — only the four
+`<Plug>` definitions (`Toggle`, `Start`, `Stop`, `Cancel`, each in normal AND
+insert mode). Calling `setup` again is idempotent: teardown-then-rebuild, and
+a still-active generation is stopped gracefully first so old-generation
+closures can never splice into the new one.
+
+```lua
+-- the whole default surface (command + plugs + statusline indicator):
+require("voice_typing").setup{}
+
+-- with your own keys, and no statusline UI (you drive it via deps.callbacks):
+require("voice_typing").setup{
+  mappings = {                                  -- opt-in Start/Stop dispatcher keys
+    { mode = "i", lhs = "<M-d>", desc = "Start/stop dictation" },
+  },
+  statusline = false,
+}
+```
+
+The module API routes through the same controller:
+`local vt = require("voice_typing"); vt.setup{}; vt.start(); vt.state();
+vt.stop(); vt.cancel()` — calling any of them before `setup` raises a clear
+error, and `vt.teardown()` removes ONLY what `setup` created (its mappings,
+plugs, the command it registered, the augroup) and closes the session.
+
+| `setup` option | Default | Meaning |
+|---|---|---|
+| `mappings` | `{}` | array of `{ mode, lhs, desc }` bound to the Start/Stop dispatcher (`toggle.register`) |
+| `deps` | `{}` | injected into `actions.new(deps)`: `client_factory(spec)`, `socket_path`, `warn`, `callbacks` (`on_start` / `on_end` / `on_loss` / `on_error` / `on_refused`), `client_deps` (e.g. `transport_factory`), `splice_deps`, `api`, `vim`, pin opts (`send_context`, `excluded_ft`, `paste_marker`, `session_id`) |
+| `command` | `true` | register `:VoiceTyping start\|stop\|cancel` — with `force = false`: a foreign `:VoiceTyping` is warned about once and never overwritten or deleted |
+| `plugs` | `true` | define the four `<Plug>` hooks (Lua callbacks) |
+| `statusline` | `true` | feed `statusline.callbacks()` into the client (fan-out lives in `actions.lua` — explicit per callback, never a `tbl_extend`) |
+
+### The `:VoiceTyping` command
+
+`start` / `stop` / `cancel` (one required argument; anything else prints the
+usage). `start` refuses visibly outside an eligible Insert-mode target —
+in Normal and from the command line it warns and pins nothing, ever.
+
 ### Opt-in mappings — there are NO default bindings
 
 ```lua
-local actions = ... -- S4 actions.lua: { start, stop, state }
-local toggle = require("voice_typing.toggle")
+local vt = require("voice_typing")
 
--- 1) register exactly the mappings you want (empty table / nil binds nothing):
-local bound = toggle.register(actions, { { mode = "i", lhs = "<C-g>" } })
--- vim.keymap.del them again with:  toggle.unregister(bound)
+-- 1) the four <Plug> hooks (defined in n AND i; Start/Stop/Cancel are Lua
+--    callbacks, Toggle is the start/stop dispatcher):
+vim.keymap.set("i", "<M-d>", "<Plug>VoiceTypingToggle", { remap = true })
+vim.keymap.set("i", "<M-s>", "<Plug>VoiceTypingStop", { remap = true })
 
--- 2) or bind keys yourself to the plug (defined in n AND i):
-vim.keymap.set("i", "<C-g>", "<Plug>VoiceTypingToggle", { remap = true })
+-- 2) Stop from Insert via a <Cmd> mapping is equally Insert-safe:
+vim.keymap.set("i", "<M-s>", "<Cmd>VoiceTyping stop<CR>", { silent = true })
+
+-- 3) or bind raw dispatcher mappings through setup (see `mappings` above);
+--    `toggle.register(actions, mappings)` / `toggle.unregister(bound)` remain
+--    available for hand-rolled wiring.
 ```
 
-`<Plug>VoiceTypingToggle` is defined in both normal and insert mode — `<Plug>`
-maps are per-mode, and an `inoremap` to a plug missing in `i` would insert the
-rhs literally. The dispatcher never calls `cancel()` (on the v1 wire cancel
-ENDS the session) and never inspects the editor: `actions.start()` refuses
-non-Insert targets with a visible reason.
+**Insert eligibility (read this before binding Stop keys).** `actions.start()`
+pins the CURRENT Insert-mode buffer and refuses everywhere else with one
+visible warning — including from Normal and the command line (the n-mode
+`<Plug>VoiceTypingStart` exists only so an `nnoremap` to it does not insert
+the rhs literally). Stop during Insert MUST go through a Lua callback or a
+`<Cmd>…<CR>` mapping: both run without leaving Insert. Typing a literal `:`
+leaves Insert first — the guard's `InsertLeave` revoke fires and the session
+is lost before the command runs. That guard is deliberate (unconfirmed text
+stays recoverable via `voicectl recover`); it is NOT relaxed for mappings.
 
-### Wiring (S4)
+### Wiring
 
-`require("voice_typing.statusline").callbacks()` returns one table
-(`on_state`/`on_listening`/`on_finishing`/`on_ended`/`on_loss`/`on_error`; NO
-`on_offer` — transcript never reaches status). S4's setup merges it into
-`client.new({ callbacks = vim.tbl_extend("keep", statusline.callbacks(), other) })`
-and calls `toggle.register(actions, opts.mappings)` / `toggle.register_plug(actions)`.
-Until S4 lands, the modules stand alone on a duck-typed
-`actions = { start, stop, state }` contract.
+`require("voice_typing.statusline").callbacks()` returns the statusline's
+client-callback table (`on_state`/`on_listening`/`on_finishing`/`on_ended`/
+`on_loss`/`on_error`; NO `on_offer` — the transcript never reaches status).
+`setup` hands it to `actions.new` as `statusline_callbacks`, and
+`actions.lua` fans it out explicitly per callback alongside the controller's
+handlers and your `deps.callbacks` — nothing is `tbl_extend`ed, so a duplicate
+name can never silently drop the UI or your cleanup. Your lifecycle callbacks
+(`on_start`/`on_end`/`on_loss`/`on_error`/`on_refused`) ride `deps.callbacks`;
+`on_offer` has no user hook by design (splice ownership is the controller's
+alone).
 
 Verified against **nvim v0.12.6** (headless `--clean`). The guarded runtime case
 in `tests/ui_test.lua` proves the `%{v:lua.require'voice_typing.statusline'.render()}`

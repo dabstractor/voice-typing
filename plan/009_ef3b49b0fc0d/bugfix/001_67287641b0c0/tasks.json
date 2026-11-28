@@ -209,7 +209,7 @@
               "type": "Task",
               "id": "P1.M3.T2",
               "title": "Ship the Neovim native action and setup surface",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Compose existing Lua building blocks into a usable, independently installable adapter with one verified undoable edit per offer and no default key ownership.",
               "subtasks": [
                 {
@@ -234,7 +234,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T2.S2",
                   "title": "Expose Neovim setup, Lua actions, command and opt-in plugs (BUG-004)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T2.S1"

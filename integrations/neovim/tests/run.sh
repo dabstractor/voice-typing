@@ -45,6 +45,9 @@ timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/ui_test.lua || status=
 echo "== Level 2e: actions controller suite (P1.M3.T2.S1) =="
 timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/actions_test.lua || status=1
 
+echo "== Level 2f: setup/command/plugs surface suite (P1.M3.T2.S2) =="
+timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/setup_test.lua || status=1
+
 echo "== Level 3: real pipe suite =="
 SOCK="$PWD/tests/.pipe_test.sock"
 rm -f "$SOCK"

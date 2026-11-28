@@ -100,4 +100,49 @@ function M.register_plug(actions)
   return true
 end
 
+-- ---------------------------------------------------------------------------
+-- P1.M3.T2.S2 (BUG-004): the remaining opt-in <Plug> hooks — Start/Stop/Cancel,
+-- defined in "n" AND "i" via LUA CALLBACKS. Insert-safety: a callback RHS (or a
+-- <Cmd>…<CR> user mapping) runs WITHOUT leaving Insert, so Stop during Insert
+-- never fires InsertLeave → the guard's revoke → loss. A TYPED
+-- ":VoiceTyping stop<CR>" WOULD leave Insert first — that is by design and is
+-- exactly why these plugs are callbacks (guard.lua's InsertLeave revoke is NOT
+-- relaxed for mappings). The n-mode Start exists so an nnoremap to it does not
+-- insert the rhs literally — from Normal it refuses visibly (actions.start()'s
+-- pin-first rule); it never arms globally.
+-- ---------------------------------------------------------------------------
+
+local PLUG_ACTIONS = {
+  { plug = "<Plug>VoiceTypingStart", call = "start",
+    desc = "Voice typing: start dictation (Insert-mode target)" },
+  { plug = "<Plug>VoiceTypingStop", call = "stop",
+    desc = "Voice typing: stop (finish utterance)" },
+  { plug = "<Plug>VoiceTypingCancel", call = "cancel",
+    desc = "Voice typing: cancel dictation" },
+}
+
+-- Define <Plug>VoiceTypingStart/Stop/Cancel in "n" AND "i", each bound to a Lua
+-- callback over ONE actions instance. Returns the OWNED list for
+-- unregister_plugs() (setup tracks it; teardown deletes only these).
+function M.register_plug_actions(actions)
+  local owned = {}
+  for _, def in ipairs(PLUG_ACTIONS) do
+    for _, mode in ipairs({ "n", "i" }) do
+      vim.keymap.set(mode, def.plug, function()
+        actions[def.call]()
+      end, { silent = true, desc = def.desc })
+      owned[#owned + 1] = { mode = mode, lhs = def.plug }
+    end
+  end
+  return owned
+end
+
+-- Remove exactly what register_plug_actions() returned (idempotent via pcall).
+-- A foreign mapping on any other lhs is never touched.
+function M.unregister_plugs(owned)
+  for _, p in ipairs(owned or {}) do
+    pcall(vim.keymap.del, p.mode, p.lhs)
+  end
+end
+
 return M
