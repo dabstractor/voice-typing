@@ -392,18 +392,27 @@ class NativeEndState:
 
 MAX_RECOVERY_REPLY_BYTES: int = 7 << 20  # §4.8.1 C — escaped JSON line INCLUDING '\n' (code constant, NOT config)
 
+# BUG-001 / P1.M2.T1.S2: the legacy `session` reply's OWN bound — the SECOND compatibility reply
+# (with editor-recover) that exceeds the 32 KiB live-frame cap. Same 7 MiB value (escaped JSON line
+# INCLUDING '\n'): a completed session holds ≤ 1 MiB UTF-8 (session_recovery._MAX_SESSION_BYTES) and
+# C0 escapes expand a byte at most 6× (\u00XX), so ~6.01 MiB is the largest legitimate line. Named
+# separately so the two compatibility replies can diverge without touching each other. Code constant,
+# NOT config. P1.M2.T1.S3 binds ctl's session reader to THIS same limit.
+MAX_SESSION_REPLY_BYTES: int = MAX_RECOVERY_REPLY_BYTES
+
 _RECOVER_KEYS = frozenset({"cmd", "id"})  # the ONLY keys an editor-recover request may carry
 
 
 def _encode_reply_line(reply: dict) -> bytes:
-    """P1.M1.T5.S1: the recovery reply's OWN line encoding — escaped JSON + '\\n'.
+    """The COMPATIBILITY replies' OWN line encoding — escaped JSON + '\\n' (BUG-001/§4.8.1 C).
 
     NOT editor_protocol.encode_line: that encoder is bounded by MAX_FRAME_BYTES (32 KiB)
-    for LIVE frames. §4.8.1 C bounds the recovery reply separately at
-    MAX_RECOVERY_REPLY_BYTES (7 MiB, newline included), encoded with ensure_ascii=False.
-    Defence-in-depth: worst-case escaping is 6× (a 1-byte control char -> the 6-byte
-    \\u00XX sequence) and the store caps text at 1 MiB UTF-8, so the largest reply the
-    default store can produce is ~6.01 MiB < 7 MiB."""
+    for LIVE frames. TWO replies use THIS encoder instead — the native `editor-recover`
+    reply (§4.8.1 C, bounded at MAX_RECOVERY_REPLY_BYTES) and the legacy `session` reply
+    (BUG-001, bounded at MAX_SESSION_REPLY_BYTES) — both 7 MiB, newline included, encoded
+    with ensure_ascii=False. Defence-in-depth: worst-case escaping is 6× (a 1-byte control
+    char -> the 6-byte \\u00XX sequence) and the store caps text at 1 MiB UTF-8, so the
+    largest reply the default store can produce is ~6.01 MiB < 7 MiB."""
     return (json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -4997,6 +5006,14 @@ class ControlServer:
         response line: an empty line is just malformed JSON, and silence would hang a client
         forever on this timeout-less socket (the exact AGENTS.md wedge-hazard class).
 
+        BUG-001 / P1.M2.T1.S2: TWO replies carry their OWN bound, beyond the 32 KiB live-frame
+        limit — editor-recover (MAX_RECOVERY_REPLY_BYTES) and session (MAX_SESSION_REPLY_BYTES),
+        both 7 MiB escaped-JSON incl. LF via _encode_reply_line + the 2 s whole-write cap
+        (send_line_capped — never an uncapped sendall). A session reply additionally CLOSES the
+        connection on a capped/failed write (a later reply stacked behind a half-sent line would
+        be parsed as the continuation of a malformed frame), while a SUCCESSFUL session reply
+        keeps the generic lockstep below (status → session → status on ONE connection).
+
         Reads via editor_protocol.FrameReader: a 32 KiB byte bound PER FRAME INCLUDING the newline,
         enforced while reading raw bytes (before any unbounded buffering — PRD §4.8.1 B). An
         oversized frame gets ONE "frame too large (max 32768 bytes)" reply, then the reader resyncs
@@ -5095,6 +5112,28 @@ class ControlServer:
                     if not sent:
                         logger.debug("native recover: write capped or failed bytes=%d", len(line))
                     continue  # one reply per request (BUG-005 contract preserved)
+                # BUG-001 / P1.M2.T1.S2: the legacy `session` reply is the SECOND response with its
+                # own bound (MAX_SESSION_REPLY_BYTES — 7 MiB incl. newline, NOT the 32 KiB live-frame
+                # cap): a completed session may hold up to 1 MiB UTF-8, escaping to at most ~6 MiB on
+                # the wire. Same discipline as editor-recover (_encode_reply_line + the 2 s whole-write
+                # cap — never an uncapped sendall), with ONE difference: a capped/failed write CLOSES
+                # this connection (`break` → the finally below closes wfile + conn), because a later
+                # reply written behind a half-sent line would be parsed by the client as the
+                # continuation of a malformed frame. A successful reply keeps the generic lockstep.
+                if isinstance(peek, dict) and peek.get("cmd") == "session":
+                    line = _encode_reply_line(response)
+                    if len(line) > MAX_SESSION_REPLY_BYTES:  # ACTUAL encoded bytes incl. LF; impossible for a legitimate snapshot
+                        wfile.write(encode_line({"ok": False, "error": "session reply too large"}))
+                        wfile.flush()
+                        continue  # a normal small error; the connection stays generic
+                    try:
+                        sent = send_line_capped(conn, line)
+                    except OSError:
+                        sent = False
+                    if not sent:
+                        logger.debug("session reply: write capped or failed bytes=%d", len(line))  # codes/counts only
+                        break  # CLOSE: never stack a later reply behind partial bytes
+                    continue  # success ⇒ the connection stays generic (one reply per request)
                 wfile.write(encode_line(response))
                 wfile.flush()  # CRITICAL: makefile("w") buffers; flush every reply
                 if response.get("shutting_down"):
