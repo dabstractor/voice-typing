@@ -221,3 +221,51 @@ pin/revoke/assertLive + own-mutation bracket). S1's factory/mount composition
 is untouched; S2's client is untouched (only session.ts's Start path and
 loss/shutdown callbacks were wired to the guard).
 
+## Splice verification — one undoable final (P1.M2.T1.S4)
+
+A `final` offer is spliced and verified in ONE synchronous UI turn
+(`src/splice.ts:applySplice`): re-check the pinned checkpoint, compute the §C
+padding from the adjacent Unicode scalars (the code-point mirror of the Python
+`splice_padding` oracle — the shared `tests/fixtures/editor_v1.json` pad
+vectors are the oracle), make EXACTLY ONE `insertTextAtCursor` call, verify
+the ENTIRE resulting text and caret by read-back, advance the checkpoint
+ONCE, refresh rendering, and only then `ack(seq)` — ack is LAST and exactly
+once.
+
+- **Undo.** One insert = one undo snapshot: the final appears as a single
+  undo step, the user's words around it are untouched, and `undo()` restores
+  the exact pre-splice text and caret. Whole-buffer setters, simulated paste
+  and caret re-placement are forbidden on this path (the test fixture makes
+  them throw). Real-editor Undo qualification is T10c (P1.M2.T3.S2); the
+  unit fixture models pi-tui's semantics by contract, not by source.
+- **Refusals before mutation.** Payloads the primitive cannot insert
+  byte-exactly are refused with ZERO editor calls and the offer is
+  `lost()`ed — never acked, never "cleaned up" adapter-side: C0/C1 controls
+  (incl. CR, LF, TAB), U+2028/2029, lone surrogates, or a caret that no
+  longer addresses an existing line/col.
+- **Uncertainty revokes.** Any mismatch between the read-back and the exact
+  prediction (text, UTF-16 caret, or the neighbours on the caret line), a
+  thrown insert, a failed re-pin, or an `ack()` refusal ⇒ ONE concise
+  warning + revoke — NO retry, NO undo, NO compensating rewrite. A thrown
+  mutation whose read-back EXACTLY matches is `applied` (the read-back alone
+  decides). Comparisons are code-point exact; never NFC/NFD-folded.
+- **No replay.** `ack(seq)` is called exactly once, only for the outstanding
+  seq, only after a verified edit; a false ack warns and revokes
+  (`client_lost`) — the daemon retains the recoverable recognition and the
+  operator recovers via `voicectl recover <id>`.
+- **Outcome contract** (`SpliceOutcome`): `applied` (verified + acked, with
+  the final UTF-16 caret) · `zero_diff` (empty text: acked, no mutation) ·
+  `refused` (`not_insertable` | `caret_out_of_range` | `re_pin_failed`) ·
+  `uncertain` (revoked, no ack) · `revoked` (checkpoint not live at offer
+  time). The S3 revocation vocabulary gained the three splice reasons
+  (`not_insertable`, `caret_out_of_range`, `uncertain`) additively; no S3
+  behavior changed.
+
+Modules: `src/splice.ts` (`splicePadding`, `isInsertableExactly`,
+`utf16Len`, `planSplice`, `applySplice`), `test/mock-editor.ts` (the editor
+fixture: UTF-16 cols, one undo snapshot per programmatic op, call counters,
+whole-buffer setter throws), `test/splice.test.ts` (the full contract
+matrix). session.ts's `onOffer` routes through `applySplice` with the live
+guard, the bound client ack, `ctx.ui.notify` warnings and the mounted
+editor's `tui.requestRender()`; Start/Stop/cancel paths are untouched.
+

@@ -689,7 +689,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S4",
                   "title": "Splice and verify one undoable Pi final",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T3.S2",

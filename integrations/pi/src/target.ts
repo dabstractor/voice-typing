@@ -35,7 +35,9 @@ export type RefusalReason =
 
 /** Why a pinned target stopped being live. Every reason is sticky (see
  * TargetGuard): the checkpoint never comes back; only a new explicit Start
- * re-pins. */
+ * re-pins. The last three are S4's splice outcomes (P1.M2.T1.S4, additive —
+ * no S3 behavior change): an unsplicable offer or an unverified splice
+ * revokes, never compensates. */
 export type RevocationReason =
 	| "user_input"
 	| "edit"
@@ -48,7 +50,10 @@ export type RevocationReason =
 	| "replaced"
 	| "mode_change"
 	| "shutdown"
-	| "client_lost";
+	| "client_lost"
+	| "not_insertable"
+	| "caret_out_of_range"
+	| "uncertain";
 
 /** The pinned target. `editor` is compared by REFERENCE identity to the live
  * instance; `revision` is the wrapper's change counter at pin time (advanced

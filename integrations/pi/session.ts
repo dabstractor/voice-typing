@@ -18,6 +18,7 @@ import { xdgControlSocketPath } from "./runtime.ts";
 import type { EndReason } from "./protocol.ts";
 import type { TargetGuard } from "./src/guard.ts";
 import { describeRefusal } from "./src/target.ts";
+import { applySplice, type SpliceEditor } from "./src/splice.ts";
 
 /** Structural command host (S1's ExtensionAPI surface this module touches). The handler
  * returns Promise<void> — the real RegisteredCommand shape (public type). */
@@ -66,6 +67,16 @@ let currentTarget: TargetGuard | null = null;
 export function setTargetGuardFactory(fn: (() => TargetGuard) | null): void {
 	targetGuardFactory = fn;
 	currentTarget = null;
+}
+
+/** The render refresh used by S4's verified splice (P1.M2.T1.S4): index.ts
+ * binds it to the mounted editor's tui.requestRender() when the editor mounts
+ * (the factory closure is the ONLY place the TUI is reachable — the ctx
+ * invalidate() surface is a documented no-op after programmatic edits). */
+let spliceRender: (() => void) | null = null;
+
+export function setSpliceRender(fn: (() => void) | null): void {
+	spliceRender = fn;
 }
 
 /** The guard pinned by the most recent Start (null before any Start). */
@@ -143,9 +154,27 @@ export function ensureVoiceClient(): NativeSessionClient | null {
 					: `voice-typing: listening${info.contextReason ? ` (context ${info.contextReason})` : ""}`,
 			);
 		},
-		// P1.M2.T1.S4's hook: splice/verify the offer against the live draft, then call
+		// P1.M2.T1.S4: splice/verify the offer against the live draft, then call
 		// client.ack(seq) ONLY after a verified native edit. S2 surfaces nothing here.
-		onOffer: () => {},
+		onOffer: (offer) => {
+			const guard = currentTargetGuard();
+			const cp = guard?.checkpoint;
+			if (!guard || !cp) {
+				// No live pinned target: nothing may be spliced and nothing acked
+				// (the ACK deadline revokes — delivery is already lost() by the
+				// revoke that cleared the checkpoint). One visible line.
+				notifyUser(
+					"voice-typing: a final arrived with no pinned target — delivery stopped",
+					"warning",
+				);
+				return;
+			}
+			applySplice(cp.editor as SpliceEditor, guard, offer, {
+				requestRender: () => spliceRender?.(),
+				warn: (msg) => notifyUser(msg, "warning"),
+				ack: (seq) => currentVoiceClient()?.ack(seq) === true,
+			});
+		},
 		onFinishing: () => {
 			notifyUser("voice-typing: finishing…");
 		},

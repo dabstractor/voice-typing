@@ -25,6 +25,7 @@ import {
 	releaseVoiceClient,
 	runVoiceAction,
 	setNotifySink,
+	setSpliceRender,
 	setTargetGuardFactory,
 	wireVoiceActions,
 } from "./session.ts";
@@ -80,6 +81,10 @@ function mountEditor(ctx: ExtensionContext): void {
 			base: base as Editor | undefined,
 		});
 		state.mounted = editor;
+		// P1.M2.T1.S4: the verified splice's render refresh — the factory closure
+		// is where the TUI instance lives (ctx invalidate() is a no-op after
+		// programmatic edits; tui.requestRender() is the proven surface).
+		setSpliceRender(() => tui.requestRender());
 		// P1.M2.T1.S3: the pinned-target guard factory — EVERY explicit Start
 		// builds a FRESH guard over THIS editor instance (a revoked guard never
 		// resurrects; sticky). The mount adapter reads module state, so slot
@@ -178,6 +183,7 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (revokes the pinned target: shutdown)
 		state.mounted = null;
 		setTargetGuardFactory(null); // P1.M2.T1.S3: this wave's target factory is gone
+		setSpliceRender(null); // P1.M2.T1.S4: this wave's render surface is gone
 		// NOTE: `unsupported` is intentionally sticky across waves; a /reload re-evaluates
 		// this module (fresh state) so a reload can legitimately retry the mount.
 	});
