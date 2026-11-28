@@ -10,6 +10,12 @@
 -- ONE visible on_loss. NO fallback of any kind — a loss is final: the session is never
 -- re-established and nothing is ever re-sent.
 --
+-- STOP VS CANCEL/LOST (PRD §4.8.1 B/C): stop is graceful finishing — the outstanding
+-- offer + ACK deadline survive and the daemon's drain offer surfaces like any next-seq
+-- final; cancel/lost revoke local delivery synchronously before the wire (also while
+-- finishing), escalate once, and never reopen. A stop-family call before the start
+-- frame is parked and applied right after editor-start.
+--
 -- SCHEDULED UI CALLBACKS (PRD §D): every callback dispatch goes through vim.schedule
 -- with a captured local generation that is RECHECKED at execution — "a transport close
 -- or abnormal terminal event invalidates any not-yet-executed UI callback". Terminal
@@ -103,6 +109,10 @@ function Client.new(deps)
     _outstanding = nil, -- the ONE outstanding offer's seq (nil = none)
     _delivery_disabled = false,
     _finishing_notified = false,
+    _start_frame_written = false, -- editor-start write succeeded (first physical frame sent)
+    _pending_stop_cmd = nil, -- a stop-family intent parked before the start frame ("stop"|"cancel"|"lost")
+    _escalated = false, -- cancel/lost already escalated while finishing (one max)
+    _starting_accepted = false, -- the `starting` handshake was consumed (at most once)
     _timers = { ping = nil, lease = nil, start_cap = nil, ack = nil },
   }, Client)
   if not self._set_timer or not self._clear_timer then
@@ -136,6 +146,10 @@ function Client:start(context_text)
   self._outstanding = nil
   self._delivery_disabled = false
   self._finishing_notified = false
+  self._start_frame_written = false
+  self._pending_stop_cmd = nil
+  self._escalated = false
+  self._starting_accepted = false
   self._transport = self._transport_factory()
   local handlers = {
     on_connected = function()
@@ -159,21 +173,24 @@ function Client:start(context_text)
   return true
 end
 
--- Graceful stop: the daemon drains (offerless — finals during the drain are dropped
--- here) and ends; the editor stays the sink.
+-- Graceful stop: the daemon drains the in-flight utterance and offers it (the editor
+-- stays the sink); the outstanding offer keeps its ACK window; ends with `ended(stopped)`
+-- after the verified splice ACKs.
 function Client:stop()
   self:_send_stop_cmd("stop")
 end
 
 -- Cancel: disable local delivery FIRST — synchronously clearing the outstanding offer
 -- (ack() for it is dead from this instant) — then write `cancel`. Late finals drop.
+-- Also while finishing (after a stop): at most one escalation frame; never reopens delivery.
 function Client:cancel()
   self:_send_stop_cmd("cancel")
 end
 
 -- Target lost (S2 calls this on live-target invalidation): disable delivery locally
 -- FIRST, then tell the daemon — a lost target is LOSS, never permission to send text
--- anywhere else.
+-- anywhere else. Also while finishing (after a stop): at most one escalation frame;
+-- never reopens delivery.
 function Client:lost()
   self:_send_stop_cmd("lost")
 end
@@ -302,21 +319,33 @@ function Client:_dispatch_event(ev)
   end
   local name = ev.event
   if name == "starting" then
-    if self._state ~= "starting" then
-      self:_revoke("event:starting-in-" .. self._state)
+    -- The legitimate handshake confirmation. From `finishing` it is accepted AT MOST ONCE
+    -- and only when OUR start frame was written (a Stop raced the daemon's start); a second
+    -- `starting` in any state is a protocol breach. No callback surface either way.
+    if self._state == "starting" then
+      if self._starting_accepted then
+        self:_revoke("event:starting-dup")
+        return
+      end
+      self._starting_accepted = true
+      return
+    elseif self._state == "finishing" and self._start_frame_written and not self._starting_accepted then
+      self._starting_accepted = true
       return
     end
-    return -- the handshake confirmation — no callback surface (S5 renders from listening)
+    self:_revoke("event:starting-in-" .. self._state)
+    return
   elseif name == "listening" then
-    -- ALSO valid from finishing: the daemon's arm can commit BEFORE it reads our stop
-    -- cmd — the event races the drain. The 30 s Start budget is spent either way, but
-    -- delivery stays disabled: no on_listening, no state re-engagement after the stop.
+    -- ALSO valid from finishing: the daemon's arm can commit BEFORE it reads our stop cmd —
+    -- the event races the drain. The 30 s Start budget is spent either way (start_cap
+    -- cleared), but a Stop'd client must NOT switch back to Listening or fire on_listening;
+    -- delivery stays enabled so the drain offer still surfaces.
     if self._state ~= "starting" and self._state ~= "finishing" then
       self:_revoke("event:listening-in-" .. self._state)
       return
     end
     self:_clear_slot("start_cap")
-    if not self._delivery_disabled then
+    if not self._delivery_disabled and self._state ~= "finishing" then
       self:_set_state("listening")
       local cb = self.cbs.on_listening
       if cb then
@@ -334,7 +363,7 @@ function Client:_dispatch_event(ev)
     self:_arm_lease() -- the lease renews from the LAST VALID pong (§4.8.1 B)
     return
   elseif name == "final" then
-    if self._delivery_disabled then return end -- stop/cancel/lost won: drop silently (no on_offer, ever)
+    if self._delivery_disabled then return end -- cancel/lost won: drop silently (no on_offer, ever; Stop still delivers the drain offer)
     if self._state ~= "listening" and self._state ~= "finishing" then
       self:_revoke("final:" .. self._state)
       return
@@ -389,12 +418,39 @@ function Client:_dispatch_event(ev)
   end
 end
 
--- --- stop-family: local invalidation precedes the wire ---
+-- --- stop-family: graceful finishing vs local invalidation (PRD §4.8.1 B/C) ---
+--
+-- STOP keeps the sink: the daemon drains the in-flight utterance and offers it as a
+-- normal next-seq `final`; the outstanding offer and its ACK deadline SURVIVE, valid
+-- drain offers keep surfacing (incl. server-initiated `finishing` from idle auto-stop),
+-- and the session ends `ended(stopped)` after the verified splice ACKs.
+--
+-- CANCEL/LOST invalidate LOCALLY FIRST — synchronously, BEFORE any wire write, also while
+-- already `finishing` (after a Stop): the outstanding offer + ACK window die at that
+-- instant, at most ONE terminal escalation frame is written, and delivery never reopens.
+--
+-- BEFORE THE START FRAME (the transport connect is async): a stop-family call is PARKED
+-- and applied right after editor-start is written — never as the first physical frame
+-- (the daemon classifies the owner route by the first frame). cancel/lost parked this way
+-- still disable delivery synchronously now.
 
 function Client:_send_stop_cmd(cmd)
-  if self._terminal or self._state == "finishing" then return end
-  self:_disable_delivery() -- synchronously clears the outstanding offer + its ACK deadline
-  self:_set_state("finishing")
+  if self._terminal or self._state == "idle" then return end -- nothing reserved / already over
+  if not self._start_frame_written then
+    -- connecting: nothing on the wire yet — park; cancel/lost invalidate synchronously regardless
+    if cmd ~= "stop" then self:_disable_delivery() end
+    self._pending_stop_cmd = self._pending_stop_cmd or cmd
+    return
+  end
+  if cmd == "stop" then
+    if self._state == "finishing" then return end -- idempotent; offer + ACK slot preserved
+    self:_set_state("finishing")
+  else
+    self:_disable_delivery() -- synchronous invalidation BEFORE the wire (also while finishing)
+    if self._state == "finishing" and self._escalated then return end -- one escalation max
+    self._escalated = (self._state == "finishing")
+    self:_set_state("finishing")
+  end
   local line, err = self:_encode_request({ cmd = cmd, id = self._id })
   if not line then
     self:_revoke("encode:stop-cmd") -- cannot happen — fail closed regardless
@@ -407,8 +463,9 @@ function Client:_send_stop_cmd(cmd)
   end)
 end
 
--- Kill local delivery NOW: no on_offer fires after this, and the outstanding offer's
--- ACK window is closed (a racing ack() gets false — the edit must not be trusted).
+-- Kill local delivery NOW (cancel/lost only — never called by stop()): no on_offer
+-- fires after this, and the outstanding offer's ACK window is closed (a racing ack()
+-- gets false — the edit must not be trusted).
 function Client:_disable_delivery()
   self._delivery_disabled = true
   self:_clear_slot("ack")
@@ -460,7 +517,7 @@ end
 -- --- start path (from the transport's connect callback) ---
 
 function Client:_on_connected(context_text)
-  if self._terminal then return end -- the connect raced a stop/close — already terminal
+  if self._terminal then return end -- the connect raced a close/terminal — already over
   self:_set_state("starting")
   local line, err = self:_encode_request({
     cmd = "editor-start",
@@ -478,6 +535,17 @@ function Client:_on_connected(context_text)
       return
     end
     if self._terminal then return end -- raced during the write
+    self._start_frame_written = true -- the first physical frame is editor-start, always
+    -- A stop-family intent parked while connecting is applied NOW, in order, after the
+    -- start frame. If it already flipped us to `finishing` (a parked stop/cancel/lost), do
+    -- NOT arm ping/lease/start_cap on the stale connect — the daemon owns the end.
+    local pending = self._pending_stop_cmd
+    self._pending_stop_cmd = nil
+    if pending then
+      self._state = "starting" -- the parked path re-evaluates from the reserved state
+      self:_send_stop_cmd(pending)
+    end
+    if self._state == "finishing" and self._delivery_disabled then return end -- cancel/lost won
     self:_arm_ping()
     self:_arm_lease()
     self:_arm_start_cap()

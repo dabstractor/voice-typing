@@ -34,6 +34,7 @@ Python/TypeScript peers is a NAMED failing vector.
 
 `idle → connecting → starting → listening → finishing → terminal (ended | lost | failed)`
 — **one session per client lifetime** (a second `start()` is ignored and returns false).
+`stop` is graceful (the drain offer still surfaces); `cancel`/`lost` revoke delivery instantly and irreversibly.
 
 ```lua
 local vt = require("voice_typing")
@@ -52,8 +53,8 @@ client:start(context_text)  -- reserves the session (id generated BEFORE connect
 |---|---|---|
 | `on_state(state)` | every state transition (`connecting`, `starting`, `listening`, `finishing`, `ended`, `lost`, `failed`) | UI phase feed (S5 indicator). |
 | `on_listening(context_seeded, context_reason)` | the daemon committed the arm (start budget spent either way) | `context_reason` (`empty`/`disabled`/`unavailable`) is present only when `context_seeded == false`. |
-| `on_offer({seq, text})` | a verified-shape final arrived | **ONE outstanding offer at a time.** S3 splices + verifies, then `client:ack(seq)`. Never fired twice without an ack; never after stop/cancel/lost. |
-| `on_finishing()` | the daemon entered the drain (stop accepted) | ordered before any drain finals. |
+| `on_offer({seq, text})` | a verified-shape final arrived | **ONE outstanding offer at a time.** S3 splices + verifies, then `client:ack(seq)`. Never fired twice without an ack; never after cancel/lost/terminal — **Stop still delivers the drain offer.** |
+| `on_finishing()` | the daemon entered the drain (stop accepted, or server-initiated idle auto-stop) | ordered before any drain finals; fires once. |
 | `on_ended(reason, recoverable)` | the daemon's clean `ended` (LAST event; EOF follows) | fires exactly once. |
 | `on_loss(reason)` | lease/start-cap/ACK timeout, EOF, invalid frame/UTF-8, write ambiguity | **sticky loss** — terminal, exactly once; the session is never re-established and nothing is ever re-sent. |
 | `on_error(code)` | a setup reject: `busy`/`duplicate_id` as-is; `unsupported` for an old daemon's `unknown command` | setup failure, not a delivery loss; never retried. |
@@ -69,8 +70,8 @@ mutate a buffer for a dead session.
 |---|---|
 | `client:start(context_text)` | reserve the session; context is clamped to 4 KiB code-point-safely. `false` unless idle. |
 | `client:ack(seq)` | **the verified-edit hook (S3)** — accepted ONLY for the outstanding seq (after the verified native edit); writes `{"cmd":"applied",…}`; never auto-ACKs, never resends. Wrong/disabled/terminal ⇒ `false` with NO write. |
-| `client:stop()` | graceful drain (editor stays the sink). |
-| `client:cancel()` / `client:lost()` | disable local delivery FIRST (outstanding offer dead from that instant; late finals never surface), THEN write the command. |
+| `client:stop()` | **graceful finishing** — keeps the outstanding offer + its ACK deadline; valid next-seq drain offers keep surfacing while the target is valid (the editor stays the sink); the daemon drains and ends (`ended{stopped}`). Idempotent; no frame when idle/ended. |
+| `client:cancel()` / `client:lost()` | disable local delivery FIRST (outstanding offer dead from that instant; late finals never surface), THEN write the command — also while already finishing (after a stop): at most ONE escalation frame; never reversed. A stop-family call before the start frame is parked until `editor-start` is written. |
 | `client:close()` | teardown; idempotent; fires no callback; kills queued UI callbacks. |
 
 ### Timers (all monotonic, seconds — the daemon peer's values)
@@ -80,7 +81,7 @@ mutate a buffer for a dead session.
 | ping | every 2 s while reserved (incl. load + drain) | `{"cmd":"ping"}` |
 | lease | loss 6 s after the last VALID pong | sticky loss |
 | start cap | loss 30 s without `listening` | sticky loss |
-| ACK deadline | loss 5 s from the offer (the verified-edit hook did not fire) | sticky loss |
+| ACK deadline | loss 5 s from the offer (the verified-edit hook did not fire); survives `stop`, cleared by `cancel`/`lost` | sticky loss |
 | write cap | at most 2 s per whole encoded line | stalled write ⇒ loss |
 
 All timers go through the injectable `{clock, set_timer, clear_timer}` seam (defaults:
