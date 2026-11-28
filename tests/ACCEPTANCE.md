@@ -44,6 +44,7 @@ and spuriously fail the "no finals" assertion).
 | 12 | **Cancel fallback:** with evdev unavailable, `voicectl cancel` performs the same rewind over the socket (T8e) and the daemon logs the listener failure once at arm | **PASS with 3 NEW daemon-level reds named in Evidence** (core cancel claims all green) | Same rewind over the socket: `tests/test_streaming.py::test_e_cancel` (cancel performs the identical rewind — `press_backspace(len(tail)−1)`, buffered audio dropped, `listening` stays on, a second cancel is a no-op) + socket surface `test_dispatch_cancel_routes_to_daemon_cancel_and_returns_shape` (`tests/test_control_socket.py:326`, green). Evdev-unavailable fallback: `voicectl cancel` armed no-op smoke — **REGENERATED shell evidence** (`[PASS] T7 cancel smoke` line + evidence block below; recorded run). Listener failure logged once at arm: `test_zero_keyboard_warning_fires_once_at_first_arm` (`tests/test_key_listener.py:459`, green). Re-said sentence after a cancel streams live (BUG-002): `test_cancel_then_next_utterance_streams_live_daemon_level` + `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel` (tests/test_daemon.py, mocked **LIVE** — they drive `daemon.cancel()`, the same path `voicectl cancel` routes to). Cancel-then-stop disarms immediately — no ~5 s drain (BUG-007): `test_stop_after_cancel_disarms_immediately` + `test_next_utterance_after_cancel_rearms_final_pending` (tests/test_daemon.py); re-measured 2026-11-23 @ `8778fb2`: `timeout 300 uv run pytest tests/test_daemon.py -q -k "cancel_then_next_utterance or cancel_suppression_drops or stop_after_cancel or next_utterance_after_cancel"` → **3 passed / 1 failed** — the 1 is `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel`, the NEW eager-separator-shaped red named in row 11. **D3 regression coverage (names verified at HEAD, re-measured)** — D3.2 auto-repeat compensation: `test_autorepeat_ignored` + `test_repeated_backspace_presses_route_one_cancel_each` (`tests/test_key_listener.py`, green); D3.3 suppression-window latch bound (the 4× incident sequence → drop-cap force-close + sentinel self-heal): `test_cancel_suppression_drop_cap_force_closes_window_and_processes_final`, `test_arm_clears_stale_cancel_suppression`, `test_fresh_arm_clears_suppress_since`, `test_cancel_suppression_repress_restamp_does_not_reset_drop_counter`, `test_cancel_suppression_drop_counter_resets_on_sentinel_close` (green); one re-run command: `timeout 300 uv run pytest tests/test_daemon.py tests/test_key_listener.py -q -k "autorepeat or suppression or sentinel or repeated_backspace" --tb=no` → **7 passed / 3 failed**; the 3 reds are **NEW failures, not in G1's table** (same eager-separator shape — the post-close/self-heal commit types the glued-separator payload instead of the eager standalone `' '` op), named + escalated, never reclassified: `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel` (row 11's NEW red) + `test_lost_sentinel_self_heals_after_timeout` (the self-heal itself fired — `suppression window open >5.0s … closing the window and processing this final` WARNING logged — the typed-list assert carries the separator expectation) + `test_sentinel_consume_clears_suppress_since` (same shape). Core claims re-verified unchanged: socket rewind identical (`tests/test_streaming.py::test_e_cancel` green), second cancel a no-op (green), listener failure logged once at arm (`test_zero_keyboard_warning_fires_once_at_first_arm`, `tests/test_key_listener.py:459` — whole file green in the 2026-11-23 re-run: key_listener + control_socket = **64 passed**). |
 | D1 | **Media ducking (§4.2quinquies — NOT a §7 row):** music playing → arm → pauses ≤~1 s and resumes at stop; `duck_mode="volume"` ducks to `duck_volume_pct` and restores exactly; user media/volume changes mid-dictation never overridden; `duck_mode="off"` byte-identical to pre-D1; flipped default engages with no `[audio]` key | **PASS** | Scripted-LIVE 2026-11-23 (HEAD `b9da1eb` at recording): `timeout 900 bash tests/d1_duck_evidence.sh` → exit 0, **12/12 scenario checks** — the five §4.2quinquies acceptance rows mapped to scripted checks incl. **107 ms** MPRIS pause after arm-return (resume at stop, also 107 ms) and the exact 40%→15%→40% volume cycle; sovereignty ×4 (user-resume honored, user-paused stays paused, mid-arm 60% kept); `off` = zero `ducking:` journal lines; default engages with `[audio]` omitted (post-flip default `mpris`). Evidence: `tests/D1_DUCK_EVIDENCE.md` (journal-line excerpts verbatim; re-runnable command above). Unit: mocked-backend `tests/test_ducking.py` + `test_ducking_mpris.py` + `test_ducking_volume.py` + `test_ducking_async.py` = **69 passed** (17.6s, re-measured @ `8778fb2`). |
 | 13 | **Bulk text (§4.2sexies):** with `delivery="bulk-text"` every recognition update is visible in the focused field with no character-typing fallback; corrections replace verified owned text in one visible edit; unchanged results emit zero edits; any takeover/refusal/unknown stops delivery without retries or post-stop writes; `voicectl session [--copy]` recovers the last nonempty session; graduation to default requires G3+G6 — until then opt-in with claims reported unverified | **PASS-as-specified: shipped OPT-IN, claims reported UNVERIFIED** (G6: STAY OPT-IN) | Mode live behind `output.delivery="bulk-text"` (default `"stream-edit"` unchanged — the G6 consequence executed). Evidence (recorded lab registers, read-only): G2 controller gate **13/13** fake-target traces (`plan/008_a47116bb2b79/architecture/g2_gate_record.md`); G3 field matrix with honest rows — GTK-class full, pi-prompt **not verified** (visibility instrumentation absent; `passed:true` still counts unverified per R.2), browser insert-only (correction **REFUSED** by the ownership guard), `edit-count-law` **FAILED** ("warm-up overcount") (`g3_field_matrix.md`, `pi_row_verdicts.jsonl` 24 rows, `editor_browser_row_verdicts.jsonl` 17 rows); G4 clipboard gate L1 unprovable → refuse, L2–L6 verified (`g4_clipboard_verdicts.jsonl`); G5 timing BOTH routes failing — im-gtk backlog sustained (20 inserts / 0 corrections < 100 floor), pi-ghostty speech→visible 12.6 s median (`tests/G5_TIMING_EVIDENCE.md`); **`G6 DECISION: STAY OPT-IN (unmet: A-g3-matrix, B-integrity, C-g5-timing, D-sessions)`** — 0 of ≥3 operator writing sessions (`tests/G6_WRITING_SESSIONS.md`; decision line verbatim from `tests/G6_GRADUATION.md`); re-derive: `timeout 60 .venv/bin/python tests/g6_assessment.py`. `voicectl session [--copy]`: unit-tested (`tests/test_voicectl.py` session block), prints the recovered text exactly (no added newline), exit 1 when no completed session exists, `--copy` stages the Wayland clipboard + prints `copied N chars` and is a usage error (64) with any non-session command. |
+| 14 | **Editor integrations (§4.8.1):** T10a–c must pass and T10d results reported before claiming completion — T10a priming/compatibility, T10b native v1 lifecycle/recovery on the control socket, T10c real-editor qualification, T10d operator opt-in checklist | **PARTIAL — T10a/b PASS (automated, hermetic); T10c/d pending** | T10a **311/311** + T10b **167/167** + generic-migration **125/127** + daemon CPU baseline **271 passed / 20 failed** with the FAILED-name set **identical** to the `tests/G1_BASELINE.md` CPU addendum inventory (zero NEW, zero GONE, zero skips) — all **LIVE** 2026-11-28 @ HEAD `8ab3fb3` under AGENTS.md dual timeouts (inner GNU `timeout` + bounded capture). Commands, FAILED-name classifications and the unresolved list: the `## T10a/b + generic regression gate (P1.M2.T3.S1, 2026-11-28 @ HEAD 8ab3fb3)` section below. T10c (real editors in PTYs) is P1.M2.T3.S2/S3 and T10d (operator checklist) is P1.M2.T3.S4 — deliberately NOT run here (no desktop, editor, device, service, or model touched; hermeticity tripwires in the T10b suites all green). Generic-migration caveat: 2 `test_systemd_unit.py` reds named + classified in the section below (stale landed test needles vs install.sh's correct 8-command usage line; product surface correct, escalated to the owning task — never edited to green here). |
 
 ### Evidence block — criteria 5, 6, 8, 9, 10 (verbatim from a passing `./tests/test_idle_and_gpu.sh`)
 
@@ -287,3 +288,107 @@ passed, so the sweep proceeded per the commit-discipline mandate), `18015e4` (S1
    rest on the 2026-11-23 re-measurements.
 4. `plan/008_a47116bb2b79/tasks.json` — orchestrator-owned; carries an unstaged delta in
    the worktree. Left exactly as found; not staged, not committed by this task.
+
+
+## T10a/b + generic regression gate (P1.M2.T3.S1, 2026-11-28 @ HEAD `8ab3fb3`)
+
+Automated half of PRD §7 #14 (§4.8.1) recorded for P1.M2.T3.S2 (T10c), S3 (Neovim) and S4
+(T10d). Everything below is **hermetic** (AGENTS.md + `plan/009_ef3b49b0fc0d/architecture/
+verification.md` bounds): private temp sockets/XDG, fake host/feedback/backend, injected
+monotonic clocks, Event barriers — no daemon/service started, no live `voicectl`, no CUDA/model
+load, no mic/evdev/clipboard/media/display tool, no systemd unit start, no `integrations/`
+edit (parallel P1.M2.T2.S5 owns it). Every command ran under the dual-timeout discipline
+(inner GNU `timeout` + larger tool timeout) with output captured through a `tail -n` bound
+into a `mktemp -d` scratch torn down by an EXIT trap (`/tmp` is RAM). Identity evidence is
+the FAILED-NAME set, never counts (G1 operative rule).
+
+### Per-group results (2026-11-28 @ HEAD `8ab3fb3`)
+
+| Group | Files | Command (inner timeout) | Collected | Passed | Failed | Skipped | FAILED names | Classification |
+|---|---|---|---|---|---|---|---|---|
+| T10a — priming & compatibility | 7 | `timeout 400 .venv/bin/python -m pytest tests/test_prompt_engine.py tests/test_editor_protocol.py tests/test_editor_protocol_vectors.py tests/test_native_socket.py tests/test_control_socket.py tests/test_voicectl.py tests/test_voicectl_session.py -q --tb=short -rf` | 311 | 311 | 0 | 0 | none | GREEN (16.56 s) — ACK-before-capture, seeds, handoff, CLI bounds all hermetic-green |
+| T10b — native lifecycle & recovery | 8 | `timeout 400 .venv/bin/python -m pytest tests/test_native_lifecycle.py tests/test_native_recovery.py tests/test_native_recover.py tests/test_native_teardown.py tests/test_native_final_route.py tests/test_editor_session.py tests/test_editor_offer_queue.py tests/test_editor_pump.py -q --tb=short -rf` | 167 | 167 | 0 | 0 | none | GREEN (44.96 s) — includes the monkeypatched-subprocess / forbidden-call tripwires: zero live-path leaks |
+| GEN — generic migration | 4 | `timeout 300 .venv/bin/python -m pytest tests/test_config.py tests/test_config_repo_default.py tests/test_typing_backends.py tests/test_systemd_unit.py -q --tb=short -rf` | 127 | 125 | 2 | 0 | `test_install_sh_usage_is_generic_and_names_out_of_band_stop`, `test_install_sh_documents_cli_without_desktop_bindings` | named + classified below (stale landed needles; NOT a runtime regression) |
+| Daemon CPU baseline | 1 (test_daemon.py, mocked/hermetic) | `timeout 500 .venv/bin/python -m pytest tests/test_daemon.py -q --tb=no -rf` | 291 | 271 | 20 | 0 | the exact G1 20-case inventory (below) | set-diff: zero NEW, zero GONE, zero skips; stable across two runs same session (15.81 s / 15.57 s) |
+
+Spot-asserts on the GEN group (names present, not counts): bulk-text retirement pins,
+stream-edit default pins, and plain stream/block behavior pins are all among the passing
+nodes (e.g. `test_config.py`'s delivery-default block, `test_config_repo_default.py`, the
+`test_typing_backends.py` block pins).
+
+### Daemon baseline set-diff vs the G1 CPU addendum (operative rule)
+
+The 20 FAILED names captured this run (`-rf`, `sed 's/ - .*//'`, sorted) are **byte-identical
+to the named 20-case inventory** in `tests/G1_BASELINE.md` § "G1 CPU addendum" → "The named
+20-case inventory" (15 separator-class, 3 compute-type drift, 2 multi-field reseed tuple
+asserts — same facet mix as recorded):
+
+```
+test_cancel_suppression_drops_racing_final_and_clears_on_sentinel   test_on_final_typing_raises_is_caught_and_record_still_happens
+test_cfg_to_kwargs_calls_resolve_with_cfg_defaults                  test_on_final_user_keypress_frozen_commit_absorbs_then_unfreezes
+test_cfg_to_kwargs_cuda_path                                        test_refresh_context_prompt_missing_host_seam_is_silent_noop
+test_lost_sentinel_self_heals_after_timeout                        test_resolved_device_unaffected_by_cuda_check_failure
+test_on_final_clears_final_pending                                 test_sentinel_consume_clears_suppress_since
+test_on_final_emits_structured_latency_line                        test_status_device_reseeded_not_stale_after_child_death
+test_on_final_happy_path_appends_space                             test_status_device_reseeded_not_stale_after_idle_unload
+test_on_final_lock_held_across_type_text                           test_stop_within_session_stray_partial_after_final_disarms_immediately
+test_on_final_serializes_two_concurrent_callbacks                  test_on_final_streaming_commit_types_via_engine
+test_on_final_streaming_pushes_context_prompt_to_host              test_on_final_streaming_revise_minimal_diff
+```
+
+- **NEW names (`comm -13`): EMPTY** — no daemon regression introduced by the delta; release
+  not blocked on this file. Pass growth vs the addendum's 218P @ `6ca9fee` (now 271P) is
+  landed tests, never identity.
+- **GONE names (`comm -23`): EMPTY** — no demonstrated fix, so `tests/G1_BASELINE.md` is
+  deliberately **untouched** by this task (its addendum mechanism is for demonstrated fixes
+  only).
+- **SKIPPED:** none (291 = 271 + 20, the whole file). Nothing removed; nothing to record
+  separately.
+
+### Unresolved exception list (the honest reds this gate leaves open)
+
+1. `tests/test_systemd_unit.py::test_install_sh_usage_is_generic_and_names_out_of_band_stop`
+   — first failing frame `tests/test_systemd_unit.py:237`: `assert needle in text` — needle
+   `'toggle|start|stop|status|cancel|session|quit'` absent from install.sh, whose usage line
+   (:207) is the CURRENT 8-command enumeration `voicectl toggle|start|stop|status|cancel|session|recover|quit`.
+2. `tests/test_systemd_unit.py::test_install_sh_documents_cli_without_desktop_bindings`
+   — first failing frame `tests/test_systemd_unit.py:249`: same substring assert, same cause.
+
+   **Classification (both): stale landed test needles — NOT a runtime regression, NOT a
+   daemon/G1 matter.** The two tests did not exist at the sign-off HEAD `eb4cd58` (verified:
+   `git show eb4cd58:tests/test_systemd_unit.py` grep = 0); they landed in this delta's own
+   `f2dee54` ("Retire bulk-delivery from installer/CLI", P1.M1.T1.S4, 2026-11-28) asserting
+   the pre-`recover` 7-command enumeration, while the same delta's P1.M1.T5.S2 had already
+   added `recover` to the CLI — so install.sh's user-facing usage (the product surface) is
+   CORRECT and current, and the needles are stale by one command. **Blocking?** No — zero
+   behavioral code is exercised by the missing substring (pure documentation-pin asserts on
+   a correct surface); it is doc-pin drift to reconcile. **Owner:** the next code-side task
+   touching `tests/test_systemd_unit.py` / installer docs (e.g. alongside P1.M2.T4.S1's
+   README sync or S5's installer surface) — update the needles to the 8-command
+   enumeration. Deliberately NOT fixed here: this gate is run-and-record (no edit-to-green;
+   test expectations belong to the owning task).
+
+   Related good news recorded for accuracy: the long-standing flagged red
+   `test_hypr_binds_use_portable_home_launcher` (ACCEPTANCE row 6 + sign-off flagged list)
+   **PASSES at this HEAD** (16-test systemd file: 14 passed / 2 failed — the only reds are
+   the two above) after `d5df525` "Shift from keybinds to CLI-first workflow"; its flagged
+   recommendation is now moot, resolved by that commit rather than by a pin edit.
+
+### Reproduction commands (verbatim, 2026-11-28 @ `8ab3fb3`)
+
+```bash
+cd /home/dustin/projects/voice-typing
+timeout 400 .venv/bin/python -m pytest tests/test_prompt_engine.py tests/test_editor_protocol.py tests/test_editor_protocol_vectors.py tests/test_native_socket.py tests/test_control_socket.py tests/test_voicectl.py tests/test_voicectl_session.py -q --tb=short -rf
+timeout 400 .venv/bin/python -m pytest tests/test_native_lifecycle.py tests/test_native_recovery.py tests/test_native_recover.py tests/test_native_teardown.py tests/test_native_final_route.py tests/test_editor_session.py tests/test_editor_offer_queue.py tests/test_editor_pump.py -q --tb=short -rf
+timeout 300 .venv/bin/python -m pytest tests/test_config.py tests/test_config_repo_default.py tests/test_typing_backends.py tests/test_systemd_unit.py -q --tb=short -rf
+timeout 500 .venv/bin/python -m pytest tests/test_daemon.py -q --tb=no -rf
+# set-diff (identity, never counts):
+#   now: grep '^FAILED <capture>' | sed 's/ - .*//; s/^FAILED tests\/test_daemon.py:://' | sort -u
+#   g1 : sed -n '/### The named 20-case inventory/,/### Future set-diff rule/p' tests/G1_BASELINE.md \
+#        | grep -oE '::test_[a-z_0-9]+' | sed 's/^:://' | sort -u
+#   comm -13 g1 now  → NEW (must be empty)   comm -23 g1 now → GONE (fixes → dated addendum)
+```
+
+Raw bounded run captures: `plan/009_ef3b49b0fc0d/P1M2T3S1/research/` (`t10a_run…`,
+`t10b_run…`, `gen_run…`, `daemon_run…` `2026-11-28_head8ab3fb3.txt` + the two name lists).
+

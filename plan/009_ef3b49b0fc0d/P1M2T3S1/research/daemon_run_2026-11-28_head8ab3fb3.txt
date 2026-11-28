@@ -1,0 +1,27 @@
+..F..........F...............................F..F.....F...F.........FF.. [ 24%]
+.........................F...........F.................................. [ 49%]
+............................................................FF.......... [ 74%]
+..F......FF........FF...............F.....FF............................ [ 98%]
+...                                                                      [100%]
+=========================== short test summary info ============================
+FAILED tests/test_daemon.py::test_cfg_to_kwargs_cuda_path - AssertionError: a...
+FAILED tests/test_daemon.py::test_cfg_to_kwargs_calls_resolve_with_cfg_defaults
+FAILED tests/test_daemon.py::test_on_final_happy_path_appends_space - Asserti...
+FAILED tests/test_daemon.py::test_on_final_typing_raises_is_caught_and_record_still_happens
+FAILED tests/test_daemon.py::test_on_final_clears_final_pending - AssertionEr...
+FAILED tests/test_daemon.py::test_stop_within_session_stray_partial_after_final_disarms_immediately
+FAILED tests/test_daemon.py::test_on_final_lock_held_across_type_text - Asser...
+FAILED tests/test_daemon.py::test_on_final_serializes_two_concurrent_callbacks
+FAILED tests/test_daemon.py::test_on_final_emits_structured_latency_line - As...
+FAILED tests/test_daemon.py::test_resolved_device_unaffected_by_cuda_check_failure
+FAILED tests/test_daemon.py::test_status_device_reseeded_not_stale_after_child_death
+FAILED tests/test_daemon.py::test_status_device_reseeded_not_stale_after_idle_unload
+FAILED tests/test_daemon.py::test_cancel_suppression_drops_racing_final_and_clears_on_sentinel
+FAILED tests/test_daemon.py::test_on_final_streaming_commit_types_via_engine
+FAILED tests/test_daemon.py::test_on_final_streaming_revise_minimal_diff - As...
+FAILED tests/test_daemon.py::test_on_final_streaming_pushes_context_prompt_to_host
+FAILED tests/test_daemon.py::test_refresh_context_prompt_missing_host_seam_is_silent_noop
+FAILED tests/test_daemon.py::test_on_final_user_keypress_frozen_commit_absorbs_then_unfreezes
+FAILED tests/test_daemon.py::test_lost_sentinel_self_heals_after_timeout - As...
+FAILED tests/test_daemon.py::test_sentinel_consume_clears_suppress_since - As...
+20 failed, 271 passed in 15.57s

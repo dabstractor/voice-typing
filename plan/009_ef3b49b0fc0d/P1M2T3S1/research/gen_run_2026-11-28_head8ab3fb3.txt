@@ -1,0 +1,16 @@
+........................................................................ [ 56%]
+..............................................FF.......                  [100%]
+=================================== FAILURES ===================================
+_________ test_install_sh_usage_is_generic_and_names_out_of_band_stop __________
+tests/test_systemd_unit.py:237: in test_install_sh_usage_is_generic_and_names_out_of_band_stop
+    assert needle in text, f"install.sh is missing {needle!r}"
+E   AssertionError: install.sh is missing 'toggle|start|stop|status|cancel|session|quit'
+E   assert 'toggle|start|stop|status|cancel|session|quit' in '#!/usr/bin/env bash\n#\n# install.sh — idempotent setup entrypoint for voice-typing (PRD §5, §4.9; P1.M6.T1.S1).\n#\n...  (output.delivery="bulk-text" is retired: remove the key (default "stream-edit") or set delivery = "stream-edit")\'\n'
+____________ test_install_sh_documents_cli_without_desktop_bindings ____________
+tests/test_systemd_unit.py:249: in test_install_sh_documents_cli_without_desktop_bindings
+    assert "voicectl toggle|start|stop|status|cancel|session|quit" in text
+E   assert 'voicectl toggle|start|stop|status|cancel|session|quit' in '#!/usr/bin/env bash\n#\n# install.sh — idempotent setup entrypoint for voice-typing (PRD §5, §4.9; P1.M6.T1.S1).\n#\n...  (output.delivery="bulk-text" is retired: remove the key (default "stream-edit") or set delivery = "stream-edit")\'\n'
+=========================== short test summary info ============================
+FAILED tests/test_systemd_unit.py::test_install_sh_usage_is_generic_and_names_out_of_band_stop
+FAILED tests/test_systemd_unit.py::test_install_sh_documents_cli_without_desktop_bindings
+2 failed, 125 passed in 0.94s
