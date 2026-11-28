@@ -10,21 +10,27 @@ The extension under test is integrations/pi/index.ts, loaded with `-e` into a RE
   - upstream pi 1.7.0 (/home/dustin/.local/bin/pi)
   - stock Pi-Bolt 1.7.0, JIT off (/home/dustin/.local/bin/pi-bolt)
 
-Legs asserted per binary:
+Legs asserted per binary (BUG-008: NO idle telemetry — the only socket moment is a
+Start):
   1. MOUNT      — the wrapper installs exactly once; the visible border control renders;
-                  a typed key reaches the mounted editor and streams ONE peer frame (the
-                  base-once composition: no orphan client, no double frames).
+                  the daemon socket sees ZERO traffic on startup (no connections, no
+                  frames — the S1 smoke telemetry is gone).
   2. PRESERVED  — normal text editing still works through super.handleInput (typed text
-                  lands in the draft; change frames stream).
-  3. MOCK PEER  — the public runtime seam connects to the mock peer at the isolated XDG
-                  path; frames flow both ways (connect/read/write + a real timer event).
-  4. INVOCATION — a pointer click on the [start] border control fires the NATIVE v1 wire:
-                  an {"cmd":"editor-start","version":1,"id":…,"context":<draft prefix>} request
-                  is observed on the mock peer and a NONEMPTY draft stays BYTE-IDENTICAL
-                  (draft-safe pointer invocation, PRD §4.8.1 D). If the PTY cannot qualify the
-                  pointer surface, the leg records a BLOCKER (exit stays 0; README limits
-                  must document it) — never a hard failure, never a draft mutation excuse.
-  5. LIFECYCLE  — /reload remounts cleanly (no double mount per wave; keys still work).
+                  lands in the draft) with ZERO frames on the socket.
+  3. LIFECYCLE  — /reload remounts cleanly (border back up, keys still work) with a
+                  peer-connect delta of 0 and ZERO frames (no idle traffic across waves;
+                  run BEFORE the invoke leg so the zero-traffic claims hold while no
+                  native connection has ever existed).
+  4. INVOCATION — a pointer click on the [start] border control opens EXACTLY ONE native
+                  v1 connection and sends {"cmd":"editor-start","version":1,"id":…,
+                  "context":<draft>} on it; the draft stays BYTE-IDENTICAL (draft-safe
+                  pointer invocation, PRD §4.8.1 D). If the PTY cannot qualify the pointer
+                  surface, the leg records a BLOCKER (exit stays 0; README limits must
+                  document it) — never a hard failure, never a draft mutation excuse.
+  5. CLEANUP    — after the invoke: the native connection is observed closed (peer-close
+                  in the peer log — released, not leaked) and a second /reload remounts
+                  WITHOUT reconnecting (peer-connect delta 0). Skipped (still exit 0)
+                  when INVOKE was BLOCKED — there is no connection to release.
 
 Usage (AGENTS.md: full paths + functional timeout on the CALLER too):
     timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin /home/dustin/.local/bin/pi
@@ -208,6 +214,17 @@ def main() -> int:
         # --- mock peer over the isolated XDG runtime dir -----------------------
         peer = Peer(sock_path, peer_log)
         check("mock-peer socket up", wait_socket(sock_path), sock_path)
+        # The readiness probe itself opens ONE connection (wait_socket above) — that is
+        # HARNESS traffic, not the extension's. Baseline it: every "zero traffic"
+        # assertion below counts RELATIVE to this probe connection.
+        probe_seen = wait_until(lambda: len(peer.frames("peer-connect")) >= 1, 5.0)
+        connects_baseline = len(peer.frames("peer-connect"))
+        closes_baseline = len(peer.frames("peer-close"))
+        check(
+            "mock-peer readiness probe connection logged",
+            probe_seen and connects_baseline >= 1,
+            f"baseline connects={connects_baseline} closes={closes_baseline}",
+        )
 
         # --- spawn pi with the extension in an isolated PTY --------------------
         env_cmd = [
@@ -241,18 +258,22 @@ def main() -> int:
             pane.count("voice editor mounted") == 1,
             f"count={pane.count('voice editor mounted')}",
         )
-        check("MOUNT: peer connection accepted", len(peer.frames("peer-connect")) >= 1)
+        check(
+            "MOUNT: no socket traffic on startup (beyond the readiness probe)",
+            len(peer.frames("peer-connect")) == connects_baseline
+            and len(peer.frames("peer-frame")) == 0,
+            f"connects beyond probe={len(peer.frames('peer-connect')) - connects_baseline} frames={len(peer.frames('peer-frame'))}",
+        )
 
-        # --- leg 2: PRESERVED default behavior + one-frame-per-key -------------
-        keys_before = len(peer.frames("peer-frame"))
+        # --- leg 2: PRESERVED default behavior, ZERO socket frames -------------
         send_keys("x")
-        got_key = peer.wait_frame("peer-frame", TYPE_SETTLE_S, since=keys_before)
+        time.sleep(1.0)
         pane = capture_pane()
         typed_visible = "x" in (draft_row(pane) or "")
         check(
-            "PRESERVE: typed key reaches the mounted editor (visible + ONE frame)",
-            bool(got_key) and typed_visible,
-            f"frame={bool(got_key)} visible={typed_visible}",
+            "PRESERVE: typed key reaches the mounted editor (visible; 0 frames)",
+            typed_visible and len(peer.frames("peer-frame")) == 0,
+            f"visible={typed_visible} frames={len(peer.frames('peer-frame'))}",
         )
         send_keys("hello draft")
         time.sleep(1.0)
@@ -264,20 +285,50 @@ def main() -> int:
             repr(draft1),
         )
 
-        # --- leg 3: MOCK PEER round-trip (connect/read/write/timers) -----------
-        check("PEER: extension frames flowing (write path)", len(peer.frames("peer-frame")) >= 2)
+        # --- leg 3: LIFECYCLE — /reload remounts with ZERO socket traffic ------
+        # (Run BEFORE the invoke leg: the zero-traffic claims must hold while no
+        # native connection has ever existed.) The draft is NONEMPTY here — typing
+        # "/reload" into it would APPEND (a submitted message, not a command). Clear
+        # the draft first (C-u = delete to line start), THEN execute the command.
+        send_keys("C-u")
+        time.sleep(0.3)
+        cleared = wait_until(lambda: "hello draft" not in capture_pane(), 3.0)
+        conn_before = len(peer.frames("peer-connect"))
+        send_keys("/reload")
+        time.sleep(0.3)
+        send_keys("Enter")
+        time.sleep(0.5)
+        send_keys("Enter")  # first Enter may confirm the command autocomplete selection
+        reloaded = wait_until(lambda: "[start]" in capture_pane(), SETTLE_S)
+        time.sleep(1.0)
+        check("LIFECYCLE: draft cleared before /reload", cleared)
+        check("LIFECYCLE: /reload remounts the wrapper (border back up)", reloaded)
+        conn_delta = len(peer.frames("peer-connect")) - conn_before
         check(
-            "PEER: real timer event sent by the peer (read path wired)",
-            wait_until(lambda: len(peer.frames("peer-timed-event")) >= 1, 5.0),
+            "LIFECYCLE: the reload wave opens NO socket (connect delta 0)",
+            conn_delta == 0,
+            f"peer connections +{conn_delta}",
+        )
+        send_keys("z")
+        time.sleep(1.0)
+        pane3 = capture_pane()
+        check(
+            "LIFECYCLE: keys still reach the (re)mounted editor (0 frames)",
+            "z" in (draft_row(pane3) or "") and len(peer.frames("peer-frame")) == 0,
+            f"frames={len(peer.frames('peer-frame'))}",
         )
 
         # --- leg 4: INVOCATION on a nonempty draft WITHOUT mutating it ---------
-        # P1.M2.T1.S2+ retarget (NEW-001): the [start] border control now drives the NATIVE
-        # v1 client — a click sends a real {"cmd":"editor-start",…} request line, not the
-        # retired S1 {"type":"invoke"} stub. The leg asserts the v1 WIRE: an editor-start
-        # frame carrying the draft prefix as `context`, plus a byte-identical draft. The
-        # mock peer's non-v1 pong then revokes the client (expected — the smoke asserts the
-        # REQUEST wire, not a full session journey; Phase-5-style journeys cover that).
+        # (BUG-008: this click is the ONLY legitimate socket moment in the whole run.)
+        # P1.M2.T1.S2+ retarget (NEW-001): the [start] border control drives the NATIVE
+        # v1 client. The leg asserts the v1 WIRE: EXACTLY ONE new peer connection, an
+        # editor-start frame carrying the draft prefix as `context`, plus a byte-identical
+        # draft. The mock peer's non-v1 pong then revokes the client (expected — the smoke
+        # asserts the REQUEST wire, not a full session journey; Phase-5-style journeys
+        # cover that).
+        pane = capture_pane()
+        draft_invoke = draft_row(pane)
+        invoke_connected = False  # set True by the click path (CLEANUP gates on it)
         pos = find_border_line(pane)
         if pos is None:
             check("INVOKE: border row located", False)
@@ -285,6 +336,8 @@ def main() -> int:
         else:
             row, start_col = pos
             pane_col, pane_row = start_col + 3, row + 1  # SGR mouse coords are 1-based; +3 lands inside the label
+            connects_before = len(peer.frames("peer-connect"))
+            closes_before_invoke = len(peer.frames("peer-close"))
             frames_before = len(peer.frames("peer-frame"))
             send_keys("-l", f"\x1b[<0;{pane_col};{pane_row}M")   # press
             send_keys("-l", f"\x1b[<0;{pane_col};{pane_row}m")   # release
@@ -308,22 +361,27 @@ def main() -> int:
             pane2 = capture_pane()
             draft2 = draft_row(pane2)
             start_frame = _editor_start_frames()[-1] if got_start else None
+            connect_delta = len(peer.frames("peer-connect")) - connects_before
+            invoke_connected = connect_delta == 1  # CLEANUP gates on this
             wire_ok = (
                 bool(start_frame)
                 and start_frame.get("version") == 1
                 and isinstance(start_frame.get("id"), str)
                 and start_frame.get("id") != ""
-                and start_frame.get("context") == draft1
+                and start_frame.get("context") == draft_invoke
             )
-            if got_start and wire_ok and draft2 == draft1:
+            if got_start and wire_ok and draft2 == draft_invoke and connect_delta == 1:
                 check(
-                    "INVOKE: [start] click sends native v1 editor-start (draft-prefix context); draft byte-identical",
+                    "INVOKE: [start] click opens EXACTLY ONE native connection + native v1 editor-start (draft-prefix context); draft byte-identical",
                     True,
-                    f"id={str(start_frame.get('id'))[:8]}… context={start_frame.get('context')!r} draft={draft2!r}",
+                    f"connections=+{connect_delta} id={str(start_frame.get('id'))[:8]}… context={start_frame.get('context')!r} draft={draft2!r}",
                 )
-            elif got_start and draft2 != draft1:
-                check("INVOKE: editor-start fired but the draft changed", False, f"{draft1!r} -> {draft2!r}")
+            elif got_start and draft2 != draft_invoke:
+                check("INVOKE: editor-start fired but the draft changed", False, f"{draft_invoke!r} -> {draft2!r}")
                 blocker = "pointer invoke mutated the draft"
+            elif got_start and connect_delta != 1:
+                check("INVOKE: editor-start fired but the connection count is wrong", False, f"connections +{connect_delta}")
+                blocker = "editor-start without exactly one native connection"
             elif got_start:
                 check("INVOKE: editor-start fired but the v1 shape is wrong", False, f"frame={start_frame}")
                 blocker = "editor-start missing version/id/draft-prefix context"
@@ -348,46 +406,40 @@ def main() -> int:
                 )
                 print(f"[BLOCKED] INVOKE: pointer leg not qualified — {blocker}")
 
-        # --- leg 5: LIFECYCLE — /reload remounts, no double mount --------------
-        # The draft is NONEMPTY here — typing "/reload" into a nonempty draft would APPEND
-        # to it (a submitted message, not a command). Clear the draft first (C-u = delete
-        # to line start in the base editor), THEN execute the slash command.
-        send_keys("C-u")
-        time.sleep(0.3)
-        cleared = wait_until(lambda: "hello draft" not in capture_pane(), 3.0)
-        mounted_before = capture_pane().count("voice editor mounted")
-        conn_before = len(peer.frames("peer-connect"))
-        send_keys("/reload")
-        time.sleep(0.3)
-        send_keys("Enter")
-        time.sleep(0.5)
-        send_keys("Enter")  # first Enter may confirm the command autocomplete selection
-        reloaded = wait_until(
-            lambda: len(peer.frames("peer-connect")) > conn_before
-            and "[start]" in capture_pane(),
-            SETTLE_S,
-        )
-        check("LIFECYCLE: draft cleared before /reload", cleared)
-        check(
-            "LIFECYCLE: /reload re-runs the extension wave (fresh peer connection + border up)",
-            reloaded,
-        )
-        markers_after = capture_pane().count("voice editor mounted")
-        conn_after = len(peer.frames("peer-connect"))
-        conn_delta = conn_after - conn_before
-        check(
-            "LIFECYCLE: no double mount per wave (exactly ONE new peer connection)",
-            conn_delta == 1,
-            f"peer connections +{conn_delta} (toast markers are transient: {mounted_before}->{markers_after})",
-        )
-        keys_before = len(peer.frames("peer-frame"))
-        send_keys("z")
-        got_key = peer.wait_frame("peer-frame", TYPE_SETTLE_S, since=keys_before)
-        pane3 = capture_pane()
-        check(
-            "LIFECYCLE: keys still reach the (re)mounted editor",
-            bool(got_key) and "z" in (draft_row(pane3) or ""),
-        )
+        # --- leg 5: CLEANUP — the invoke connection is released, not leaked ----
+        # BUG-008 contract: the connection opened at INVOKE must be observed CLOSED
+        # (peer-close in the peer log — the pong revoke or the shutdown release), and a
+        # second /reload must remount WITHOUT reconnecting (connect delta 0). Gated on
+        # the invoke leg actually having opened a connection (BLOCKED ⇒ skip, exit 0).
+        if invoke_connected:
+            released_seen = wait_until(
+                lambda: len(peer.frames("peer-close")) > closes_before_invoke, SETTLE_S
+            )
+            check(
+                "CLEANUP: native connection released (peer-close observed; not leaked)",
+                released_seen,
+                f"peer-close: {closes_before_invoke} before invoke -> {len(peer.frames('peer-close'))}",
+            )
+            conn_before_cleanup = len(peer.frames("peer-connect"))
+            send_keys("C-u")
+            time.sleep(0.3)
+            send_keys("/reload")
+            time.sleep(0.3)
+            send_keys("Enter")
+            time.sleep(0.5)
+            send_keys("Enter")  # first Enter may confirm the command autocomplete selection
+            remounted = wait_until(lambda: "[start]" in capture_pane(), SETTLE_S)
+            time.sleep(1.0)
+            cleanup_delta = len(peer.frames("peer-connect")) - conn_before_cleanup
+            check(
+                "CLEANUP: /reload remount does NOT reconnect",
+                remounted and cleanup_delta == 0,
+                f"border={remounted} peer connections +{cleanup_delta}",
+            )
+        else:
+            results.append(
+                ("CLEANUP: skipped (INVOKE was BLOCKED — no connection to release)", True, blocker or ""),
+            )
 
         exit_code = 0 if all(ok for _, ok, _ in results) else 1
     finally:

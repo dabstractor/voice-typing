@@ -7,10 +7,9 @@
 //     slot replaced by another extension → STICKY unsupported (fail closed).
 //   - the base editor is created EXACTLY ONCE INSIDE the app-invoked factory (the captured
 //     previous factory is never invoked elsewhere — no orphan editor).
-//   - resources (the runtime seam) start in session_start — NEVER in the extension factory —
+//   - resources (the native client) start in session_start — NEVER in the extension factory —
 //     and are released by an idempotent session_shutdown handler.
 //   - public-only imports; unsupported modes fail closed with a visible notice.
-import * as fs from "node:fs";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -18,7 +17,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Editor, EditorComponent, EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { VoiceEditor, type VoiceAction } from "./editor.ts";
-import { SocketPeerRuntime, xdgControlSocketPath, type EditorRuntime } from "./runtime.ts";
 import { createIndicator, type IndicatorTimers } from "./src/ui/indicator.ts";
 import { onSessionState, resetSessionStateForTest, type SessionUiState } from "./src/ui/session-state.ts";
 import {
@@ -46,7 +44,6 @@ type EditorFactory = (
 const state = {
 	mounted: null as VoiceEditor | null,
 	unsupported: false,
-	runtime: null as EditorRuntime | null,
 	factory: null as EditorFactory | null,
 	notifiedMounted: false,
 	// P1.M2.T1.S6: ONE indicator + state subscription per mount wave (disposed in
@@ -72,8 +69,6 @@ function isIndicatorPhase(s: SessionUiState): s is "starting" | "listening" | "f
 export function resetStateForTest(): void {
 	state.mounted = null;
 	state.unsupported = false;
-	if (state.runtime) state.runtime.close();
-	state.runtime = null;
 	state.factory = null;
 	state.notifiedMounted = false;
 	releaseVoiceClient(); // P1.M2.T1.S2: the module-level client must not leak across tests
@@ -142,19 +137,6 @@ function mountEditor(ctx: ExtensionContext): void {
 				client: () => currentVoiceClient(),
 			});
 		});
-		editor.onKeyObserved = (data) => {
-			// Smoke/no-orphan telemetry: one frame per keystroke from THE mounted editor only.
-			if (state.runtime?.connected) {
-				state.runtime.send(JSON.stringify({ type: "key", length: data.length }));
-			}
-		};
-		editor.onTextChanged = () => {
-			if (state.runtime?.connected) {
-				state.runtime.send(
-					JSON.stringify({ type: "change", revision: editor.revision }),
-				);
-			}
-		};
 		editor.onVoiceAction = (action, source) => {
 			const { notify } = invokeAction(action, source);
 			ctx.ui.notify(notify, "info");
@@ -190,21 +172,10 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 				state.notifiedMounted = true;
 				ctx.ui.notify("voice-typing: voice editor mounted", "info");
 			}
-			// Runtime seam: connect to the peer if one is listening at the canonical XDG
-			// path (the smoke's mock peer in S1; the real daemon socket from S2 on). Started
-			// HERE in session_start (never from the factory); released in session_shutdown.
-			try {
-				const sockPath = xdgControlSocketPath();
-				if (fs.existsSync(sockPath)) {
-					const rt = new SocketPeerRuntime(sockPath);
-					state.runtime = rt;
-					void rt.connect().then((ok) => {
-						if (!ok && state.runtime === rt) state.runtime = null;
-					});
-				}
-			} catch {
-				// No XDG_RUNTIME_DIR: the seam stays offline; the editor keeps working.
-			}
+			// BUG-008: NO socket is opened here. The native client (ensureVoiceClient,
+			// below) is the ONLY production resource — it dials lazily on the first eligible
+			// Start and is released in session_shutdown. Startup, /reload waves and ordinary
+			// input MUST produce zero daemon-socket traffic (the smoke asserts this).
 			// P1.M2.T1.S2: surface the native client's visible warnings/notices through
 			// THIS session's ui, and create the (module-level) client — it does NOT connect
 			// here (lazy connect on the first start; one session per lifetime).
@@ -218,10 +189,8 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", (_event, _ctx) => {
 		// Idempotent release: hooks/timers live on the editor instance (dropped with the
-		// wave) + the runtime transport. Ownership state is module-level and survives.
-		const rt = state.runtime;
-		state.runtime = null;
-		rt?.close();
+		// wave); the native client's socket is closed by releaseVoiceClient below.
+		// Ownership state is module-level and survives.
 		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (revokes the pinned target: shutdown; P1.M2.T1.S6: state → idle)
 		// P1.M2.T1.S6: this wave's indicator is disposed — timer stopped, no further
 		// requestRender, no lingering tint; the state subscription is cancelled.

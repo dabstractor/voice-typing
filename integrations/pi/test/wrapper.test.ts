@@ -17,6 +17,10 @@ import {
 	xdgControlSocketPath,
 } from "../runtime.ts";
 import { default as voiceTypingExtension, resetStateForTest } from "../index.ts";
+import { currentVoiceClient, setTargetGuardFactory } from "../session.ts";
+import { TargetGuard } from "../src/guard.ts";
+import { resetSessionStateForTest } from "../src/ui/session-state.ts";
+import { MockEditor } from "./mock-editor.ts";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -275,70 +279,164 @@ test("commands registered: voice-start/stop/cancel (the action surface)", () => 
 	}
 });
 
-test("shutdown clears runtime + mounted (idempotent)", () => {
+test("shutdown is idempotent and opens no socket", async () => {
 	resetStateForTest();
-	const { pi, handlers } = makePi();
-	voiceTypingExtension(pi);
-	const ui: RecordedUi = { current: undefined, setCalls: [], notifies: [] };
-	const ctx = makeCtx(ui);
-	handlers["session_start"]![0]!({}, ctx);
-	// No runtime was connectable here (no socket) — shutdown must still be safe + idempotent.
-	handlers["session_shutdown"]?.[0]?.({}, ctx);
-	handlers["session_shutdown"]?.[0]?.({}, ctx);
-	assert.ok(true, "double shutdown did not throw");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vtwrap-test-"));
+	const peer = await countingPeer(dir);
+	const oldXdg = process.env.XDG_RUNTIME_DIR;
+	process.env.XDG_RUNTIME_DIR = dir;
+	try {
+		const { pi, handlers } = makePi();
+		voiceTypingExtension(pi);
+		const ui: RecordedUi = { current: undefined, setCalls: [], notifies: [] };
+		const ctx = makeCtx(ui);
+		handlers["session_start"]![0]!({}, ctx);
+		await new Promise((r) => setTimeout(r, 150)); // settle — session_start opens NOTHING (BUG-008)
+		handlers["session_shutdown"]?.[0]?.({}, ctx);
+		handlers["session_shutdown"]?.[0]?.({}, ctx);
+		assert.ok(true, "double shutdown did not throw");
+		assert.equal(peer.connections.length, 0, "no socket at any point in the wave");
+	} finally {
+		process.env.XDG_RUNTIME_DIR = oldXdg;
+		peer.server.close();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 // ---------------------------------------------------------------------------
-// Runtime seam started in session_start (never from the factory), released in shutdown
+// BUG-008 contract: session_start / reload / ordinary input open NO socket; an
+// eligible Start opens exactly ONE native connection (lazy dial), released at
+// shutdown. Counted on a real isolated socket peer — never single-sample.
 // ---------------------------------------------------------------------------
 
-test("session_start connects to a live peer at the XDG path; keys stream from ONE editor", async () => {
-	resetStateForTest();
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vtwrap-test-"));
-	fs.mkdirSync(path.join(dir, "voice-typing"), { recursive: true });
-	const sockPath = path.join(dir, "voice-typing", "control.sock");
+/** Bounded poll (25 ms) for an async condition — the close/connection events are async. */
+async function waitFor(pred: () => boolean, ms: number, what: string): Promise<void> {
+	const start = Date.now();
+	while (!pred()) {
+		if (Date.now() - start > ms) throw new Error(`waitFor timeout: ${what}`);
+		await new Promise((r) => setTimeout(r, 25));
+	}
+}
+
+/** A counting peer bound on the ISOLATED canonical XDG path
+ * (`$XDG_RUNTIME_DIR/voice-typing/control.sock`) — the exact path the native client
+ * resolves. Records connections + newline-delimited frames so the assertions COUNT. */
+async function countingPeer(dir: string): Promise<{
+	connections: net.Socket[];
+	frames: string[];
+	server: net.Server;
+}> {
 	const connections: net.Socket[] = [];
 	const frames: string[] = [];
 	const server = net.createServer((conn) => {
 		connections.push(conn);
 		conn.setEncoding("utf8");
+		let buf = "";
 		conn.on("data", (chunk: string) => {
-			for (const line of chunk.split("\n").filter((l) => l.trim())) frames.push(line);
+			buf += chunk;
+			let i: number;
+			while ((i = buf.indexOf("\n")) >= 0) {
+				const line = buf.slice(0, i).trim();
+				buf = buf.slice(i + 1);
+				if (line) frames.push(line);
+			}
 		});
+		conn.on("error", () => {});
 	});
-	await new Promise<void>((resolve) => server.listen(sockPath, resolve));
-	const oldXdg = process.env.XDG_RUNTIME_DIR;
-	process.env.XDG_RUNTIME_DIR = dir;
+	fs.mkdirSync(path.join(dir, "voice-typing"), { recursive: true });
+	await new Promise<void>((resolve) =>
+		server.listen(path.join(dir, "voice-typing", "control.sock"), resolve),
+	);
+	return { connections, frames, server };
+}
 
-	const { pi, handlers } = makePi();
-	voiceTypingExtension(pi);
-	const ui: RecordedUi = { current: undefined, setCalls: [], notifies: [] };
-	const ctx = makeCtx(ui);
-	handlers["session_start"]![0]!({}, ctx);
-	// Build the editor through the app factory (the runtime connect is in-flight):
-	const factory = ui.current!;
-	const editor = factory(fakeTui(), fakeTheme(), fakeKeybindings()) as VoiceEditor;
-	const deadline = Date.now() + 3000;
-	while (connections.length === 0 && Date.now() < deadline) {
-		await new Promise((r) => setTimeout(r, 25));
-	}
-	assert.equal(connections.length, 1, "exactly one connection (no orphan peer client)");
+const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("session_start, ordinary input and reload open NO socket; an eligible Start opens exactly ONE native connection, released on shutdown", async () => {
+	resetStateForTest();
+	resetSessionStateForTest();
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vtwrap-test-"));
+	const peer = await countingPeer(dir);
+	const oldXdg = process.env.XDG_RUNTIME_DIR;
+	process.env.XDG_RUNTIME_DIR = dir; // BEFORE session_start: ensureVoiceClient resolves THIS path
 	try {
+		const { pi, handlers } = makePi();
+		voiceTypingExtension(pi);
+		const ui: RecordedUi = { current: undefined, setCalls: [], notifies: [] };
+		const ctx = makeCtx(ui);
+		handlers["session_start"]![0]!({}, ctx);
+		const editor = ui.current!(fakeTui(), fakeTheme(), fakeKeybindings()) as VoiceEditor;
+		await settle(300); // settle, then COUNT — never a single immediate sample
+		assert.equal(peer.connections.length, 0, "session_start must NOT open a socket");
+
 		editor.handleInput("x");
-		await new Promise((r) => setTimeout(r, 100));
-		// ONE key frame (onKeyObserved) + ONE change frame (the observer) — both from the
-		// single mounted editor (an orphan would double them):
-		assert.equal(frames.length, 2, "key frame + change frame from the mounted editor");
-		const types = frames.map((f) => JSON.parse(f).type).sort();
-		assert.deepEqual(types, ["change", "key"]);
-	} finally {
-		// Shutdown releases the socket (also on assertion failure — no dangling handles):
+		assert.equal(editor.getText(), "x", "ordinary typing preserved");
+		await settle(100);
+		assert.equal(peer.connections.length, 0, "ordinary input must NOT open a socket");
+		assert.equal(peer.frames.length, 0, "no telemetry frames on input");
+
+		// Reload wave: shutdown + a fresh extension registration (a real /reload
+		// re-executes the module) — still zero traffic across the whole wave.
 		handlers["session_shutdown"]![0]!({}, ctx);
-		await new Promise((r) => setTimeout(r, 100));
-		assert.ok(connections[0]!.destroyed, "peer connection released on session_shutdown");
+		resetStateForTest();
+		const { pi: pi2, handlers: handlers2 } = makePi();
+		voiceTypingExtension(pi2);
+		handlers2["session_start"]![0]!({}, ctx);
+		const editor2 = ui.current!(fakeTui(), fakeTheme(), fakeKeybindings()) as VoiceEditor;
+		await settle(300);
+		assert.equal(peer.connections.length, 0, "the reload wave must NOT open a socket");
+		assert.equal(peer.frames.length, 0, "no telemetry frames across the reload wave");
+
+		// The ONE legitimate production connection: an eligible Start. MockEditor-backed
+		// guard factory (the proven makeRig recipe) so the action drives the native client.
+		const mockEditor = new MockEditor([""]);
+		setTargetGuardFactory(() => {
+			return new TargetGuard({
+				mount: {
+					instance: () => mockEditor,
+					checkMounted: () => true,
+					valid: () => true,
+				},
+				editor: mockEditor as unknown as EditorComponent,
+				client: () => currentVoiceClient(),
+			});
+		});
+		editor2.onVoiceAction!("start", "pointer");
+		await waitFor(() => peer.connections.length === 1, 2000, "one native connection on Start");
+		assert.equal(peer.connections.length, 1, "exactly ONE native connection");
+		const start = JSON.parse(peer.frames[0]!) as { cmd: string; version: number; id: string };
+		assert.equal(start.cmd, "editor-start", "the v1 wire (editor-start)");
+		assert.equal(start.version, 1);
+		peer.connections[0]!.write(JSON.stringify({ event: "starting", id: start.id }) + "\n");
+		peer.connections[0]!.write(
+			JSON.stringify({ event: "listening", id: start.id, context_seeded: true }) + "\n",
+		);
+		await settle(200); // let the client settle into listening
+
+		handlers2["session_shutdown"]![0]!({}, ctx);
+		await waitFor(() => peer.connections[0]!.destroyed, 2000, "socket released on shutdown");
+	} finally {
 		process.env.XDG_RUNTIME_DIR = oldXdg;
-		server.close();
+		peer.server.close();
 		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("static guard: index.ts production code has no fs/runtime-double import and no telemetry frames", () => {
+	// Comments are prose (they may legitimately MENTION the history) — check CODE only.
+	const src = fs.readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+		.replace(/\/\*[\s\S]*?\*\//g, "")
+		.replace(/\/\/.*$/gm, "");
+	for (const needle of [
+		'"node:fs"',
+		"SocketPeerRuntime",
+		"MockRuntime",
+		"EditorRuntime",
+		'"key"',
+		'"change"',
+		"state.runtime",
+	]) {
+		assert.ok(!src.includes(needle), `index.ts production code must not contain ${needle}`);
 	}
 });
 

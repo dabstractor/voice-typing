@@ -68,6 +68,7 @@ const server = net.createServer((conn) => {
 		}
 	});
 	conn.on("error", () => {});
+	conn.on("close", () => log({ type: "peer-close", at: Date.now() }));
 });
 
 server.listen(sockPath, () => {

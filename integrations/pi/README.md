@@ -1,7 +1,7 @@
 # voice-typing — Pi integration (PRD §4.8.1 D)
 
 Opt-in contextual dictation for [Pi](https://github.com/earendil-works/pi) via a **mounted
-editor wrapper**. The wrapper, the public runtime seam, the editor-local invocation surface,
+editor wrapper**. The wrapper, the editor-local invocation surface,
 AND the native v1 editor-session client (P1.M2.T1) are all shipped here: a click on the
 border `[start]` control starts a real daemon session seeded with the pre-caret draft, each
 accepted final is spliced at the live caret with a per-final undo boundary, and every
@@ -16,7 +16,7 @@ the INVOKE leg at the native v1 wire):
 
 | Fact | Value |
 |---|---|
-| Upstream Pi | **1.7.0** (`@earendil-works/pi-coding-agent`) — mount (marker once) / preserved keys (typed key = ONE frame) / mock-peer socket round-trip + real timer event / **pointer `[start]` on a nonempty draft sends a native v1 `editor-start` carrying the draft prefix as `context`, draft byte-identical** / `/reload` remount (exactly one new peer connection, keys still work): **PASS** |
+| Upstream Pi | **1.7.0** (`@earendil-works/pi-coding-agent`) — mount (marker once) / preserved keys with **ZERO socket traffic** (startup, `/reload`, ordinary input: no connection opened, no frames sent) / **pointer `[start]` on a nonempty draft opens EXACTLY ONE native v1 connection whose `editor-start` carries the draft prefix as `context`, draft byte-identical** / the connection is **released at shutdown** (peer-close observed) and a `/reload` remount does NOT reconnect: **PASS** |
 | Pi-Bolt | **1.7.0 (Pi-Bolt 1.3.2, linux-x64, JIT off)** — same matrix: **PASS** (no patch, no JIT switch, no terminal-key simulation) |
 | Unit suites (same day) | `npm run typecheck` clean; `npm test` 192 passed / 0 failed (2 env-gated/deferred skips) |
 | Session journey (same day) | `validate.sh` Phase 5's embedded real-Pi + fake-v1-daemon journey passed on BOTH binaries: seeded `editor-start` from a mid-draft caret → `starting`/`listening` → two finals spliced in place → `applied` ACKs → stop → `ended` → one undo per final |
@@ -38,11 +38,12 @@ the INVOKE leg at the native v1 wire):
   (`/voice-start` etc.) exist as a convenience route but are NOT the native surface: typing
   them into a NONEMPTY draft changes/submits the draft (editor_apis.md caveat) — the pointer
   control is the draft-safe route; a `registerShortcut` mapping (opt-in) is the next route.
-- The **smoke's mock peer speaks the throwaway S1 schema** (it logs every line as a
-  `peer-frame` and pongs): the v1 client that the `[start]` click spins up is therefore
-  revoked by the pong moments after the request — the smoke asserts the REQUEST wire and the
-  untouched draft, NOT a full session journey. The journey evidence lives in `validate.sh`
-  Phase 5 (real Pi + a fake v1 daemon).
+- The **smoke's mock peer speaks the throwaway S1 schema** (it logs `peer-connect` /
+  `peer-frame` / `peer-close` entries and pongs every line): the v1 client that the
+  `[start]` click spins up is therefore revoked by the pong moments after the request —
+  the smoke asserts the REQUEST wire (exactly one connection, draft untouched) and the
+  release (peer-close), NOT a full session journey. The journey evidence lives in
+  `validate.sh` Phase 5 (real Pi + a fake v1 daemon).
 - Not yet proven: packaging/installer polish (the copy/symlink install below works but is
   manual). Anything outside the table above is unproven.
 
@@ -90,16 +91,20 @@ ctx.ui.setEditorComponent((tui, theme, keybindings) => {
 - **Fail closed**: slot replacement by another extension → sticky `unsupported` (visible
   warning, never re-claimed — no race to seize the slot). Non-TUI modes install nothing.
   Paste-marker ambiguity in the draft → `eligibility()` refuses.
-- **Lifecycle**: resources (the runtime seam) start in `session_start` — never in the
-  extension factory — and `session_shutdown` releases them idempotently. `/reload` re-runs
-  the wave; ownership state is module-level.
+- **Lifecycle**: the ONE production resource — the native v1 client — is created in
+  `session_start` and dials LAZILY on the first eligible Start (never at startup:
+  startup, `/reload` waves and ordinary input produce ZERO socket traffic — BUG-008);
+  `session_shutdown` releases it idempotently. `/reload` re-runs the wave; ownership
+  state is module-level.
 - **Actions**: `voice-start` / `voice-stop` / `voice-cancel` via `pi.registerCommand` AND the
   editor-local border control (fixed columns, see `editor.ts` `VOICE_BORDER_ZONES`) — all
   wired to the real native session over the transport (see the client section below).
-- **Runtime seam** (`runtime.ts`): `EditorRuntime` (`connect/send/onEvent/close`), the
-  canonical `xdgControlSocketPath()` (`$XDG_RUNTIME_DIR/voice-typing/control.sock`),
-  `MockRuntime` (in-memory, unit tests), and `SocketPeerRuntime` (smoke-only real transport;
-  superseded by the native client for sessions).
+- **Runtime doubles** (`runtime.ts`, TEST-ONLY): `EditorRuntime`
+  (`connect/send/onEvent/close`), `MockRuntime` (in-memory, unit tests), and
+  `SocketPeerRuntime` (smoke-only real transport) — NONE of them is used by the
+  production entry path (BUG-008 removed the S1 telemetry seam). The production exports
+  are the canonical `xdgControlSocketPath()` (`$XDG_RUNTIME_DIR/voice-typing/control.sock`)
+  and `RuntimeSeamError`, consumed by `session.ts`'s lazy native dial.
 
 ## Install (S5 will polish)
 
@@ -117,8 +122,10 @@ ctx.ui.setEditorComponent((tui, theme, keybindings) => {
 cd integrations/pi
 npm install        # dev types only (@types/node, typescript); peers resolve via symlinks
 npm run typecheck  # tsc --noEmit
-npm test           # hermetic unit tests (node --test; mocked ExtensionAPI/ui + mock peer)
-# Two-binary isolated-PTY smoke (env-gated; mirrors tests/pi_seam_lab.py isolation):
+npm test           # hermetic unit tests (node --test; mocked ExtensionAPI/ui + counting peer)
+# Two-binary isolated-PTY smoke (env-gated): zero socket traffic on startup/reload/ordinary
+# input; EXACTLY ONE native connection on the [start] click (v1 editor-start wire, draft
+# untouched); released at shutdown, remount does not reconnect (BLOCKED invoke still exits 0).
 timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin /home/dustin/.local/bin/pi
 timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin /home/dustin/.local/bin/pi-bolt
 ```
@@ -217,7 +224,7 @@ never resends.
 
 ```bash
 cd integrations/pi
-timeout 180 npm test            # shared vectors + client laws + S1 wrapper/smoke + real-socket smoke + S3 target/guard + S4 splice + S6 UI (indicator/mappings/tripwire)
+timeout 180 npm test            # shared vectors + client laws + wrapper (BUG-008 contract: zero idle traffic, ONE native connection on Start) + runtime-double units + S3 target/guard + S4 splice + S6 UI (indicator/mappings/tripwire)
 timeout 120 npx tsc --noEmit -p .   # the type gate
 ```
 

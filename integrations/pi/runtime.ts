@@ -1,11 +1,13 @@
-// integrations/pi/runtime.ts — the PUBLIC runtime seam (PRD §4.8.1 D; P1.M2.T1.S1).
+// integrations/pi/runtime.ts — TEST-ONLY runtime doubles (PRD §4.8.1 D; P1.M2.T1.S1).
 //
-// S1 ships: the EditorRuntime interface, the canonical XDG control-socket path rule, an
-// in-memory MockRuntime (unit tests), and a minimal real-transport SocketPeerRuntime used by
-// the smoke/mock-peer harness (connect/read/write/timers over a real UNIX socket — the PEER
-// is mocked, the transport is not). The REAL EditorRuntime implementation + the native
-// voice-typing session protocol is P1.M2.T1.S2 — this file deliberately does NOT implement
-// the protocol (frames here are the throwaway smoke schema, marked as such).
+// BUG-008: the production entry (index.ts) uses NONE of the doubles below — the ONE
+// legitimate production connection is the native v1 client in session.ts (created in
+// session_start, dials lazily on the first eligible Start, released in session_shutdown).
+// The SOLE production exports here are xdgControlSocketPath() (session.ts's lazy native
+// dial) and RuntimeSeamError. EditorRuntime / MockRuntime / SocketPeerRuntime are
+// TEST-ONLY doubles kept for the hermetic unit tests (test/wrapper.test.ts) and the PTY
+// smoke's mock-peer harness. Frames here are the throwaway smoke schema — do not build
+// on them.
 //
 // No resources are created at import time (nothing starts from the extension factory —
 // docs/extensions.md:254; resources belong to session_start and are released in
@@ -31,6 +33,8 @@ export function xdgControlSocketPath(env: NodeJS.ProcessEnv = process.env): stri
 
 export class RuntimeSeamError extends Error {}
 
+/** TEST-ONLY runtime seam shape (see the file header): the production session path is
+ * the native v1 client in session.ts, not any EditorRuntime implementation. */
 export interface EditorRuntime {
 	/** True once the transport is connected to the peer. */
 	readonly connected: boolean;
@@ -45,7 +49,7 @@ export interface EditorRuntime {
 	close(): void;
 }
 
-/** In-memory runtime for hermetic unit tests: records sent frames and echoes each one back
+/** TEST-ONLY (in-memory double for hermetic unit tests): records sent frames and echoes each one back
  * through a real setTimeout (exercises the event-dispatch + timer path without sockets). */
 export class MockRuntime implements EditorRuntime {
 	readonly sent: string[] = [];
@@ -76,12 +80,11 @@ export class MockRuntime implements EditorRuntime {
 }
 
 /**
- * SMOKE/TEST TRANSPORT — a minimal newline-delimited JSON client over node:net.
+ * TEST-ONLY SMOKE TRANSPORT — a minimal newline-delimited JSON client over node:net.
  *
- * This exists so P1.M2.T1.S1 can prove the seam (connect/read/write/timers) against a MOCK
- * PEER over a real isolated UNIX socket. It speaks NO application protocol (frames are
- * pass-through strings). P1.M2.T1.S2 replaces this with the real EditorRuntime implementing
- * the native voice-typing session protocol — do not build on the frame shapes used here.
+ * Superseded in production by the native v1 client (session.ts); kept for the isolated
+ * unit tests + the mock-peer harness. It speaks NO application protocol (frames are
+ * pass-through strings) — do not build on the frame shapes used here.
  */
 export class SocketPeerRuntime implements EditorRuntime {
 	private socket: net.Socket | null = null;
