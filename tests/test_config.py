@@ -189,6 +189,12 @@ _REV2_BOOL_FIELDS = (
     ("asr", "context_prompt"),
     ("output", "streaming"),
     ("cancel", "on_backspace"),
+    # BUG-007: these four were annotated bool but never checked — a quoted TOML
+    # `"false"` parsed as a truthy str and silently INVERTED the written intent.
+    ("asr", "graceful_stop"),
+    ("output", "append_space"),
+    ("feedback", "hypr_notify"),
+    ("feedback", "notify_on_final"),
 )
 
 
@@ -221,6 +227,93 @@ def test_bool_fields_round_trip_through_toml():
     assert cfg.asr.context_prompt is False
     assert cfg.output.streaming is False
     assert cfg.cancel.on_backspace is False
+
+
+# --- BUG-007: the four unchecked bool flags (quoted-TOML repro + both paths) ---------
+
+
+def test_bool_fields_reject_quoted_toml_boolean(tmp_path):
+    """THE literal BUG-007 repro: a QUOTED `"false"` in a real TOML file parses as str
+    (tomllib converts only bare true/false) — a non-empty str is truthy, so it silently
+    inverted the written intent. Every bool key must raise a TypeError naming the key,
+    on a quoted "false" AND on a quoted "true"."""
+    cases = [
+        ("asr", "graceful_stop", "false"),
+        ("output", "append_space", "false"),
+        ("feedback", "hypr_notify", "false"),
+        ("feedback", "notify_on_final", "false"),
+        ("asr", "graceful_stop", "true"),
+        ("output", "append_space", "true"),
+        ("feedback", "hypr_notify", "true"),
+        ("feedback", "notify_on_final", "true"),
+    ]
+    for section, key, quoted in cases:
+        f = tmp_path / "c.toml"
+        f.write_text(f'[{section}]\n{key} = "{quoted}"\n', encoding="utf-8")
+        with pytest.raises(TypeError, match=key):
+            VoiceTypingConfig.from_toml_file(f)
+
+
+def test_bool_fields_bare_toml_false_true_round_trip(tmp_path):
+    """BARE false/true keep working: tomllib yields genuine bools and the flags take
+    the written value identity-exactly (is False / is True) on a real TOML file."""
+    false_file = tmp_path / "false.toml"
+    false_file.write_text(
+        "[asr]\ngraceful_stop = false\n"
+        "[output]\nappend_space = false\n"
+        "[feedback]\nhypr_notify = false\nnotify_on_final = false\n",
+        encoding="utf-8",
+    )
+    cfg = VoiceTypingConfig.from_toml_file(false_file)
+    assert cfg.asr.graceful_stop is False
+    assert cfg.output.append_space is False
+    assert cfg.feedback.hypr_notify is False
+    assert cfg.feedback.notify_on_final is False
+
+    true_file = tmp_path / "true.toml"
+    true_file.write_text(
+        "[asr]\ngraceful_stop = true\n"
+        "[output]\nappend_space = true\n"
+        "[feedback]\nhypr_notify = true\nnotify_on_final = true\n",
+        encoding="utf-8",
+    )
+    cfg = VoiceTypingConfig.from_toml_file(true_file)
+    assert cfg.asr.graceful_stop is True
+    assert cfg.output.append_space is True
+    assert cfg.feedback.hypr_notify is True
+    assert cfg.feedback.notify_on_final is True
+
+
+def test_bool_fields_direct_construction_rejects_non_bool():
+    """The guard lives in __post_init__, so DIRECT dataclass construction rejects a
+    quoted boolean too — no TOML involved, same field-qualified TypeError."""
+    with pytest.raises(TypeError, match="graceful_stop"):
+        AsrConfig(graceful_stop="false")
+    with pytest.raises(TypeError, match="append_space"):
+        OutputConfig(append_space="false")
+    with pytest.raises(TypeError, match="hypr_notify"):
+        FeedbackConfig(hypr_notify="false")
+    with pytest.raises(TypeError, match="notify_on_final"):
+        FeedbackConfig(notify_on_final="false")
+
+
+def test_bool_fields_reject_other_truthy_types():
+    """Beyond the sibling list: any other truthy-looking type is NOT a flag either —
+    2, "False", "0", {}, [] all raise (isinstance(x, bool) accepts ONLY True/False)."""
+    for section, key in _REV2_BOOL_FIELDS:
+        for bad in (2, "False", "0", {}, []):
+            with pytest.raises(TypeError, match=key):
+                VoiceTypingConfig.from_toml({section: {key: bad}})
+
+
+def test_bool_fields_defaults_unchanged():
+    """The guards must not flip a default: omitted keys keep the exact shipped values
+    (regression pin while editing the __post_init__ neighborhood)."""
+    cfg = VoiceTypingConfig()
+    assert cfg.asr.graceful_stop is False
+    assert cfg.output.append_space is True
+    assert cfg.feedback.hypr_notify is True
+    assert cfg.feedback.notify_on_final is True
 
 
 def test_cancel_devices_wrong_type_raises():

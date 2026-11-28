@@ -124,6 +124,14 @@ class AsrConfig:
                 f"[asr] context_prompt expects bool, got "
                 f"{type(self.context_prompt).__name__}: {self.context_prompt!r}"
             )
+        # graceful_stop likewise (BUG-007): a quoted TOML boolean ("false") parses as a
+        # non-empty str — TRUTHY — and would silently INVERT the written intent (the
+        # immediate-stop default would become the opt-in drain).
+        if not isinstance(self.graceful_stop, bool):
+            raise TypeError(
+                f"[asr] graceful_stop expects bool, got "
+                f"{type(self.graceful_stop).__name__}: {self.graceful_stop!r}"
+            )
         # device VALUE validation (VT-005): only "cuda" | "cpu" are valid. A typo such as
         # device="cud" or device="gpu" is a valid str so it passed the type guard above, but it
         # would then flow into _resolve_device_config -> AudioToTextRecorder(device=…) and fail
@@ -178,6 +186,13 @@ class OutputConfig:
             raise TypeError(
                 f"[output] streaming expects bool, got "
                 f"{type(self.streaming).__name__}: {self.streaming!r}"
+            )
+        # append_space likewise (BUG-007) — mirrors the streaming guard: a quoted TOML
+        # boolean ("false") is a truthy str and would silently invert the written intent.
+        if not isinstance(self.append_space, bool):
+            raise TypeError(
+                f"[output] append_space expects bool, got "
+                f"{type(self.append_space).__name__}: {self.append_space!r}"
             )
         # stream_chunks VALUE validation (same typo class as backend/delivery):
         # only "char" | "word" are valid.
@@ -302,19 +317,34 @@ class FeedbackConfig:
                                   # hypr_notify=False still wins (suppresses ALL popups).
 
     def __post_init__(self) -> None:
-        """Validate notify_ms is an int (bugfix Issue 4 / PRD §4.5 robustness).
+        """Validate notify_ms and the two bool flags (bugfix Issue 4 / PRD §4.5 robustness).
 
         notify_ms is the only runtime-numeric FeedbackConfig field. tomllib parses a bare `2500` as
         int (correct); `2500.0` parses as float and `true`/`"2500"` as bool/str. Reject all but a
         genuine int (and reject bool, an int subclass) at load time, mirroring AsrConfig.__post_init__
-        and the unknown-key TypeError. Only notify_ms is validated here — the other fields are out of
-        scope (a wrong-typed state_file fails at file-open with a clear error; a wrong-typed bool is
-        merely truthy).
+        and the unknown-key TypeError. hypr_notify / notify_on_final are validated as GENUINE bools
+        (BUG-007): a quoted TOML "false" parses as str and is truthy — it would silently INVERT the
+        written intent (toasts still pop), so it is rejected at load like every sibling bool key.
+        state_file is still validated only at file-open (a wrong type fails there with a clear error).
         """
         _v = self.notify_ms
         if isinstance(_v, bool) or not isinstance(_v, int):
             raise TypeError(
                 f"[feedback] notify_ms expects int, got {type(_v).__name__}: {_v!r}"
+            )
+        # The two bool flags must be genuine bools (BUG-007) — mirrors the
+        # AsrConfig.context_prompt / OutputConfig.streaming guards: a quoted TOML
+        # boolean ("false") is a truthy str, so it would silently invert the written
+        # intent (toasts still pop) instead of disabling them.
+        if not isinstance(self.hypr_notify, bool):
+            raise TypeError(
+                f"[feedback] hypr_notify expects bool, got "
+                f"{type(self.hypr_notify).__name__}: {self.hypr_notify!r}"
+            )
+        if not isinstance(self.notify_on_final, bool):
+            raise TypeError(
+                f"[feedback] notify_on_final expects bool, got "
+                f"{type(self.notify_on_final).__name__}: {self.notify_on_final!r}"
             )
 
     def resolved_state_file(self) -> str:

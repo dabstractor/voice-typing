@@ -23,12 +23,16 @@
 #   at load time (a typo raises an error instead of being silently ignored). Wrong-typed values are
 #   rejected at load too: a string where a number is expected raises TypeError (so
 #   `auto_stop_idle_seconds = "thirty"` fails fast, not silently).
+#   Booleans must be BARE true/false: a quoted "false" is a STRING (and a non-empty
+#   string is truthy), so every bool key (graceful_stop, append_space, streaming,
+#   context_prompt, on_backspace, hypr_notify, notify_on_final) REJECTS a quoted
+#   boolean at load with a field-qualified TypeError — never silently truthy.
 #
 # =============================================================================
 
 
 [asr]   # speech recognition: models, device, voice-activity-detection timing
-graceful_stop                = false  # 2026-10: stop = IMMEDIATE disarm (mic off now, racing final dropped, tail stays typed). true = old drain (up to ~5s) first.
+graceful_stop                = false  # 2026-10: stop = IMMEDIATE disarm (mic off now, racing final dropped, tail stays typed). true = old drain (up to ~5s) first. (bare true/false — a quoted "false" is REJECTED)
 
 lite_model                   = "small.en"          # the SINGLE transcription model (Rev 2 single-mode): loaded once, used for BOTH live partials AND typed finals. Dictation is armed/disarmed with Ctrl+Alt+Super+D.
 language                     = "en"                # ISO-639-1 code, e.g. "en", "es", "fr", "de".
@@ -45,7 +49,7 @@ auto_unload_idle_seconds     = 1800.0              # after this many seconds DIS
 [output]   # how typed text leaves the daemon
 
 backend     = "wtype"   # "wtype" (Wayland virtual keyboard, default) | "ydotool" (kernel uinput, TTY/X fallback) | "null" (types nothing; used by the headless E2E tests). The daemon auto-falls-back from wtype to ydotool on failure.
-append_space = true     # append one trailing space after each final so consecutive utterations flow as words. false = type text verbatim.
+append_space = true     # append one trailing space after each final so consecutive utterations flow as words. false = type text verbatim. (bare true/false — a quoted "false" is REJECTED)
 streaming   = true      # PRD §4.2quater: type stabilized partials live as the utterance grows. Revisions are debounced for smoothness: live typing is extend-only while the decoder wobbles, one mid-utterance correction only after ~2 s of sustained divergence, and one authoritative correction at the end of each utterance. false = append-only finals (rollback hatch to the pre-Rev-2 typing behavior).
 stream_chunks = "char" # live-stream flush granularity (ONLY when streaming=true): "word" = hold each partial's delta until the next non-word char, then type the whole word-chunk at once (\W-to-\W — text lands word-by-word, never letter-by-letter); "char" = legacy behavior (every delta types as soon as it arrives). Word chunks cost a fraction of a second of extra latency per word and cut the number of injected bursts dramatically.
 delivery    = "stream-edit"  # The ONLY accepted value (or omit the key): system-wide keyboard delivery of finals/partials. "bulk-text" (a retired lab experiment) is rejected at load with migration guidance — remove the key or set "stream-edit". Editor integrations do not use this selector.
@@ -66,9 +70,9 @@ duck_volume_pct  = 15      # target sink volume % for the "volume" tier (wpctl).
 [feedback]   # runtime state file + Hyprland notifications
 
 state_file  = ""        # "" (empty) -> resolved at runtime to $XDG_RUNTIME_DIR/voice-typing/state.json (set by systemd user sessions). Set an absolute path to override. If empty AND XDG_RUNTIME_DIR is unset, the daemon raises at write time (no silent fallback). Leave empty for normal use.
-hypr_notify = true      # show a hyprctl notify one-liner for start/final/stop. Requires Hyprland; harmless elsewhere (the notify call is skipped when false).
+hypr_notify = true      # show a hyprctl notify one-liner for start/final/stop. Requires Hyprland; harmless elsewhere (the notify call is skipped when false). (bare true/false — a quoted "false" is REJECTED)
 notify_ms   = 2500      # how long the hyprctl notification stays on screen, in milliseconds.
-notify_on_final = true  # also pop a hyprctl popup for each FINALIZED utterance ("✔ <text>")? The text is already typed into the focused window, so this is redundant for most setups — set false to keep only the brief Recording / Recording Stopped toasts. hypr_notify=false still suppresses EVERYTHING.
+notify_on_final = true  # also pop a hyprctl popup for each FINALIZED utterance ("✔ <text>")? The text is already typed into the focused window, so this is redundant for most setups — set false to keep only the brief Recording / Recording Stopped toasts. hypr_notify=false still suppresses EVERYTHING. (bare true/false — a quoted "false" is REJECTED)
 
 
 [filter]   # post-recognition text cleanup (consumed by textproc.clean)
