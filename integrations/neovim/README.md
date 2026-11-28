@@ -111,3 +111,74 @@ Run under `timeout` (AGENTS.md two-timeout rule). The Lua side never modifies th
 - **S3** — byte-exact splice + undo + padding: consumes `on_offer`, calls `ack(seq)`.
 - **S4** — actions/mappings/`<Plug>` + `VimLeavePre` teardown wiring: calls `stop()`/`cancel()`.
 - **S5** — whisper.nvim UI pieces: consume `on_state`/`on_listening`/`on_finishing`/`on_ended`/`on_loss`.
+
+---
+
+## Target pinning & invalidation (P1.M2.T2.S2 — `target.lua` + `guard.lua`)
+
+The Neovim adapter's safety core (PRD §4.8.1 A/C/D): an explicit Start pins the live
+Insert-mode target; from that instant the session is valid ONLY at exactly that
+buffer/window/caret/revision. This mirrors the Pi adapter's `target.ts`/`guard.ts` 1:1 so
+S4 renders the SAME reasons in every editor.
+
+### Eligibility (what Start accepts)
+
+Ordinary LIVE writable buffers only — that includes an unsaved ordinary file buffer
+(e.g. the Pi external-editor draft) and scratch/no-name buffers (both carry `buftype ""
+— verified). Every ineligible case refuses with ONE visible reason and there is NO
+fallback to global delivery:
+
+- `not_mounted` — the adapter/deps are not wired;
+- `unsupported_editor` — the editor lacks a required API surface;
+- `unsupported_mode` — mode is not Insert (v1 rule: Start requires `mode == "i"`);
+- `selection_present` — visual mode (v/V/CTRL-V) is a selection;
+- `readonly` / `nonmodifiable` — independent options; BOTH are checked;
+- `special_buffer` — non-empty `buftype` (terminal/prompt/help/quickfix/…) or a target
+  that is not valid+loaded;
+- `paste_marker` — caller-supplied fact (parity reason; no nvim detector in v1);
+- `excluded` — the caller's filetype denylist matched.
+
+### The seed (`capture_seed`, PRD §4.8.1 A)
+
+At pin, the adapter reads the NEWEST ≤ 4096 BYTES of text BEFORE the caret, across lines,
+cut on a UTF-8 code-point boundary (tail cut, the opposite of the wire codec's head
+truncate). Text after the caret, selection contents, and other buffers are NEVER read;
+gathering involves ZERO editor mutation. `send_context = false` (opt-out) and
+whitespace-only pre-caret text both yield an EMPTY seed — the pin and pinned delivery are
+unchanged; only the decoder starts unseeded. The seed text is consumed by
+`client:start(seed)` and is NEVER retained: the checkpoint stores its byte length only.
+
+### Invalidation (`TargetGuard`, PRD §4.8.1 C — sticky)
+
+The moment any of these happens, the session is dead — EVEN IF the user immediately
+returns: caret move (`CursorMovedI` — a caret-only move does not bump the tick), any
+manual edit incl. undo/redo/history completion (`changedtick` inequality is THE signal —
+undo still moves it; a restored-text edit reports `edit_and_return` but is equally a
+loss), mode change / InsertLeave (`mode_change`; entering visual reports `selection`),
+window or buffer switch / buffer unload (`replaced` — after `bdelete!` `is_valid` stays
+true while `is_loaded` goes false, so liveness pairs BOTH), editor exit (`shutdown`).
+
+Revocation is IDEMPOTENT and STICKY: mark dead → clear the checkpoint → detach the hooks
+(attach callbacks return `true` — `nvim_buf_detach` does not exist; `on_changedtick`
+never fires — both verified) → `client:lost()` synchronously before returning. Exactly
+one `lost()` per session; `pin()` on a dead guard refuses (a new Start builds a NEW
+guard). Every scheduled closure carries a generation; a stale closure can never act,
+resurrect, or double-revoke. The ONE exemption is the adapter's own verified splice
+(S3) running inside `guard:run_own_mutation(fn)`.
+
+### The Lua checkpoint contract (`TargetCheckpoint` — what S3 consumes)
+
+`{ buf, win, row (1-based), col (0-based BYTE), tick, mode="i", send_context, session_id,
+pinned_text_len }` — editor identity + caret in `nvim_win_get_cursor` units (bytes, never
+display columns) + the revision at pin. Before EACH splice S3 calls
+`guard:assert_live()` which rechecks, in order: buffer `is_valid` AND `is_loaded`;
+current window == `win`; mode == "i"; `changedtick` == `tick`; caret == `row`/`col`.
+`assert_live` is pure — it returns `cp, nil` or `nil, reason` and leaves revocation to
+the observers; a splice runs inside `guard:run_own_mutation` and S3 re-pins ONCE after
+its own verified edit (the own edit advanced the tick).
+
+### Wiring
+
+`tests/run.sh` Level 2b runs `tests/target_guard_test.lua` (28 hermetic mocked-API cases
++ 1 guarded real-runtime case) alongside S1's suites; Level 1's loadfile glob covers the
+new modules automatically.
