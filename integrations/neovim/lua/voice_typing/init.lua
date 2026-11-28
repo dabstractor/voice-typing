@@ -157,21 +157,42 @@ function M.setup(opts)
   -- The user command: force=false (Neovim 0.12.6 defaults to true!) + pcall —
   -- a pre-existing foreign :VoiceTyping is NEVER clobbered and NEVER deleted
   -- by teardown (command_owned=false ⇒ wiring skipped, one warning).
-  local ok_cmd = pcall(vim.api.nvim_create_user_command, COMMAND, function(o)
-    local arg = type(o.args) == "string" and o.args:match("^%s*(.-)%s*$") or ""
-    if arg == "start" or arg == "stop" or arg == "cancel" then
-      actions[arg]()
-    else
-      vim.notify("voice-typing: usage: VoiceTyping start|stop|cancel", vim.log.levels.WARN)
+  -- VT-005: ownership is probed by LOOKING first (nvim_get_commands) instead of
+  -- the old try-and-fail create. A refused nvim_create_user_command emits E174
+  -- through Neovim's error printer ("Error in command line..script …: E174:
+  -- Command already exists") even inside a Lua pcall — so on a real user's
+  -- screen with a foreign command, and in every headless gate, the HANDLED
+  -- failure still sprayed editor error text. Probe-first never triggers the
+  -- error: a foreign global/buffer command ⇒ command_owned=false, one warning,
+  -- wiring skipped — identical outcome, zero noise. force=false and the pcall
+  -- stay as belt-and-suspenders for any corner the probe cannot see.
+  local function vt_command_exists()
+    if vim.api.nvim_get_commands({})[COMMAND] then
+      return true
     end
-  end, {
-    nargs = 1,
-    complete = function()
-      return { "start", "stop", "cancel" }
-    end,
-    desc = "voice-typing: start|stop|cancel dictation",
-    force = false,
-  })
+    local ok_buf, buf_cmds = pcall(vim.api.nvim_buf_get_commands, 0, {})
+    return ok_buf and buf_cmds[COMMAND] ~= nil
+  end
+  local ok_cmd = not vt_command_exists()
+  if ok_cmd then
+    ok_cmd = pcall(function()
+      vim.api.nvim_create_user_command(COMMAND, function(o)
+        local arg = type(o.args) == "string" and o.args:match("^%s*(.-)%s*$") or ""
+        if arg == "start" or arg == "stop" or arg == "cancel" then
+          actions[arg]()
+        else
+          vim.notify("voice-typing: usage: VoiceTyping start|stop|cancel", vim.log.levels.WARN)
+        end
+      end, {
+        nargs = 1,
+        complete = function()
+          return { "start", "stop", "cancel" }
+        end,
+        desc = "voice-typing: start|stop|cancel dictation",
+        force = false,
+      })
+    end)
+  end
   st.command_owned = ok_cmd
   if not ok_cmd then
     local warn = deps.warn

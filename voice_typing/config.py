@@ -442,6 +442,22 @@ class FilterConfig:
             raise TypeError(
                 f"[filter] min_chars expects int, got {type(_v).__name__}: {_v!r}"
             )
+        # blocklist: must be a LIST before anything iterates it (VT-003 residual after
+        # BUG-007). TOML's flexible types made these load-time silent traps:
+        #   blocklist = "you"  -> iterated CHARACTER-WISE, so clean()'s blocklist became
+        #                         {'y','o','u'} and matching singles were silently dropped;
+        #   blocklist = {a=1}  -> a TOML table arrives as a dict; iterating it yields the
+        #                         KEYS (the same character/set trap through a different door);
+        #   blocklist = 5      -> the element loop raised bare "'int' object is not
+        #                         iterable", the only sibling error not naming its key.
+        # Require list strictly (what TOML arrays produce and what the type annotation
+        # promises); every other type is a config typo and is rejected at LOAD time.
+        if not isinstance(self.blocklist, list):
+            raise TypeError(
+                f"[filter] blocklist expects a list of strings (a TOML array like "
+                f"[\"you.\", \"bye.\"]), got {type(self.blocklist).__name__}: "
+                f"{self.blocklist!r}"
+            )
         # blocklist: each element must be a str (textproc calls .lower() on every entry).
         for _i, _entry in enumerate(self.blocklist):
             if not isinstance(_entry, str):
@@ -461,6 +477,22 @@ class LogConfig:
     """
 
     level: str = "INFO"  # "INFO" | "DEBUG" (case-insensitive at apply time)
+
+    def __post_init__(self) -> None:
+        """Validate `level`'s TYPE at load time (VT-003 residual after BUG-007).
+
+        Any TYPE was accepted: `level = 5`, `= ["DEBUG"]`, `= true` all loaded and were
+        caught only later by _configure_log_level's generic "invalid level" warning (which
+        never names the key's type). A wrong NAME (unknown string) stays a tolerated,
+        warned deferred error — the documented "INFO" | "DEBUG" vocabulary is checked at
+        APPLY time — but a non-str is a config typo and is rejected here, mirroring every
+        sibling key's load-time TypeError with the key named.
+        """
+        if not isinstance(self.level, str):
+            raise TypeError(
+                f"[log] level expects str (\"INFO\" or \"DEBUG\"), "
+                f"got {type(self.level).__name__}: {self.level!r}"
+            )
 
 
 # BUG-006: the ONLY top-level TOML tables from_toml understands. Anything else in the

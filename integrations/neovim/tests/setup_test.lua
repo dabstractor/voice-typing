@@ -292,7 +292,14 @@ case("foreign_command_survives", function()
   vim.api.nvim_create_user_command("VoiceTyping", function()
     s.foreign_ran = true
   end, { nargs = 1, force = true })
+  -- VT-005: the ownership probe below is EXPECTED to fail (E174) — that is the
+  -- detection mechanism — but the failure must be handled QUIETLY: pcall through
+  -- a Lua closure, so nvim's error printer never emits "E174: Command already
+  -- exists" into a green gate (or a user's screen). Pin both halves.
+  local errmsg_before = vim.v.errmsg
   do_setup(s)
+  eq(vim.v.errmsg, errmsg_before,
+    "no editor error text leaks from the expected E174 (VT-005)")
   local warned = false
   for _, w in ipairs(s.warnings) do
     if w:find("already defined elsewhere", 1, true) then

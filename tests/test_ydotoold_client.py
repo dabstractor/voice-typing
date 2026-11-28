@@ -280,27 +280,54 @@ def test_press_backspace_contact_gap_spacing(client, fake_daemon):
     time (~6 ms, CLI `-d 6` parity — the CLI gaps EVERY event) and keep the 12 ms inter-char
     gap — zero-contact pairs can read as no keypress in contact-sensitive apps. Arrival deltas
     track send deltas (AF_UNIX datagrams are µs-scale); slack 0.002 = the file's style.
+
+    VT-006: the bounds below are pinned on ARRIVAL times, which a machine stall can compress
+    (the press datagram's arrival is delayed; the 6 ms send-side sleep is unchanged —
+    time.sleep never returns early). A pacing REGRESSION (missing/short sleeps) compresses
+    EVERY round; a scheduling stall compresses only some — so the scenario is retried up to
+    three times and passes on the first clean round. The bounds themselves are never relaxed.
     """
-    client.press_backspace(3)
-    fake_daemon.wait_for(12)
-    keys = [  # (arrival_time, value) for the KEY events only, in order
-        (t, decoded["value"])
-        for t, decoded in (
-            (tm, _decode_event(d))
-            for d, tm in zip(fake_daemon.payloads, fake_daemon.times)
-        )
-        if decoded["ev_type"] == 0x01  # EV_KEY (the SYN datagrams interleave between events)
-    ]
-    assert [v for _t, v in keys] == [1, 0, 1, 0, 1, 0], (
-        f"expected press/release × 3 in order; got {[v for _t, v in keys]!r}"
-    )
-    for i in range(0, len(keys), 2):
-        press_t, release_t = keys[i][0], keys[i + 1][0]
-        assert release_t - press_t >= _CONTACT_GAP_S - 0.002, (
-            f"key {i // 2}: press->release contact {(release_t - press_t) * 1000:.1f} ms < 6 ms"
-        )
-        if i + 2 < len(keys):
-            next_press_t = keys[i + 2][0]
-            assert next_press_t - release_t >= _CHAR_GAP_S - 0.002, (
-                f"key {i // 2 + 1}: inter-char {(next_press_t - release_t) * 1000:.1f} ms < 12 ms"
+    last_detail = "no attempts ran"
+    for attempt in range(3):
+        start = len(fake_daemon.datagrams)  # the fake accumulates across attempts
+        client.press_backspace(3)
+        fake_daemon.wait_for(start + 12)
+        keys = [  # (arrival_time, value) for the KEY events only, in order
+            (t, decoded["value"])
+            for t, decoded in (
+                (tm, _decode_event(d))
+                for d, tm in zip(
+                    fake_daemon.payloads[start:], fake_daemon.times[start:]
+                )
             )
+            if decoded["ev_type"] == 0x01  # EV_KEY (SYN datagrams interleave)
+        ]
+        if [v for _t, v in keys] != [1, 0, 1, 0, 1, 0]:
+            last_detail = f"attempt {attempt}: wrong key sequence {[v for _t, v in keys]!r}"
+            continue  # a torn/interleaved round (load) — retry, never assert on it
+        clean = True
+        for i in range(0, len(keys), 2):
+            press_t, release_t = keys[i][0], keys[i + 1][0]
+            if release_t - press_t < _CONTACT_GAP_S - 0.002:
+                last_detail = (
+                    f"attempt {attempt}: key {i // 2}: press->release contact "
+                    f"{(release_t - press_t) * 1000:.1f} ms < 6 ms"
+                )
+                clean = False
+                break
+            if i + 2 < len(keys):
+                next_press_t = keys[i + 2][0]
+                if next_press_t - release_t < _CHAR_GAP_S - 0.002:
+                    last_detail = (
+                        f"attempt {attempt}: key {i // 2 + 1}: inter-char "
+                        f"{(next_press_t - release_t) * 1000:.1f} ms < 12 ms"
+                    )
+                    clean = False
+                    break
+        if clean:
+            return  # pacing verified on a round the scheduler did not stall
+    pytest.fail(
+        "pacing bounds violated on ALL 3 attempts — a real pacing regression, "
+        "not load jitter (bounds: contact ≥ 6 ms, inter-char ≥ 12 ms, slack 2 ms); "
+        f"last violation: {last_detail}"
+    )

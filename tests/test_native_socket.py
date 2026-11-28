@@ -255,6 +255,28 @@ def _emit_final(e, uid, text):
     e.d.on_final(text)
 
 
+def _assert_mic_released_after_end(e, next_sid=SID2):
+    """VT-001 (validation): ANY end that funnels through terminate_native (ACK deadline,
+    stale ACK / overflow queue revocation, protocol breach) must release the microphone
+    like cancel/stop/loss do — `_listening` cleared (later speech must NOT route to the
+    system-wide typing backend, and `voicectl status` must not say `listening: on` next to
+    `native: ended`) and a fresh reservation ACCEPTED (the pre-fix leak made every
+    editor-start busy until an explicit `voicectl stop`). Asserts both, by reserving a
+    fresh owner session (closed immediately; its EOF teardown is the standard path)."""
+    assert not e.d._listening.is_set(), (
+        "_listening stayed set after the native session ended — later speech would type "
+        "system-wide and every editor-start would be refused busy (VT-001)"
+    )
+    c2 = _editor_start(e, sid=next_sid)
+    f = c2.recv()
+    assert f == {"event": "starting", "id": next_sid}, (
+        f"reservation after the end was refused — leaked state locks editors out: {f}"
+    )
+    c2.close()
+    assert _until(lambda: not e.d._native_owner_live_locked(), timeout=3.0)
+    assert not e.d._listening.is_set()
+
+
 def _assert_frames_valid(frames):
     for f in frames:
         if "event" in f:
@@ -542,6 +564,7 @@ def test_stale_ack_is_delivery_failed_no_further_final(env):
     assert c.recv() is None
     assert [f.get("event") for f in c.frames].count("ended") == 1  # no second ended
     assert not [f for f in c.frames if f.get("event") == "final" and f["seq"] > 1]
+    _assert_mic_released_after_end(env)  # VT-001: the stale-ACK end releases the mic
 
 
 def test_ack_timeout_revokes_then_late_ack_ignored(env):
@@ -558,6 +581,7 @@ def test_ack_timeout_revokes_then_late_ack_ignored(env):
     assert c.recv(timeout=0.6) is None  # EOF: no resend, no replay, no second ended
     assert [f.get("event") for f in c.frames].count("ended") == 1
     assert c.recv() is None or True  # EOF (client may already be at EOF)
+    _assert_mic_released_after_end(env)  # VT-001: the ACK-deadline end releases the mic
 
 
 # === 8. one live owner; ordinary clients intact ===============================
@@ -625,6 +649,7 @@ def test_overflow_nine_unsettled_finals(env):
     assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)  # monotonic, unique
     snap = env.d._native_recovery.recover(SID)
     assert snap is not None, "unsettled finals stay recoverable"
+    _assert_mic_released_after_end(env)  # VT-001: the overflow end releases the mic
 
 
 # === 10. loss barriers ========================================================

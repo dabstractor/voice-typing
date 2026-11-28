@@ -627,8 +627,9 @@ the 15 s budget on `systemctl stop` while armed).
 The pytest suite is hermetic: daemon-constructing tests build against a fake media ducker via
 `tests/conftest.py` (`hermetic_daemon_media` / `hermetic_cfg()`), so running pytest never
 touches your live session bus or pauses your playing media, and the subprocess-recorder tests
-stay order-independent. `tests/test_daemon.py` is CPU-only (~16 s — no CUDA, no model load);
-its 20 legacy lazy-separator reds are baselined by name in `tests/G1_BASELINE.md` (the G1 CPU
-addendum) — diff failures against that named set instead of expecting a clean run. Run one
-test file per call under GNU `timeout`, e.g. `timeout 300 .venv/bin/python -m pytest
-tests/test_daemon.py -q`; there is no ruff/mypy gate — pytest is the gate.
+stay order-independent. `tests/test_daemon.py` is CPU-only (~16 s — no CUDA, no model load)
+and is expected to pass CLEAN (291 passed / 0 failed as of 2026-11-28): the formerly-failing
+lazy-separator expectations were all fixed (the named inventory is in `tests/G1_BASELINE.md`,
+closed by its dated 2026-11-28 note), so any FAILED name there is a new failure. Run one test file per call under
+GNU `timeout`, e.g. `timeout 300 .venv/bin/python -m pytest tests/test_daemon.py -q`; there is
+no ruff/mypy gate — pytest is the gate.

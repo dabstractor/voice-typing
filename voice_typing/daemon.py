@@ -3936,13 +3936,33 @@ class VoiceTypingDaemon:
         teardown callback — on the calling thread after releasing the lock. Ends WITHOUT drain
         (no settle window is armed; the caller owns expiry of the recovery store —
         request_shutdown/shutdown call _native_expire_at_exit; _handle_dead_host does not).
-        Idempotent (None if already ended)."""
+        Idempotent (None if already ended).
+
+        VT-001 (validation): the generic terminate funnel MUST release the microphone like
+        every other end path. An ended reservation clears the native fence, so a still-set
+        _listening would route the NEXT utterance through the GENERIC backend — dictation
+        typed system-wide with no editor scoping — and _native_blockers_locked() (the
+        _listening check in reserve_native) would refuse every later editor-start with
+        'busy'. Mirrors native_cancel: _disarm() in the SAME lock hold (after the end, so
+        its _native_mic_closed_locked tail is a no-op), then — off-lock, gated on
+        _text_in_flight exactly like _safe_abort/native_cancel (cancel BLOCKS forever unless
+        a thread is inside text()) — host.cancel() discards any in-flight utterance's audio
+        and unblocks text(). No drain is promised: that utterance is neither typed nor
+        retained (unsettled offers stay recoverable in the queue's revocation state)."""
         with self._lock:
             r = self._native
             if r is None or (token is not None and r.owner.token != token):
                 return None
             rec = self._end_native_locked(reason, cause)
+            if self._listening.is_set():
+                self._disarm()  # VT-001: mic off in the SAME hold (its native tail is now a no-op)
         self._flush_native_end()
+        host = self._host  # off-lock: discard any in-flight utterance's audio + unblock text()
+        if host is not None and self._text_in_flight.is_set():
+            try:
+                host.cancel()
+            except Exception:
+                logger.exception("host.cancel() raised (best-effort; ignored)")
         return rec
 
     def begin_native_drain(self, reason: str) -> bool:

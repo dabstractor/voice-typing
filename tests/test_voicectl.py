@@ -1016,6 +1016,26 @@ def test_context_start_busy_reply_exit_1(monkeypatch, tmp_path, capsys):
     assert _SEED_MARKER not in out.out + out.err
 
 
+def test_arm_busy_reply_renders_error_exit_1(monkeypatch, tmp_path, capsys):
+    """VT-002 (validation): the arm commands must SURFACE the daemon's busy rejection —
+    'error: busy: a native editor session owns the mic' + exit 1 — never a silent
+    'listening: off' with exit 0. toggle/start ride the loading-hint sender, stop/cancel
+    the plain one; the daemon's exact busy reply shape (daemon.py _dispatch, P1.M1.T3.S4)
+    is pinned through BOTH routes and through the pure renderer."""
+    busy = {"ok": False, "listening": False, "busy": True,
+            "error": "busy: a native editor session owns the mic"}
+    monkeypatch.setattr(ctl, "_default_control_socket_path", lambda: str(tmp_path / "c.sock"))
+    monkeypatch.setattr(ctl, "send_command", lambda p, c, extra=None, **kw: busy)
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", lambda p, c, extra=None: busy)
+    for argv in (["toggle"], ["start"], ["stop"], ["cancel"]):
+        code = ctl.main(argv)
+        out = capsys.readouterr().out
+        assert code == 1, (argv, out)
+        assert "error: busy: a native editor session owns the mic" in out, (argv, out)
+    text, code = ctl.format_result("toggle", busy)
+    assert (text, code) == ("error: busy: a native editor session owns the mic", 1)
+
+
 def test_format_start_context_unseeded_reasons():
     """Pure format_result: the three reason codes + the defensive 'unknown'."""
     for reason in ("empty", "disabled", "unavailable"):

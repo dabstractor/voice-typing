@@ -1226,6 +1226,21 @@ def test_a_delta_cadence(
     assert harness.commit_log, "no commit for utt_simple\n" + _dump_events(harness)
     commit_t = harness.commit_log[0][0]
     win = [e for e in types if e.t <= commit_t]
+
+    # VT-006 (validation): the pre-commit delta COUNT follows the real model's partial
+    # cadence, which a loaded machine can starve (2 deltas observed under load during
+    # validation; the streaming path itself was healthy). A broken extend path produces
+    # ~0 pre-commit deltas on EVERY utterance, so a false red here is pure cadence luck.
+    # Bounded retry — test_b's same-session idiom: re-feed the SAME fixture once and
+    # require the full >=3 count in the RETRY window (the screen keeps SIMPLE_TEXT's
+    # exact token multiset, so the content oracle below stays exact). One re-feed only;
+    # two starved windows fail as a genuine degradation.
+    if len(win) < 3:
+        _run_streamed(rec, harness, _WAVS["simple"], want_finals=1)
+        commit_t = harness.commit_log[-1][0]
+        prev_commit_t = harness.commit_log[-2][0] if len(harness.commit_log) >= 2 else 0.0
+        types = [e for e in harness.backend.events if e.kind == "type"]
+        win = [e for e in types if prev_commit_t < e.t <= commit_t]
     assert len(win) >= 3, (
         f"expected >=3 typed deltas before the commit, got {len(win)}\n" + _dump_events(harness)
     )

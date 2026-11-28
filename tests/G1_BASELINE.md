@@ -298,6 +298,15 @@ red across 4 consecutive observations each — stable-red conclusion strengthene
 
 ## G1 CPU addendum — tests/test_daemon.py (recorded 2026-11-23, code state `6ca9fee`)
 
+> **CLOSURE (dated 2026-11-28, code state `2d0cb55`, per the addendum's own set-diff rule "a
+> GONE name is a fix — update this addendum (dated)"):** all 20 named legacy reds below are
+> GONE. Three independent sweeps of `timeout 500 .venv/bin/python -m pytest tests/test_daemon.py
+> -q --tb=no` report **291 passed / 0 failed** (~16.7 s) — the separator contract was fixed
+> (separator glued into the typed payload per the eager contract), the compute-type expectations
+> updated, and the status/reseed asserts aligned. THE OPERATIVE BASELINE IS NOW THE EMPTY SET:
+> any FAILED name in this file is a NEW failure — investigate, never diff against the inventory
+> below (kept for provenance only).
+
 Reclassification (BUG-004): `tests/test_daemon.py` was misclassified as a CUDA hang vector and
 excluded from the G1 baseline, leaving its legacy reds classified nowhere. It is CPU-only (file
 header: "NO real RealtimeSTT / NO model load / NO CUDA"), hermetic post-T1 (fake ASR/mic/IM/
@@ -364,9 +373,11 @@ contract — separator as its own type op / final and space as two calls — whi
 **2** are multi-field status/reseed tuple asserts. Classification verdicts remain the owning
 tasks' — this addendum records reasons, not verdicts.
 
-### Future set-diff rule (operative)
+### Future set-diff rule (operative; SUPERSEDED by the 2026-11-28 closure above)
 
-Any sweep touching daemon code runs the file bounded and diffs the FAILED-name set against this
-inventory: **a NEW name is a new failure — investigate before trusting the change; a GONE name is
-a fix — update this addendum (dated).** Pass counts are never identity evidence (passers grow as
-tests land). Consumers: P1.M2.T1.S1, P1.M2.T2.S3, P1.M2.T3.S2.
+Historical rule (valid while the 20-case inventory was live): any sweep touching daemon code ran
+the file bounded and diffed the FAILED-name set against the inventory — a NEW name is a new
+failure, a GONE name is a fix. **Operative from 2026-11-28: the baseline is the empty set — every
+FAILED name in `tests/test_daemon.py` is a new failure; investigate before trusting the change.**
+Pass counts are never identity evidence (passers grow as tests land). Consumers: P1.M2.T1.S1,
+P1.M2.T2.S3, P1.M2.T3.S2.
