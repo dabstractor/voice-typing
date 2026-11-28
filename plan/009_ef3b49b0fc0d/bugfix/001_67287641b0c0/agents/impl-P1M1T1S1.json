@@ -1,0 +1,18 @@
+{
+  "role": "impl",
+  "item": "P1.M1.T1.S1",
+  "key": "P1M1T1S1",
+  "agent": "pizf",
+  "session": "prd-impl-P1M1T1S1",
+  "tag": "impl-P1M1T1S1-116396",
+  "cwd": "/home/dustin/projects/voice-typing",
+  "prompt_file": "/home/dustin/projects/voice-typing/plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/agents/impl-P1M1T1S1.prompt.md",
+  "started": 1795889881,
+  "artifacts": [
+    "The item's PRP: /home/dustin/projects/voice-typing/plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/P1M1T1S1/PRP.md",
+    "Research notes: /home/dustin/projects/voice-typing/plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/P1M1T1S1/research/",
+    "Task tree: /home/dustin/projects/voice-typing/plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/tasks.json",
+    "Static part of your kickoff prompt: /home/dustin/projects/voice-typing/plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/agents/_template-impl.md"
+  ],
+  "args": []
+}

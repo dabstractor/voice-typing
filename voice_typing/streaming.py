@@ -796,15 +796,28 @@ class StreamingOutput:
             (P1.M2.T6.S3): a stranded/session-frozen tail whose final races in late
             absorbs and STAYS frozen, and a user-keypress-frozen tail absorbs before
             the daemon's post-commit reset_boundary() lifts the per-utterance freeze.
-          - final EXTENDS the tail: type ONLY the guarded delta (same context shape
-            as _guard_context_delta). NOT debounced: commits are authoritative,
-            never wobble (the revision debounce exists only for partial cycles).
-          - final DIFFERS (revise/rewrite/shorter/fresh): MINIMAL-DIFF rewind (the
-            same common-prefix rule as partial typing): backspace only the typed
-            suffix beyond the kept prefix (including any leading separator in the
-            kept prefix), then type the guarded corrected suffix. NOT debounced: a commit
-            is once per utterance — the ONE authoritative end-of-utterance
-            correction the debounced partial path defers to.
+          - The WHOLE normalized final is guarded EXACTLY ONCE against the prior
+            `committed` text (PRD §4.2quater deterministic guards: `committed` — not
+            committed+tail — classifies the utterance end, so a model-supplied
+            sentence period SURVIVES at an utterance boundary and the next utterance
+            keeps its capital; a REAL mid-paragraph fragment is still lowercased +
+            de-perioded — BUG-003 fix, P1.M1.T1.S1). The synthetic continuation
+            separator is not decoder text: the guard sees the bare final; the
+            separator is re-attached to the guarded target for the diff.
+          - final EXTENDS the displayed tail (the guarded target starts with the
+            visible tail, EXACTLY): type ONLY the target's remainder — ZERO rewinds,
+            even when the guard lowercased the retained live tail (both guards agree
+            on the visible text). NOT debounced: commits are authoritative, never
+            wobble (the revision debounce exists only for partial cycles).
+          - otherwise: reconcile the displayed tail to the guarded target —
+            MINIMAL-DIFF rewind of ONLY the divergent uncommitted suffix, then retype
+            the target's remainder. A case-insensitively-equal but VISIBLY different
+            retained prefix is rewound too (the screen must show the guarded target,
+            never a stale case form); the rewind never enters committed text; the
+            suffix is NEVER re-guarded (re-guarding a delta could lowercase a word
+            INSIDE the authoritative final). NOT debounced: a commit is once per
+            utterance — the ONE authoritative end-of-utterance correction the
+            debounced partial path defers to.
         Then append the trailing space iff append_space, advance the checkpoint
         (`committed` gains the text ACTUALLY TYPED + the space, so future guards and
         the context prompt diff against screen truth), clear the tail, lift
@@ -871,48 +884,62 @@ class StreamingOutput:
                 self._suppressed = False
                 self._feedback.update_partial(self._committed)
                 return
-            if self._tail and _ci_startswith(text, self._tail[1:] if self._lead_sep else self._tail):
-                # EXTEND: the final confirms the tail (case-insensitively, against the
-                # diff base — a synthesized leading separator is not decoder text) —
-                # type only the guarded delta (sliced from the ORIGINALS), with the
-                # inter-final space GLUED into the same payload (never a lone spawn).
-                delta = text[(len(self._tail) - (1 if self._lead_sep else 0)) :]
-                guarded = ""
+            # BUG-003 fix (P1.M1.T1.S1): derive the GUARDED WHOLE-FINAL TARGET once.
+            # `text` starts with " " only when the prepend block above synthesized the
+            # continuation separator — peel it for the language rule, re-attach after.
+            _lead = 1 if self._lead_sep else 0
+            vtail = self._tail[_lead:]
+            prepended = text.startswith(" ")
+            bare = text[1:] if prepended else text
+            target = textproc.apply_streaming_guards(self._committed, bare)
+            if prepended:
+                target = " " + target
+            if self._tail and vtail == target[: len(vtail)]:
+                # EXTEND: the guarded target confirms the displayed tail — the
+                # retained visible prefix already EQUALS the target prefix (a
+                # guard-lowercased live tail extends; a case-only visible mismatch
+                # does not and falls through to the reconcile path) — type only the
+                # target's remainder (sliced from the ALREADY-GUARDED target; never
+                # re-guarded), with the inter-final space GLUED into the same
+                # payload (never a lone spawn). Zero rewinds by design.
+                delta = target[len(vtail) :]
                 if delta:
-                    guarded = textproc.apply_streaming_guards(
-                        self._guard_context_delta(), delta
-                    )
-                    if guarded:
-                        if not self._safe_type(guarded + space):
-                            return  # frozen by the fail-safe; tail frozen on screen
-                        self._tail += guarded
-                if not guarded and space:
+                    if not self._safe_type(delta + space):
+                        return  # frozen by the fail-safe; tail frozen on screen
+                    self._tail += delta
+                if not delta and space:
                     # Final confirmed the tail exactly — carry the separator lazily
                     # instead of a lone-space spawn (browser-safe).
                     self._pending_leading_space = True
                 typed = self._tail
             else:
-                # REVISE / fresh start: minimal-diff rewind + guarded suffix retype
-                # (PRD §4.2quater rule 2 — the same common-prefix rule as partial
-                # typing, against the diff base; a synthesized separator is kept by
-                # keep_n). A commit is authoritative — never debounced.
-                _vt = self._tail[1:] if self._lead_sep else self._tail
-                k = _ci_common_prefix_len(_vt, text)
-                keep_n = k + (1 if self._lead_sep else 0)
-                guarded = textproc.apply_streaming_guards(
-                    self._guard_context(self._tail[:keep_n]), text[k:]
-                )
+                # REVISE / fresh start: reconcile the displayed tail against the
+                # guarded target — minimal-diff rewind of ONLY the divergent
+                # uncommitted suffix, then retype the target's remainder. The
+                # prefix length shrinks to the longest EXACT-equal prefix first:
+                # a case-insensitively equal but VISIBLY different retained prefix
+                # would change the screen text, so it is rewound too (never the
+                # committed region; a synthesized separator is kept by keep_n).
+                # A commit is authoritative — never debounced; NO suffix re-guard.
+                k = _ci_common_prefix_len(vtail, target)
+                if vtail[:k] != target[:k]:
+                    exact = 0
+                    while exact < k and vtail[exact] == target[exact]:
+                        exact += 1
+                    k = exact
+                keep_n = k + _lead
+                suffix = target[k:]
                 if not self._safe_backspace(len(self._tail) - keep_n):
                     return  # frozen; on-screen state unknown — touch nothing further
-                if guarded:
+                if suffix:
                     # Space GLUED into the retype payload (never a lone spawn).
-                    if not self._safe_type(guarded + space):
+                    if not self._safe_type(suffix + space):
                         self._tail = self._tail[:keep_n]  # screen truth after the landed rewind
                         return  # frozen mid-retype: the rewind landed, the retype did not
                 elif space:
                     # Nothing to retype after the rewind — carry the separator lazily.
                     self._pending_leading_space = True
-                self._tail = self._tail[:keep_n] + guarded
+                self._tail = self._tail[:keep_n] + suffix
                 self._lead_sep = self._tail.startswith(
                     " "
                 )  # a synthesized separator is the only way tail[0] is a space

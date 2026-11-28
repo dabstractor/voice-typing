@@ -17,7 +17,12 @@ context_after_last_boundary() slicing helper.
 """
 from __future__ import annotations
 
+import random
+
+import pytest
+
 from voice_typing.streaming import StreamingOutput, context_after_last_boundary
+from voice_typing.textproc import apply_streaming_guards
 from voice_typing.typing_backends import TypingBackend
 
 
@@ -107,14 +112,16 @@ def test_commit_extend_types_only_delta_and_space():
     assert fb.partials[-1] == "hello world "
 
 
-def test_commit_extend_applies_casing_guard_to_the_delta():
-    # committed mid-sentence: the delta's first word is lowercased + a spurious
-    # single trailing '.' is stripped, exactly like the on_partial extend path.
+def test_commit_keeps_final_capital_and_period_from_empty_committed():
+    # BUG-003 fix: the commit guard keys on the PRIOR COMMITTED text — empty at
+    # session start — so the whole final lands VERBATIM: the model's capital +
+    # sentence period are KEPT (the old delta-guard read the tail's mid-sentence
+    # context and ate both). The final's own "Stop." waffle stays authoritative.
     stream, be, _fb = _make_stream()
     stream.on_partial("then he said")
-    stream.commit("then he said Stop.")     # mid-sentence final waffle
-    assert _typed(be) == ["then he said", " stop "]  # space GLUED into the delta payload (Rev 3d: never a lone spawn)
-    assert stream.committed == "then he said stop "
+    stream.commit("then he said Stop.")     # empty committed -> verbatim final
+    assert _typed(be) == ["then he said", " Stop. "]  # space GLUED into the payload
+    assert stream.committed == "then he said Stop. "
 
 
 def test_commit_empty_delta_defers_the_space_lazily():
@@ -236,25 +243,98 @@ def test_commit_advances_checkpoint_next_partial_diffs_against_empty_tail():
 
 
 def test_commit_checkpoint_guard_context_is_screen_truth():
-    # The guard stripped the final's spurious mid-sentence '.', so `committed` must
-    # NOT end with a terminator: the next utterance's first word stays lowercase.
+    # Screen truth after the BUG-003 fix: a TERMINATOR-ending commit puts '.' into
+    # `committed`, so the next utterance's capital is preserved — the checkpoint is
+    # the real casing context for every later fragment.
     stream, be, _fb = _make_stream()
     stream.on_partial("he said")
-    stream.commit("he said Stop.")          # '.' stripped by the mid-sentence guard
-    assert stream.committed == "he said stop "
+    stream.commit("he said Done.")          # empty committed -> verbatim; period KEPT
+    assert stream.committed == "he said Done. "
     stream.on_partial("Then")
-    assert _typed(be) == ["he said", " stop ", "then"]   # "Then" landed lowercase
+    assert _typed(be) == ["he said", " Done. ", "Then"]   # capital preserved
 
 
-def test_commit_extend_strips_spurious_mid_sentence_period():
-    # The delta guard is context-driven: committed is empty but the TAIL "Done" is
-    # mid-sentence context, so the final's lone '.' is stripped (same as on_partial).
+def test_commit_keeps_model_supplied_sentence_period():
+    # BUG-003 (PRD h3.2 repro): the utterance END is classified by `committed`
+    # (empty here), so the model's sentence period SURVIVES and the next utterance
+    # starts capitalized — no run-on lowercase cascade.
     stream, be, _fb = _make_stream()
     stream.on_partial("Done")
     stream.commit("Done.")
-    assert stream.committed == "Done "      # period eaten -> still mid-sentence
+    assert [c for c in be.calls if c[0] == "bs"] == []    # zero-rewind extension
+    assert _typed(be) == ["Done", ". "]                    # period-only delta + glued space
+    assert stream.committed == "Done. "
     stream.on_partial("Next")
-    assert _typed(be) == ["Done", " next"]       # deferred separator glued; lands lowercase
+    assert _typed(be) == ["Done", ". ", "Next"]            # next capital preserved
+
+
+# ---------------------------------------------------------------------------
+# BUG-003 (P1.M1.T1.S1): commit() guards the WHOLE normalized final exactly once
+# against the PRIOR committed text (never committed+tail, never the bare suffix),
+# then reconciles the displayed tail to that guarded target at character
+# boundaries: zero-rewind pure extension; minimal rewind of only the divergent
+# uncommitted text; case-only visible mismatches reconciled (the screen must show
+# the guarded target, not a stale case form). No punctuation is ever invented.
+# ---------------------------------------------------------------------------
+
+
+def test_commit_real_mid_paragraph_fragment_is_guarded():
+    # REAL mid-paragraph guard (semantics unchanged): prior commit with NO
+    # terminator -> first cased char lowercased, ONE spurious trailing '.' stripped.
+    stream, be, _fb = _make_stream()
+    stream.commit("He said")                # committed "He said " (nonterminal)
+    stream.on_partial("Stop")               # on_partial guard lowercases -> "stop"
+    stream.commit("Stop.")                  # commit guard agrees: "stop" ('.' stripped)
+    assert not [c for c in be.calls if c[0] == "bs"]      # zero rewinds (guards agree)
+    assert stream.committed == "He said stop "
+    assert _typed(be) == ["He said ", "stop"]
+
+
+def test_commit_guard_lowercased_prefix_extends_with_zero_rewinds():
+    # The documented reconciliation choice: when BOTH guards render the same
+    # visible prefix (on_partial lowercased the live tail; commit's whole-final
+    # guard agrees), the retained prefix extends with ZERO rewinds.
+    stream, be, _fb = _make_stream()
+    stream.commit("First one.")             # terminal committed
+    stream.on_partial("He said stop")       # terminal context -> verbatim
+    stream.commit("He said stop.")          # guard agrees -> delta is the period only
+    assert not [c for c in be.calls if c[0] == "bs"]
+    assert stream.committed == "First one. He said stop. "
+
+
+def test_commit_revise_keeps_final_capital_and_period_when_committed_ends_terminal():
+    # Committed ends in a terminator; the live tail landed as the decoder emitted
+    # it (lowercase); the authoritative final carries the capital + period. The
+    # case-only visible prefix mismatch is RECONCILED (rewind the mismatched
+    # uncommitted prefix — never committed text) and the guarded whole final is
+    # retyped. No suffix re-guarding; the capital + period survive.
+    stream, be, _fb = _make_stream()
+    stream.commit("First one.")             # committed "First one. " (terminal)
+    stream.on_partial("the second")         # terminal context -> verbatim lowercase
+    stream.commit("The second one.")        # model capital + period
+    assert be.calls == [
+        ("type", "First one. "),
+        ("type", "the second"),
+        ("bs", 10),
+        ("type", "The second one. "),
+    ]
+    assert stream.committed == "First one. The second one. "
+
+
+def test_commit_case_only_visible_mismatch_is_reconciled_minimally():
+    # Same reconciliation, minimal form: tail "then" vs target "Then we left." —
+    # rewind ONLY the divergent uncommitted prefix (4), retype the guarded target.
+    stream, be, _fb = _make_stream()
+    stream.commit("First.")
+    stream.on_partial("then")
+    stream.commit("Then we left.")
+    assert be.calls == [
+        ("type", "First. "),
+        ("type", "then"),
+        ("bs", 4),
+        ("type", "Then we left. "),
+    ]
+    assert stream.committed == "First. Then we left. "
 
 
 # ---------------------------------------------------------------------------
@@ -506,3 +586,83 @@ def test_frozen_commit_absorb_is_keystroke_free_even_with_failing_backend():
     assert stream.committed == "hello wor "  # tail absorbed + deferred separator
     assert stream.tail == ""
     assert be.calls == [("type", "hello wor")]
+
+
+# ---------------------------------------------------------------------------
+# BUG-003 seeded differentials: the screen after EVERY commit equals the
+# INDEPENDENTLY computed PRD expectation — prior committed +
+# apply_streaming_guards(committed_before, normalized final) + " " — across
+# seeded wobble (grow/shrink/case flips/'.' flips) at revision-debounce 0 and a
+# starved (10 s) debounce. Expectations come from the rule, not engine internals.
+# ---------------------------------------------------------------------------
+
+_FINALS = [
+    "The quick brown fox jumps over the lazy dog.",
+    "first fragment without punctuation",
+    "He said",
+    "Running late again",
+    "The weather looks good today.",
+    "Note to self: buy milk.",
+]
+
+
+class _ScreenBackend(TypingBackend):
+    """Simulated screen buffer: type_text appends, press_backspace truncates."""
+
+    def __init__(self) -> None:
+        self.screen = ""
+
+    def type_text(self, text: str) -> None:
+        self.screen += text
+
+    def press_backspace(self, n: int) -> None:
+        if n:
+            self.screen = self.screen[:-n]
+
+
+def _wobbles_for(final: str) -> list[str]:
+    words = final.split()
+    pool = [" ".join(words[:n]) for n in range(1, len(words) + 1)]
+    pool += [final[:-1], final.lower(), final + ".", final.rstrip(".")]
+    return pool
+
+
+@pytest.mark.parametrize("debounce_s", [0.0, 10.0])
+def test_commit_seeded_wobble_differentials(debounce_s):
+    """~200 seeded scenarios (100 x 2 debounce params): after EVERY commit the
+    simulated screen equals the independently computed expectation (one deferred
+    lazy separator allowed) — the punctuation/case contract across wobble."""
+    rng = random.Random(1234)
+    for _scenario in range(100):
+        be = _ScreenBackend()
+        stream, _backend, _fb = _make_stream(
+            backend=be, revision_debounce_s=debounce_s
+        )
+        expected = ""
+        for _cycle in range(rng.randint(2, 4)):
+            final = rng.choice(_FINALS)
+            for _w in range(rng.randint(1, 4)):
+                stream.on_partial(rng.choice(_wobbles_for(final)))
+            stream.commit(final)
+            guarded = apply_streaming_guards(expected, " ".join(final.split()))
+            expected = " ".join(p for p in (expected.rstrip(), guarded) if p) + " "
+            assert be.screen in (expected, expected[:-1]), (
+                f"screen {be.screen!r} != expected {expected!r} "
+                f"(debounce={debounce_s}, final={final!r})"
+            )
+
+
+def test_commit_failure_freezes_checkpoint_unchanged_seeded():
+    """Freeze invariant subset of the differential contract: a backend failure
+    inside commit freezes the engine and NEVER advances the checkpoint — the
+    committed text before the failed commit survives byte-for-byte."""
+    rng = random.Random(99)
+    for _case in range(6):
+        stream, be, _fb = _make_stream()
+        stream.commit(rng.choice(_FINALS))       # lands: committed = final + " "
+        before = stream.committed
+        stream.on_partial("tail bits")           # live tail typed
+        be._fail_type = True
+        stream.commit("authoritative correction")  # must NOT raise
+        assert stream.frozen is True
+        assert stream.committed == before        # checkpoint NOT advanced

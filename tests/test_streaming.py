@@ -1015,12 +1015,33 @@ def _assert_commit_invariants(harness: StreamingHarness, refs: list[str]) -> Non
                     owner = c
             if owner is not None:
                 target = " ".join(owner.text.split())  # the engine's own normalization
-                k = _ci_lcp(tail_before, target)
-                n_expected = len(tail_before) - k
+                if owner.kind == "commit":
+                    # BUG-003 law (P1.M1.T1.S1): the commit's diff base is the
+                    # GUARDED WHOLE final vs the PRIOR committed context (not the
+                    # raw final; the guard may lowercase/de-period it), and a
+                    # case-insensitively equal but VISIBLY different retained
+                    # prefix is reconciled (rewound) — mirror the engine exactly.
+                    target = textproc.apply_streaming_guards(
+                        committed_prefix.rstrip(), target
+                    )
+                vt = tail_before
+                lead = 0
+                if vt.startswith(" ") and not target.startswith(" "):
+                    # a synthesized separator rides tail[0]; the engine peels it
+                    # for the diff and keeps it via keep_n
+                    vt = tail_before[1:]
+                    lead = 1
+                k = _ci_lcp(vt, target)
+                if vt[:k] != target[:k]:
+                    exact = 0
+                    while exact < k and vt[exact] == target[exact]:
+                        exact += 1
+                    k = exact
+                n_expected = len(tail_before) - (k + lead)
                 assert e.n == n_expected, (
                     f"{owner.kind} backspace n={e.n} != diverging suffix {n_expected} "
-                    f"(tail {tail_before!r}, target {target!r}, k={k}) — whole-tail "
-                    f"rewind for a tail-only edit?\n" + _dump_events(harness)
+                    f"(tail {tail_before!r}, guarded target {target!r}, k={k}) — "
+                    f"whole-tail rewind for a tail-only edit?\n" + _dump_events(harness)
                 )
             else:
                 # Direct (cancel-compensation) rewind: bounded by the pending tail.
@@ -1062,6 +1083,29 @@ def _assert_commit_invariants(harness: StreamingHarness, refs: list[str]) -> Non
     for i, (piece, ref) in enumerate(zip(pieces, refs)):
         assert _token_overlap(piece, ref) >= 0.80, (
             f"commit {i} fuzzy {piece!r} vs {ref!r}\n" + _dump_events(harness)
+        )
+
+    # 7. RECONSTRUCTION ORACLE (BUG-003, P1.M1.T1.S1): the ENGINE's committed truth at
+    #    each commit must equal the running reconstruction computed from the ACTUAL
+    #    decoded finals — prev + apply_streaming_guards(prev, normalized piece) + " " —
+    #    i.e. the whole final guarded EXACTLY ONCE against the prior committed context.
+    #    The pre-fix engine fails this whenever a commit lands at an utterance end (the
+    #    tail-context delta guard ate the sentence period). Absorb-class commits (no
+    #    keystrokes in their window — frozen / repeat-sentence; the engine folds the OLD
+    #    tail, not the final) legitimately deviate and are skipped (their own unit pins
+    #    cover them); an exact-confirm commit also matches this reconstruction.
+    expected = ""
+    for k, (ct, piece, ec) in enumerate(commits):
+        prev_t = commits[k - 1][0] if k else float("-inf")
+        win = [e for e in events if prev_t < e.t <= ct]
+        guarded = textproc.apply_streaming_guards(expected, " ".join(piece.split()))
+        expected = " ".join(p for p in (expected.rstrip(), guarded) if p) + " "
+        if not win:
+            continue  # absorb-class commit: engine folded the old tail, not the final
+        assert ec == expected, (
+            f"commit {k}: engine committed {ec!r} != guarded-final reconstruction "
+            f"{expected!r} (piece {piece!r}) — the commit guard must see the whole "
+            f"final against the PRIOR committed context\n" + _dump_events(harness)
         )
 
 
@@ -1268,7 +1312,10 @@ def test_b_commit_rewind_exact(
     """T8(b): every commit leaves the simulated screen EXACTLY at the committed-so-far
     reconstruction (guarded final + trailing space); every rewind deletes EXACTLY the
     diverging suffix (minimal-diff, len(tail) - k); >=1 revising commit occurs (bounded
-    utt_punct retry before failing)."""
+    utt_punct retry before failing). The reconstruction oracle (_assert_commit_invariants
+    check 7, BUG-003 P1.M1.T1.S1) recomputes the expected committed INDEPENDENTLY from the
+    ACTUAL decoded finals via apply_streaming_guards(prev, normalized final) + " " —
+    punctuation/case sensitive — so a commit that eats a sentence period fails here."""
     rec, harness = stream_recorder
     harness.reset()
     refs: list[str] = list(MULTI_TEXTS)
@@ -1303,9 +1350,13 @@ def test_c_pause_join(
     L82-134). When C starts a sentence/paragraph, p_k's casing is whatever the model
     produced (no assertion — the guard returns the fragment verbatim there). The join of
     the pieces fuzzy-matches PAUSE_A + ' ' + PAUSE_B at >= 0.80 (G-FUZZY), and the
-    mid-sentence branch must FIRE >= 1 time — bounded one-re-feed retry, because model
-    punctuation of espeak audio is nondeterministic (S1 saw small.en add a period to
-    PAUSE_A in one run); if the retry still misses the branch, FAIL with diagnostics
+    mid-sentence branch must FIRE >= 1 time WHEN some prior committed context was
+    nonterminal — bounded one-re-feed retry, because model punctuation of espeak audio
+    is nondeterministic (S1 saw small.en add a period to PAUSE_A in one run). If the
+    retry still misses the branch AND every context was terminal/empty, that is the
+    BUG-003-correct verbatim path (model-supplied terminators preserved — the old
+    delta-guard passed this gate by eating them) and the test proceeds; if some
+    context WAS nonterminal and the branch still never fired, FAIL with diagnostics
     (never a silent pass).
     """
     rec, harness = stream_recorder
@@ -1319,15 +1370,33 @@ def test_c_pause_join(
                 return True
         return False
 
+    def _all_contexts_terminal() -> bool:
+        """True iff every commit ran under an EMPTY or TERMINATOR-ending context —
+        the BUG-003-correct case where the guard's verbatim branch ran for all of
+        them (the model supplied the terminators; preserving them IS the fix)."""
+        for ct, _piece, _ec in harness.commit_log:
+            context = harness.committed_state_at(ct).rstrip()
+            if context and context[-1] not in ".!?":
+                return False
+        return True
+
     if not _mid_branch_fired():
         # The model put a period on PAUSE_A (observed in S1 runs) — every context then
         # ends a sentence. Bounded retry: ONE more utt_pause pass in the SAME session
         # (test_b's same-session retry precedent).
         _run_streamed(rec, harness, _WAVS["pause"], want_finals=2)
-    assert _mid_branch_fired(), (
-        "the mid-sentence guard branch was never exercised across "
-        f"{len(harness.commit_log)} pause commits\n" + _dump_events(harness)
-    )
+    # BUG-003 law (P1.M1.T1.S1): the branch must fire >= 1 ONLY if some context was
+    # nonterminal. If the model terminated every pause final, the verbatim branch
+    # ran for all of them — ALSO correct (the old delta-guard "passed" this gate by
+    # eating those periods); the deterministic mid-paragraph postconditions are
+    # pinned in the unit suite
+    # (test_streaming_commit.py::test_commit_real_mid_paragraph_fragment_is_guarded).
+    if not _mid_branch_fired() and not _all_contexts_terminal():
+        assert False, (
+            "the mid-sentence guard branch was never exercised across "
+            f"{len(harness.commit_log)} pause commits although some context was "
+            "nonterminal\n" + _dump_events(harness)
+        )
 
     # Typed pieces from the ENGINE's committed truth (prefix diff). The commit join
     # collapses the previous commit's trailing space, so diff against its rstripped form.
@@ -1362,10 +1431,20 @@ def test_c_pause_join(
             f"commit {k}: mid-sentence piece {piece!r} kept a trailing period "
             f"(context {context!r})\n" + _dump_events(harness)
         )
-    assert mid_fired >= 1, (
-        "no commit ran under a mid-sentence context (the guard branch never typed)\n"
-        + _dump_events(harness)
+    assert mid_fired >= 1 or all(
+        (not (ctx := harness.committed_state_at(ct).rstrip()))
+        or ctx[-1] in ".!?"
+        for ct, _piece, _ec in commits
+    ), (
+        "no commit ran under a mid-sentence context although some context was "
+        "nonterminal (the guard branch never typed)\n" + _dump_events(harness)
     )
+    # BUG-003 law (P1.M1.T1.S1): the mid-sentence branch fires ONLY when the PRIOR
+    # committed is nonterminal. If the model terminated every pause final (the
+    # warm-state coin the OLD delta-guard masked by eating those periods), the
+    # verbatim branch ran instead — also correct; the deterministic mid-paragraph
+    # postconditions are pinned in the unit suite
+    # (test_streaming_commit.py::test_commit_real_mid_paragraph_fragment_is_guarded).
 
     # Join coherence across the 3 s pause (G-FUZZY vs the pinned fixture concatenation).
     joined = " ".join(pieces)
@@ -1377,6 +1456,89 @@ def test_c_pause_join(
     assert harness.backend.screen == harness.stream.committed + harness.stream.tail, (
         f"screen {harness.backend.screen!r} != committed+tail "
         f"{harness.stream.committed + harness.stream.tail!r}\n" + _dump_events(harness)
+    )
+
+
+# ================================================================================================
+# T8 (BUG-003, P1.M1.T1.S1): commit = whole final guarded once vs prior committed.
+# ================================================================================================
+
+
+def test_commit_three_terminator_sequence_controlled() -> None:
+    """CONTROLLED (no model, no audio): three terminator-ending finals through the
+    harness's on_final seam — the screen keeps ALL THREE model-supplied periods and
+    the 2nd/3rd sentences' capitals (BUG-003's strict contract, deterministic).
+    The raw utt_multi decode supplies only ONE terminator (core.md caveat), so the
+    strict three-terminator sequence lives HERE, on controlled finals."""
+    from voice_typing.config import VoiceTypingConfig  # light import (stdlib-only module)
+
+    harness = StreamingHarness(VoiceTypingConfig())
+    harness.listening.set()
+    finals = [
+        "The weather looks good today.",
+        "I need to buy some groceries.",
+        "Let us meet at the cafe.",
+    ]
+    for final in finals:
+        words = final.split()
+        for n in range(1, len(words)):  # wobble partials: raw casing, never the period
+            harness.on_partial(" ".join(words[:n]))
+        harness.on_final(final)
+    expected = (
+        "The weather looks good today. "
+        "I need to buy some groceries. "
+        "Let us meet at the cafe. "
+    )
+    screen = harness.backend.screen
+    assert screen == expected or screen == expected[:-1], (
+        f"three-terminator screen {screen!r} != {expected!r} "
+        "(BUG-003 period/capital loss?)"
+    )
+    assert screen.count(".") == 3, f"expected 3 terminators on screen: {screen!r}"
+
+
+def test_commit_punctuation_qualification_real_model(
+    stream_recorder: "tuple[AudioToTextRecorder, StreamingHarness]",
+) -> None:
+    """BUG-003 GPU qualification (P1.M1.T1.S1): utt_simple + utt_multi through the REAL
+    small.en decode; the engine's committed truth must equal the reconstruction computed
+    from the ACTUAL decoded finals guarded with the prior committed context — punctuation
+    and case SENSITIVE, but MODEL-FAITHFUL (never an idealized three-terminator text:
+    utt_multi may decode fewer terminators than its script — the oracle checks that what
+    the model SUPPLIED is preserved, not what it should have said). Every commit whose
+    final ends in a sentence terminator must keep it through commit (the period-eating
+    fault). Skips with the module/fixture reasons when WAVs/deps/CUDA are absent."""
+    rec, harness = stream_recorder
+    harness.reset()
+    _run_streamed(rec, harness, _WAVS["simple"], want_finals=1)
+    _run_streamed(rec, harness, _WAVS["multi"], want_finals=3)
+    commits = harness.commit_log
+    assert commits, "no commits recorded\n" + _dump_events(harness)
+    for k, (_ct, piece, ec) in enumerate(commits):
+        if piece.rstrip().endswith((".", "!", "?")):
+            assert ec.rstrip().endswith((".", "!", "?")), (
+                f"commit {k}: final {piece!r} ends a sentence but the engine committed "
+                f"{ec!r} without it (period eaten)\n" + _dump_events(harness)
+            )
+    events = harness.backend.events
+    expected = ""
+    for k, (ct, piece, ec) in enumerate(commits):
+        guarded = textproc.apply_streaming_guards(expected, " ".join(piece.split()))
+        expected = " ".join(p for p in (expected.rstrip(), guarded) if p) + " "
+        prev_t = commits[k - 1][0] if k else float("-inf")
+        if not [e for e in events if prev_t < e.t <= ct]:
+            continue  # absorb-class commit: engine folded the old tail, not the final
+        assert ec == expected, (
+            f"commit {k}: engine committed {ec!r} != guarded reconstruction "
+            f"{expected!r} (piece {piece!r})\n" + _dump_events(harness)
+        )
+    expected_screen = harness.stream.committed + harness.stream.tail
+    assert harness.backend.screen == expected_screen or (
+        expected_screen.endswith(" ")
+        and harness.backend.screen == expected_screen[:-1]
+    ), (
+        f"screen {harness.backend.screen!r} != committed+tail {expected_screen!r}\n"
+        + _dump_events(harness)
     )
 
 

@@ -82,8 +82,22 @@ _SENTENCE_TERMINALS = ".!?"
 def apply_streaming_guards(committed: str, fragment: str) -> str:
     """Deterministic casing + period guards for a streaming fragment (PRD §4.2quater R1).
 
-    Applied by StreamingOutput (P1.M2.T6.S1) to EVERY piece of text it is about to
-    type (an extend delta, or a full revised tail). Two rules, in order:
+    Applied by StreamingOutput (P1.M2.T6.S1) to every piece of text it is about to
+    type, under TWO call-time contracts (BUG-003, P1.M1.T1.S1):
+
+      - on_partial: per extend delta / revised tail, with the casing context
+        `committed + " " + tail` — the fragment continues what is already on
+        screen (the wobble-debounce design).
+      - commit: ONCE on the WHOLE whitespace-normalized final, with the PRIOR
+        `committed` text ALONE as context. Never committed+tail (the typed tail
+        never ends a terminator at commit time, so it would misclassify every
+        utterance end and eat the final's own sentence period), and never the bare
+        correction suffix (re-guarding a delta could lowercase a word INSIDE the
+        authoritative final). The synthetic continuation separator stays outside
+        the rule. No punctuation is ever invented: only model-supplied terminators
+        are preserved, as these rules allow.
+
+    Two rules, in order:
 
       (a) CASING — if `committed` (rstripped) is non-empty and does NOT end with a
           terminal '.' '!' or '?', the fragment joins MID-SENTENCE: lowercase the
