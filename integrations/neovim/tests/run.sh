@@ -36,6 +36,9 @@ timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/run.lua || status=1
 echo "== Level 2b: target/guard suite (P1.M2.T2.S2) =="
 timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/target_guard_test.lua || status=1
 
+echo "== Level 2c: splice suite (P1.M2.T2.S3; includes the real-runtime PTY undo case) =="
+timeout 120 "$NVIM" --headless -u NONE -i NONE -n -S tests/splice_test.lua || status=1
+
 echo "== Level 3: real pipe suite =="
 SOCK="$PWD/tests/.pipe_test.sock"
 rm -f "$SOCK"

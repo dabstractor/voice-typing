@@ -182,3 +182,70 @@ its own verified edit (the own edit advanced the tick).
 `tests/run.sh` Level 2b runs `tests/target_guard_test.lua` (28 hermetic mocked-API cases
 + 1 guarded real-runtime case) alongside S1's suites; Level 1's loadfile glob covers the
 new modules automatically.
+
+## Splice verification — one byte-exact, undoable final (P1.M2.T2.S3)
+
+Every final offer is delivered by `lua/voice_typing/splice.lua:apply(guard, client,
+offer, deps)` as ONE synchronous UI turn inside S1's scheduled `on_offer` dispatch
+(no awaits — compare-and-splice is one turn by construction). It mirrors
+`integrations/pi/src/splice.ts` 1:1: the same `SpliceOutcome` union
+(`applied | zero_diff | refused | uncertain | revoked`), the same ordering law, the
+same failure matrix — cross-adapter parity so S4's UI and the T10 docs share one
+vocabulary.
+
+**The edit (PRD §4.8.1 D-Neovim).** `assert_live` → empty text ⇒ `zero_diff` (acked,
+zero edits) → byte-offset checks → padding → inside `guard:run_own_mutation`:
+`let &l:undolevels = &l:undolevels` (undo boundary) → exactly ONE zero-width
+`nvim_buf_set_text(buf, row-1, col, row-1, col, {payload})` → caret to
+`{row, col + #payload}` (BYTES — `#` is the byte length; verified with a 17-byte
+astral payload: 22→39) → read-back of the line text + caret + `changedtick` → advance
+the checkpoint ONCE (in place: row/col/tick + fingerprint recapture — S2 shipped no
+`repin`; the checkpoint field IS the shipped advance surface) → `ack(seq)` LAST,
+exactly once. Never ack on refused/uncertain/revoked.
+
+**The boundary law (live-verified footgun).** `nvim_buf_set_text` does NOT validate
+UTF-8 byte boundaries: a start col inside a multibyte char returns success and
+silently corrupts the line (no API error to catch). `on_codepoint_boundary` therefore
+verifies, BEFORE any mutation, that neither the byte before the cut nor the byte at
+the cut is a continuation byte (0x80-0xBF) — otherwise the offer is refused
+(`refused("boundary")`, zero `set_text`, `revoke("caret_out_of_range")`).
+`is_insertable_exactly` likewise refuses, before mutation, anything that cannot land
+byte-exactly: C0/C1 controls (`\r \n \t \0 \x7f`, U+0080-009F), U+2028/U+2029, and
+invalid UTF-8 / lone surrogates. Padding is `splice_padding` — the code-point mirror
+of the Python oracle (`voice_typing/editor_protocol.py`), validated against all 18
+`kind:"pad"` vectors in `tests/fixtures/editor_v1.json`; whitespace is `str.isspace`
+semantics (Lua `%s` is ASCII-only, so U+001C-001F, U+0085, NBSP, U+2000-200A, etc.
+are handled explicitly), and adjacency is iterated by CODE POINTS, never bytes.
+
+**Undo (live-verified in a real Insert session over a PTY; research §1).** One
+ordinary `u` reverses exactly ONE final; the user's own typed block stays a SEPARATE
+single undo step. The `&l:undolevels` boundary (same value re-assigned, window-local
+— NO persistent option change) is issued before every `set_text`, so each final is
+its own undo block. Verified on nvim v0.12.6: typed `pre post USER ` in Insert,
+two splices landed byte-exactly (carets 14→18→22, mode stayed `i`), then `u` removed
+exactly `"two "`, `u` exactly `"one "`, and the third `u` removed the user block as
+one change. The proof runs via `tests/pty_undo_probe.py` (real PTY keystrokes —
+`nvim_input`/headless `feedkeys` do NOT produce an honest Insert session); T10c
+(P1.M2.T3.S3) re-proves it against the fully wired plugin.
+
+**Recovery uncertainty (PRD §4.8.1 C).** Any mismatch, exception, re-pin failure, or
+ack refusal is UNCERTAINTY: ONE concise warning, `revoke(...)` — never a retry, never
+an undo, never a compensating rewrite, no `nvim_buf_set_lines` wholesale, no
+feedkeys/paste, no `:write`, no Pi temp-file access, no target switch. READ-BACK IS
+THE ONLY TRUTH: a thrown `set_text` whose read-back exactly matches is `applied`; a
+successful call whose read-back differs is `uncertain` (the tick must have advanced
+by exactly 1 — anything else means a concurrent edit). Text stays as it is; recovery
+is the daemon's: `voicectl recover <id>`.
+
+**The verification API.** `apply(guard, client, offer, deps)` returns a `SpliceOutcome`:
+`{kind="applied", seq, caret={row, col}}` · `{kind="zero_diff", seq}` ·
+`{kind="refused", seq, reason="not_insertable"|"boundary"}` ·
+`{kind="uncertain", seq, reason="readback"|"caret"|"tick"|"re_pin_failed"|"ack"}` ·
+`{kind="revoked", seq, reason}` (not live at offer time — S2 already sent `lost()`).
+`deps` is the injectable seam (`get_lines`, `set_text`, `get_cursor`, `set_cursor`,
+`get_changedtick`, `cmd`, `warn`; defaults = the real nvim API) — the hermetic suite
+`tests/splice_test.lua` (run.sh Level 2c) pins the whole contract over a recorder
+world, including the call ORDER (undo boundary → set_text → caret inside the
+own-mutation bracket; read-back → advance → ack after it) and the failure matrix.
+Honest scope note: the PTY proof is MECHANISM evidence for the Undo law; the
+editor qualification is T10c's (P1.M2.T3.S3).
