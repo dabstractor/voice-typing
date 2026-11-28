@@ -213,16 +213,31 @@ test("happy path: start→starting→listening→final→ack→final→stop→fi
 	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 2, text: "two" });
 	assert.equal(rig.rec.offers.length, 2, "second offer surfaces after the first ACK");
 
+	// seq 2 is still OUTSTANDING when stop() lands: the offer + its ACK slot must SURVIVE.
 	rig.client.stop();
 	await tick();
 	assert.ok(rig.server.writes.some((w) => w.includes('"cmd":"stop"')));
 	assert.equal(rig.client.state, "finishing");
 	rig.server.pushJson({ event: "finishing", id: rig.client.id });
 	assert.equal(rig.rec.finishing, 1, "onFinishing exactly once");
+	assert.equal(rig.client.ack(2), true, "Stop keeps the outstanding offer: ack(2) still works");
+	await tick();
+	assert.equal(
+		rig.server.writes.filter((w) => w.includes('"applied"') && w.includes('"seq":2')).length,
+		1,
+		"ONE applied frame for the outstanding offer",
+	);
 	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 3, text: "drain" });
-	assert.equal(rig.rec.offers.length, 2, "finals during a stop-drain are dropped (delivery disabled)");
-	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "stopped", recoverable: true });
-	assert.deepEqual(rig.rec.ended, [{ reason: "stopped", recoverable: true }]);
+	assert.equal(rig.rec.offers.length, 3, "the drain final SURFACES (Stop keeps delivery alive)");
+	assert.equal(rig.client.ack(3), true, "the drain offer ACKs");
+	await tick();
+	assert.equal(
+		rig.server.writes.filter((w) => w.includes('"applied"') && w.includes('"seq":3')).length,
+		1,
+		"ONE applied frame for the drain offer",
+	);
+	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "stopped", recoverable: false });
+	assert.deepEqual(rig.rec.ended, [{ reason: "stopped", recoverable: false }]);
 	assert.equal(rig.client.state, "ended");
 	assert.deepEqual(rig.rec.losses, [], "a clean end is NOT a loss");
 	await rig.server.eof();
@@ -473,7 +488,7 @@ test("duplicate_id reject → onRejected('duplicate_id') as-is", async () => {
 
 // --- stop / cancel / lost: local invalidation precedes the wire ---
 
-test("stop during startup: delivery disabled, drain offerless, clean end", async () => {
+test("stop during startup: racing listening does NOT re-engage, drain offer still flows", async () => {
 	const rig = makeClient();
 	const p = rig.client.start({ context: "" });
 	await tick();
@@ -483,12 +498,16 @@ test("stop during startup: delivery disabled, drain offerless, clean end", async
 	assert.ok(rig.server.writes.some((w) => w.includes('"cmd":"stop"')), "stop written");
 	assert.equal(rig.client.state, "finishing");
 	rig.server.pushJson({ event: "listening", id: rig.client.id, context_seeded: false, context_reason: "empty" });
-	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 1, text: "late" });
 	assert.deepEqual(rig.rec.losses, [], "the racing listening is not a breach");
-	assert.equal(rig.rec.offers.length, 0, "no offers after stop — delivery was disabled FIRST");
-	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "stopped", recoverable: true });
+	assert.deepEqual(rig.rec.listening, [], "a racing listening NEVER re-engages a finishing client");
+	assert.equal(rig.client.state, "finishing", "state stays finishing");
+	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 1, text: "late" });
+	assert.deepEqual(rig.rec.offers, [{ seq: 1, text: "late" }], "a valid drain final SURFACES after stop");
+	assert.equal(rig.client.ack(1), true, "the drain offer ACKs");
+	await tick();
+	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "stopped", recoverable: false });
 	await p;
-	assert.deepEqual(rig.rec.ended, [{ reason: "stopped", recoverable: true }]);
+	assert.deepEqual(rig.rec.ended, [{ reason: "stopped", recoverable: false }]);
 });
 
 test("cancel clears the outstanding offer SYNCHRONOUSLY (before the wire) + late final drops", async () => {
@@ -522,6 +541,159 @@ test("racing stop + EOF → exactly ONE terminal callback", async () => {
 	rig.client.ack(1);
 	await tick();
 	assert.equal(rig.rec.losses.length + rig.rec.ended.length, 1, "still exactly one");
+});
+
+test("stop keeps an ALREADY-outstanding offer's ACK slot (no ack:timeout, no loss)", async () => {
+	const rig = makeClient();
+	await startListening(rig);
+	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 1, text: "in flight" });
+	assert.deepEqual(rig.rec.offers, [{ seq: 1, text: "in flight" }]);
+	rig.client.stop();
+	await tick();
+	assert.equal(rig.client.state, "finishing");
+	assert.equal(rig.client.ack(1), true, "the ACK slot survives the Stop");
+	await tick();
+	assert.equal(rig.server.writes.filter((w) => w.includes('"applied"')).length, 1, "ONE applied frame");
+	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "stopped", recoverable: false });
+	assert.deepEqual(rig.rec.ended, [{ reason: "stopped", recoverable: false }]);
+	assert.deepEqual(rig.rec.losses, [], "no ack:timeout, no loss — Stop is graceful");
+});
+
+test("server-initiated finishing: drain offer surfaces and ACKs", async () => {
+	const rig = makeClient();
+	await startListening(rig);
+	rig.server.pushJson({ event: "finishing", id: rig.client.id }); // the DAEMON initiates (idle stop)
+	assert.equal(rig.rec.finishing, 1);
+	assert.equal(rig.client.state, "finishing");
+	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 1, text: "drained" });
+	assert.deepEqual(rig.rec.offers, [{ seq: 1, text: "drained" }], "offer without any local stop() call");
+	assert.equal(rig.client.ack(1), true);
+	await tick();
+	assert.equal(rig.server.writes.filter((w) => w.includes('"applied"')).length, 1);
+	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "stopped", recoverable: false });
+	assert.deepEqual(rig.rec.losses, []);
+});
+
+test("cancel after stop (finishing): invalidates before the wire, escalates ONCE, never reopens", async () => {
+	const rig = makeClient();
+	await startListening(rig);
+	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 1, text: "pending" });
+	rig.client.stop(); // graceful: offer + slot kept
+	assert.equal(rig.client.ack(1), true, "graceful stop keeps the slot");
+	await tick();
+	rig.client.cancel(); // invalidation BEFORE the wire — even while finishing
+	assert.equal(rig.client.state, "finishing");
+	assert.ok(rig.server.writes.some((w) => w.includes('"cmd":"cancel"')), "cancel written");
+	rig.client.cancel(); // repeat: no second frame
+	rig.client.lost(); // lost-after-cancel: no second frame either
+	await tick();
+	assert.equal(
+		rig.server.writes.filter((w) => w.includes('"cmd":"cancel"') || w.includes('"cmd":"lost"')).length,
+		1,
+		"EXACTLY ONE terminal escalation frame",
+	);
+	rig.server.pushJson({ event: "final", id: rig.client.id, seq: 2, text: "late" });
+	assert.equal(rig.rec.offers.length, 1, "late finals never fire onOffer after cancel");
+	assert.deepEqual(rig.rec.losses, [], "dropping a post-cancel final is not a loss");
+	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "cancelled", recoverable: false });
+	assert.deepEqual(rig.rec.ended, [{ reason: "cancelled", recoverable: false }]);
+});
+
+test("lost after stop: same one-shot invalidation", async () => {
+	const rig = makeClient();
+	await startListening(rig);
+	rig.client.stop();
+	rig.client.lost();
+	await tick();
+	assert.equal(rig.server.writes.filter((w) => w.includes('"cmd":"lost"')).length, 1, "lost written once");
+	rig.client.lost();
+	rig.client.cancel();
+	await tick();
+	assert.equal(
+		rig.server.writes.filter((w) => w.includes('"cmd":"lost"') || w.includes('"cmd":"cancel"')).length,
+		1,
+		"still exactly one terminal frame",
+	);
+	assert.equal(rig.client.ack(9), false);
+	rig.server.pushJson({ event: "ended", id: rig.client.id, reason: "target_lost", recoverable: false });
+	assert.deepEqual(rig.rec.ended, [{ reason: "target_lost", recoverable: false }]);
+	assert.deepEqual(rig.rec.losses, []);
+});
+
+test("stop while starting: starting accepted once; racing listening does not re-engage", async () => {
+	const rig = makeClient();
+	const p = rig.client.start({ context: "" });
+	await tick();
+	rig.server.pushJson({ event: "starting", id: rig.client.id }); // the handshake confirmation
+	rig.client.stop();
+	await tick();
+	assert.equal(rig.client.state, "finishing");
+	// a racing `listening` clears the start cap but must NOT re-engage...
+	rig.server.pushJson({ event: "listening", id: rig.client.id, context_seeded: true });
+	assert.deepEqual(rig.rec.listening, [], "onListening never fires after stop");
+	assert.equal(rig.client.state, "finishing");
+	// ...and a DUPLICATE `starting` handshake is a protocol breach (accepted at most once)
+	rig.server.pushJson({ event: "starting", id: rig.client.id });
+	assert.deepEqual(rig.rec.losses, ["event:starting-in-finishing"], "starting accepted at most once");
+	await p;
+});
+
+test("pre-start stop intent: editor-start is ALWAYS the first physical frame", async () => {
+	const rig = makeClient();
+	const p = rig.client.start({ context: "" });
+	rig.client.stop(); // races the async connect/write — must PARK, never precede editor-start
+	await tick();
+	await p;
+	const startIdx = rig.server.writes.findIndex((w) => w.includes('"cmd":"editor-start"'));
+	const stopIdx = rig.server.writes.findIndex((w) => w.includes('"cmd":"stop"'));
+	assert.equal(startIdx, 0, "editor-start is writes[0]");
+	assert.ok(stopIdx > startIdx, "the parked stop follows the start frame IN ORDER");
+	assert.equal(rig.client.state, "finishing");
+
+	// the same law for cancel: parked pre-start, applied after editor-start
+	const b = makeClient();
+	const pb = b.client.start({ context: "" });
+	b.client.cancel();
+	await tick();
+	await pb;
+	assert.equal(b.server.writes.length, 2, "no frame other than start+cancel");
+	assert.ok(b.server.writes[0]!.includes('"cmd":"editor-start"'));
+	assert.ok(b.server.writes[1]!.includes('"cmd":"cancel"'), "cancel applied in order after editor-start");
+	b.server.pushJson({ event: "final", id: b.client.id, seq: 1, text: "late" });
+	assert.equal(b.rec.offers.length, 0, "the parked cancel disabled delivery");
+});
+
+test("idle/ended/repeat guards: stop-family writes nothing", async () => {
+	const idle = makeClient();
+	idle.client.stop();
+	idle.client.cancel();
+	idle.client.lost();
+	await tick();
+	assert.deepEqual(idle.server.writes, [], "idle: no stop-family frame at all");
+	assert.equal(idle.client.state, "idle");
+
+	const done = makeClient();
+	await startListening(done);
+	done.server.pushJson({ event: "ended", id: done.client.id, reason: "stopped", recoverable: false });
+	done.client.stop();
+	done.client.cancel();
+	done.client.lost();
+	await tick();
+	assert.equal(
+		done.server.writes.filter((w) => w.includes('"cmd":"stop"') || w.includes('"cmd":"cancel"') || w.includes('"cmd":"lost"'))
+			.length,
+		0,
+		"terminal: no frames",
+	);
+
+	const once = makeClient();
+	await startListening(once);
+	once.client.stop();
+	await tick();
+	once.client.stop();
+	once.client.stop();
+	await tick();
+	assert.equal(once.server.writes.filter((w) => w.includes('"cmd":"stop"')).length, 1, "stop while finishing is a no-op");
 });
 
 test("close() is an idempotent local release with NO callbacks", async () => {

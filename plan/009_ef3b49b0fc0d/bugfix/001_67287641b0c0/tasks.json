@@ -164,14 +164,14 @@
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Honor graceful Stop in both native editor clients",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Keep valid pinned targets as sinks during a graceful drain, and discard immediately after Cancel or Lost, even when finishing.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Retain verified Pi offer delivery through Stop (BUG-002)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S1"
@@ -189,7 +189,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S2",
                   "title": "Retain verified Lua offer delivery through Stop (BUG-002)",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S1"
@@ -216,7 +216,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T2.S1",
                   "title": "Compose Neovim actions with target pinning, verified splice and teardown (BUG-004)",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S2"

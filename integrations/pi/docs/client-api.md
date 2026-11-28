@@ -31,9 +31,9 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
 | Member | Contract |
 |---|---|
 | `start({context}) : Promise<void>` | Reserve the session: connect (UUIDv4 id generated FIRST), write the v1 `editor-start`, arm ping/lease/start-cap. NEVER rejects — failures surface via `onLoss`/`onRejected`. Context is clamped to 4 KiB UTF-8 code-point-safely. Valid from `idle` only; otherwise an `onWarn` and no-op. |
-| `stop()` | Graceful stop: disables local delivery FIRST, then writes `stop`. Daemon drains offerless and `ends`. |
-| `cancel()` | Same shape with `cancel` — the pending utterance is discarded; the outstanding offer is cleared SYNCHRONOUSLY before the write (a racing `ack()` returns false). |
-| `lost()` | Same shape with `lost` — call when the live target is invalidated (S3). Loss is loss, never permission to send text anywhere else. |
+| `stop()` | Graceful stop (§4.8.1 "stop drains, retaining the editor as sink"): writes `stop` and enters `finishing` WITHOUT disabling local delivery — the outstanding offer keeps its ACK window and valid next-seq drain offers (incl. server-initiated `finishing`) keep surfacing while the target stays valid (the DAEMON admits them; the client never counts). Ends with `ended{reason:"stopped"}` after the verified splice ACKs. Idempotent while finishing; no-op when idle/terminal. |
+| `cancel()` | Invalidates local delivery FIRST — synchronously clearing the outstanding offer (a racing `ack()` returns false) — then writes `cancel`. Also while finishing (i.e. after a Stop): invalidation precedes the wire and writes AT MOST ONE terminal frame per session; delivery never reopens. The pending utterance is discarded; late finals drop. |
+| `lost()` | Same shape with `lost` — call when the live target is invalidated (S3); also valid while finishing (after a Stop) with the same one-shot escalation law. Loss is loss, never permission to send text anywhere else. |
 | `ack(seq) : boolean` | **THE VERIFIED-EDIT HOOK** — S4 calls this ONLY after a verified native edit of THE outstanding offer. `false` (and NO wire write) for any other seq or a disabled/terminal session. Never auto-ACKs; never resends. |
 | `close()` | Local release (shutdown). Idempotent, terminal-safe, fires NO callback. |
 | `state` | `idle → starting → listening → finishing → ended`, terminal `revoked` (loss) / `failed` (setup reject). |
@@ -44,7 +44,7 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
 | Callback | When | Consumer |
 |---|---|---|
 | `onListening({contextSeeded, contextReason?})` | the arm committed (start budget spent) | S6 renders the listening indicator |
-| `onOffer({seq, text})` | ONE outstanding validated final; never twice without an ack; never after stop/cancel/lost/terminal | **S4**: splice/verify (the fixture `pad` vectors) → `client.ack(seq)` ONLY after a verified edit |
+| `onOffer({seq, text})` | ONE outstanding validated final; never twice without an ack; never after cancel/lost/terminal — a graceful Stop KEEPS delivering (the daemon's drain offer surfaces here) | **S4**: splice/verify (the fixture `pad` vectors) → `client.ack(seq)` ONLY after a verified edit |
 | `onFinishing()` | the daemon entered the drain | S6 indicator |
 | `onEnded({reason, recoverable})` | the daemon's clean `ended` (LAST event; EOF follows) | S6 teardown; `recoverable` ⇒ show the `voicectl recover <id>` hint |
 | `onLoss(reason)` | ANY local invalidation: `lease:timeout`, `ack:timeout`, `start:timeout`, `write:expired`/`write:error`, malformed JSON, unknown/unexpected frame, wrong seq, final outside Listening/Finishing, `invalid_utf8`, `frame:frame-too-large`, `eof`, `connect:…`, `event:id-mismatch` | S3 un-pins the target; the UI shows the visible warning. Fires EXACTLY once — timers/delivery/transport are already dead when it runs |
@@ -56,9 +56,7 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
 1. **Fail closed.** Any anomaly ⇒ revoke locally FIRST (timers cleared, delivery disabled,
    transport closed, synchronously), then exactly ONE terminal callback. Racing
    stop/loss/EOF/ended: first wins, exactly one `onEnded`/`onLoss` ever.
-2. **Local invalidation precedes the wire.** `stop()`/`cancel()`/`lost()` disable delivery
-   BEFORE writing the command; a racing `listening` (arm committed before the daemon read
-   the stop) is accepted but stays offerless.
+2. **Local invalidation precedes the wire.** `cancel()`/`lost()` disable delivery BEFORE writing the command — also while finishing (after a Stop) — with at most ONE cancel/lost frame per session; a racing `listening` (arm committed before the daemon read the stop) is accepted but never re-engages a finishing client. `stop()` is GRACEFUL: it does NOT disable delivery — the outstanding offer keeps its ACK window and valid next-seq drain offers keep surfacing while the target stays valid (the daemon admits the drain utterance; the client never counts). A stop-family intent that races the start is parked and applied IN ORDER after the editor-start write — `stop`/`cancel`/`lost` is NEVER the first physical frame (the daemon classifies the owner route by frame #1).
 3. **Exactly ONE outstanding offer; next-expected seq only.** No duplicate, skipped,
    stale, or out-of-generation offers — an overlap or gap is a loss.
 4. **No fallback/reconnect/replay/retry** — no typing/clipboard, no second connection, no

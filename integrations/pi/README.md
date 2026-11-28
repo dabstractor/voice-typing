@@ -166,6 +166,13 @@ One newline-framed JSON line per message, each ≤ 32 KiB UTF-8 **including the 
   `ended {reason,recoverable}` (LAST; the daemon then EOFs).
 - **Editor→daemon after start**: `applied {seq}` (the ACK — see below), `ping` (lease),
   `stop`/`cancel`/`lost`.
+- **The stop-family law** (§4.8.1; BUG-002): `stop` drains, retaining the editor as sink —
+  the outstanding offer keeps its ACK window, valid next-seq drain offers (incl. daemon-initiated
+  `finishing`) are still offered and ACKed exactly once, then `ended{stopped}` arrives promptly;
+  no recovery warning. `cancel`/`lost` invalidate local delivery BEFORE the wire — also while
+  finishing (after a Stop) — write at most ONE terminal frame, and never reopen delivery. A
+  stop-family command is never the first physical frame: one racing the `editor-start` write is
+  parked and applied in order after it.
 - A rejection of the start arrives as `{"ok":false,"error":…}`: `busy`/`duplicate_id` are
   reported as-is; an OLD daemon's `unknown command: …` is surfaced as `unsupported` — a
   setup error, never retried.

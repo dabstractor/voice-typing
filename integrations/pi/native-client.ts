@@ -6,6 +6,15 @@
 // offer at a time; ack(seq) — the verified-edit hook — is accepted ONLY for the outstanding
 // seq (P1.M2.T1.S4 calls it AFTER a verified native edit; the client never auto-ACKs).
 //
+// THE STOP LAW (PRD §4.8.1 + BUG-002/P1.M3.T1.S1): `stop` is GRACEFUL — it does NOT
+// disable local delivery: the outstanding offer keeps its ACK window and valid next-seq
+// drain offers (incl. server-initiated `finishing`) keep surfacing while the target is
+// valid — the DAEMON admits them; the client never counts. `cancel`/`lost` INVALIDATE:
+// delivery disabled synchronously BEFORE the wire — also while finishing — with at most
+// ONE terminal frame per session, never reopened. A stop-family intent that races the
+// start is parked and applied IN ORDER after the editor-start write (never a non-start
+// first frame).
+//
 // The FAILURE LAW (PRD §4.8.1 B/C, enforced here in code): on any malformed/unexpected
 // frame, late task/EOF, lease/ACK/start timeout, or write ambiguity the client revokes
 // LOCALLY FIRST (timers cleared, delivery disabled, transport closed — synchronously) and
@@ -65,7 +74,8 @@ export interface ClientCallbacks {
 	/** The arm committed: capture is live (the S6 indicator renders from here). */
 	onListening(info: { contextSeeded: boolean; contextReason?: string }): void;
 	/** ONE outstanding verified-shape final — S4 splices/verifies, then calls ack(seq).
-	 * Never fired twice without an ack in between; never after stop/cancel/lost/terminal. */
+	 * Never fired twice without an ack in between; never after cancel/lost/terminal — a
+	 * graceful Stop KEEPS delivering (the daemon's drain offer surfaces here). */
 	onOffer(offer: { seq: number; text: string }): void;
 	/** The daemon entered the drain (stop accepted; graceful wind-down). */
 	onFinishing(): void;
@@ -100,6 +110,10 @@ export class NativeSessionClient {
 	private _outstanding: number | null = null;
 	private _deliveryDisabled = false;
 	private _finishingNotified = false;
+	// --- the Stop law (P1.M3.T1.S1): graceful `stop` vs local invalidation (cancel/lost) ---
+	private _startFrameWritten = false; // the editor-start write resolved — the first physical frame is spent
+	private _pendingStopCmd: "stop" | "cancel" | "lost" | null = null; // a stop-family intent parked pre-start
+	private _escalated = false; // cancel/lost already wrote its ONE terminal frame (reset only in start())
 	private readonly writeTimers = new Set<unknown>();
 	private readonly timers: Record<"ping" | "lease" | "startCap" | "ack", unknown> = {
 		ping: null,
@@ -154,6 +168,9 @@ export class NativeSessionClient {
 		this._outstanding = null;
 		this._deliveryDisabled = false;
 		this._finishingNotified = false;
+		this._startFrameWritten = false;
+		this._pendingStopCmd = null;
+		this._escalated = false;
 		try {
 			await this.transport.connect(this.path);
 		} catch (err) {
@@ -181,26 +198,43 @@ export class NativeSessionClient {
 			return;
 		}
 		if (this._terminal) return; // raced during the write
+		this._startFrameWritten = true; // editor-start is on the wire — a stop intent now follows IN ORDER
 		this._armPing();
 		this._armLease();
 		this._armStartCap();
+		// A stop-family intent parked before the start frame is applied NOW: editor-start was
+		// the FIRST physical frame (the daemon classifies the owner route by frame #1 —
+		// BUG-006's owner-route lock). If the session went terminal meanwhile (connect raced
+		// a close, write failed), the intent is consumed with no frame.
+		if (!this._terminal && this._pendingStopCmd) {
+			const pending = this._pendingStopCmd;
+			this._pendingStopCmd = null;
+			this._sendStopCmd(pending);
+		}
 	}
 
-	/** Graceful stop: disable local delivery FIRST (CRITICAL #4), then write `stop`.
-	 * The daemon drains (offerless — finals during the drain are dropped here) and ends. */
+	/** Graceful stop (PRD §4.8.1 "stop drains, retaining the editor as sink"): write `stop`
+	 * and enter `finishing` WITHOUT disabling local delivery — the outstanding offer keeps
+	 * its ACK window and valid next-seq drain offers (incl. server-initiated `finishing`)
+	 * keep surfacing while the target stays valid (the DAEMON admits them; this client
+	 * never counts). Ends with `ended{reason:"stopped"}` after the verified splice ACKs.
+	 * Idempotent while finishing; a no-op when idle or terminal. */
 	stop(): void {
 		this._sendStopCmd("stop");
 	}
 
 	/** Cancel: disable local delivery FIRST — synchronously clearing the outstanding offer
-	 * (ack() for it is dead from this instant) — then write `cancel`. Late finals drop. */
+	 * (ack() for it is dead from this instant) — then write `cancel`. Also while finishing
+	 * (i.e. after a Stop): invalidation precedes the wire and writes AT MOST ONE terminal
+	 * frame per session; delivery never reopens. Late finals drop. */
 	cancel(): void {
 		this._sendStopCmd("cancel");
 	}
 
 	/** Target lost (P1.M2.T1.S3 calls this on live-target invalidation): disable delivery
-	 * locally FIRST, then tell the daemon — an expired lease/lost target is LOSS, never
-	 * permission to send text anywhere else. */
+	 * locally FIRST — also while finishing (after a Stop), at most ONE terminal frame —
+	 * then tell the daemon. An expired lease/lost target is LOSS, never permission to send
+	 * text anywhere else. */
 	lost(): void {
 		this._sendStopCmd("lost");
 	}
@@ -332,14 +366,15 @@ export class NativeSessionClient {
 			case "listening": {
 				// ALSO valid from finishing: the daemon's arm can commit BEFORE it reads our stop
 				// cmd — the event races the drain. The 30 s Start budget is spent either way
-				// (never a spurious cap loss mid-drain), but delivery stays disabled: no
-				// onListening, no state re-engagement after the user stopped.
+				// (never a spurious cap loss mid-drain), and a graceful Stop does NOT disable
+				// delivery — so re-engagement is refused EXPLICITLY here: a racing `listening`
+				// clears the start cap but must NOT flip a finishing client back to Listening.
 				if (this._state !== "starting" && this._state !== "finishing") {
 					this._revoke(`event:listening-in-${this._state}`);
 					return;
 				}
 				this._clearSlot("startCap");
-				if (!this._deliveryDisabled) {
+				if (!this._deliveryDisabled && this._state !== "finishing") {
 					this._state = "listening";
 					const info: { contextSeeded: boolean; contextReason?: string } = {
 						contextSeeded: ev["context_seeded"] as boolean,
@@ -358,7 +393,9 @@ export class NativeSessionClient {
 				return;
 			}
 			case "final": {
-				if (this._deliveryDisabled) return; // stop/cancel/lost won — drop silently (no onOffer, ever)
+				// cancel/lost won — drop silently (no onOffer, ever). A graceful Stop does NOT
+				// set this flag: the drain offer flows (the state gate below accepts `finishing`).
+				if (this._deliveryDisabled) return;
 				if (this._state !== "listening" && this._state !== "finishing") {
 					this._revoke(`final:${this._state}`); // final outside Listening/Finishing
 					return;
@@ -414,12 +451,33 @@ export class NativeSessionClient {
 		}
 	}
 
-	// --- stop-family: local invalidation precedes the wire (CRITICAL #4) ---
+	// --- stop-family: graceful `stop` keeps delivery alive; `cancel`/`lost` invalidate
+	// BEFORE the wire (CRITICAL #4) and never precede the editor-start frame (a pre-start
+	// intent parks and is applied in order) ---
 
 	private _sendStopCmd(cmd: "stop" | "cancel" | "lost"): void {
-		if (this._terminal || this._state === "finishing") return;
-		this._disableDelivery(); // synchronously clears the outstanding offer + its ACK deadline
-		this._state = "finishing";
+		if (this._terminal) return;
+		if (this._state === "idle") return; // nothing reserved — nothing to stop/cancel
+		if (!this._startFrameWritten) {
+			// Pre-start race: PARK the intent. editor-start is ALWAYS the first physical frame
+			// (the daemon classifies the owner route by frame #1 — BUG-006's owner-route lock);
+			// the intent is applied in order once the write resolves, or consumed with no
+			// frame if the start failed/went terminal first.
+			this._pendingStopCmd = cmd;
+			return;
+		}
+		if (cmd === "stop") {
+			if (this._state === "finishing") return; // idempotent; the offer + ACK slot SURVIVE
+			// GRACEFUL: no _disableDelivery() here — the drain offer must flow (BUG-002).
+			this._state = "finishing";
+		} else {
+			// cancel | lost: local invalidation BEFORE the wire — also while finishing (i.e.
+			// after a Stop): the outstanding offer + its ACK window die synchronously.
+			this._disableDelivery();
+			if (this._state === "finishing" && this._escalated) return; // one terminal frame, ever
+			this._escalated = true; // set on the FIRST escalation (reset only by start())
+			this._state = "finishing";
+		}
 		let line: string;
 		try {
 			line = encodeLine(validateRequest({ cmd, id: this._id }));
