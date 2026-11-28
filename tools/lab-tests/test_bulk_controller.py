@@ -17,9 +17,9 @@ import threading
 import time
 from pathlib import Path
 
-import voice_typing.bulk_controller as bc
-from voice_typing.bulk_controller import BulkController
-from voice_typing.bulk_delivery import AcquireResult, ShowResult
+import rev4.bulk_controller as bc
+from rev4.bulk_controller import BulkController
+from rev4.bulk_delivery import AcquireResult, ShowResult
 
 GEN = 1
 
@@ -436,7 +436,7 @@ def test_source_never_imports_engine_modules_and_stays_stdlib():
         re.findall(r"^import\s+([\w.]+)", src, re.M)
     )
     allowed = {"__future__", "collections", "dataclasses", "logging", "threading",
-               "voice_typing.bulk_delivery"}
+               "rev4.bulk_delivery", ".bulk_delivery"}  # archived: package-relative sibling
     assert tops <= allowed, f"unexpected imports: {tops - allowed}"
 
 

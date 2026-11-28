@@ -167,7 +167,7 @@ def test_mid_sentence_capitalized_partials_extend_case_insensitively():
     stream.on_partial("Hello there")             # fresh start; guard lowercases
     stream.on_partial("Hello there friend")      # BUG-008: EXTEND, not full rewind
     stream.on_partial("Hello there friend how")  # EXTEND " how"
-    assert _typed(be) == ["and then he said", " ", "hello there", " friend", " how"]
+    assert _typed(be) == ["and then he said ", "hello there", " friend", " how"]  # seed commit glues its space
     # ZERO backspaces after the first cycle:
     assert not [c for c in be.calls if c[0] == "bs"]
     assert stream.tail == "hello there friend how"
@@ -527,15 +527,28 @@ def test_continuation_separator_after_interrupted_session():
 
 
 def test_no_separator_after_clean_commit():
-    """Clean session (commit typed its trailing space) -> next fragment gets NO extra
-    leading space (no double-space)."""
+    """Clean session (the commit TYPED its trailing space, glued to the delta) -> the
+    next session's first fragment gets NO extra leading space (no double-space).
+    The deferred variant (an exact-confirm commit typed NOTHING) is the other half:
+    the untyped separator survives reset_session and rides the next payload —
+    exactly one separator either way, never two."""
     so, be, fb = _engine()
-    so.on_partial("Hello world")
-    so.commit("Hello world")
+    so.on_partial("Hello wor")
+    so.commit("Hello world")            # delta 'ld ' TYPED with the glued space
     so.reset_session()
     so.reset_session()
     so.on_partial("Next sentence")
     assert be.calls[-1] == ("type", "Next sentence")
+    # Deferred variant: the exact-confirm commit typed ZERO keystrokes, so the screen
+    # has no trailing space yet — the pending separator survives the resets and rides
+    # the next payload (screen truth: the fragments must never fuse).
+    so2, be2, _fb2 = _engine()
+    so2.on_partial("Hello world")
+    so2.commit("Hello world")           # empty delta: zero keystrokes, separator deferred
+    so2.reset_session()
+    so2.reset_session()
+    so2.on_partial("Next sentence")
+    assert be2.calls[-1] == ("type", " next sentence")  # exactly ONE separator (guard lowercases)
 
 
 def test_separator_via_commit_as_first_event():

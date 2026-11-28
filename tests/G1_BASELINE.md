@@ -1,5 +1,30 @@
 # G1 regression baseline (PRD §4.2sexies R.7)
 
+> **RECONCILED 2026-11-28 (lazy-separator + compute-type + install.sh needles — the
+> deliberate, separately-decided change R.7 G1 required):** every red below was reconciled
+> to the SHIPPED Rev 3c/3d contracts by fixing TEST EXPECTATIONS ONLY (zero behavior
+> edits — `voice_typing/` untouched). Outcome: test_streaming_commit 32P/0F, test_streaming_core
+> 34P/0F, test_streaming_freeze 26P/0F, test_daemon 291P/0F, test_systemd_unit 16P/0F,
+> test_streaming (T8 real-model) 7P/0F. The (i) separator pins now encode the lazy rule:
+> the separator is GLUED into the next typed payload (never a lone spawn); a frozen
+> absorb / exact-confirm commit is keystroke-free; reset_session does NOT re-separate
+> when the space was typed, and DOES when it was deferred. The 3 daemon float32 pins
+> expect the shipped `float16` default. The two install.sh needles pin the 8-command
+> enumeration (`…session|recover|quit`). T8a/T8b/T8f/T8g (the acceptance-#11 evidence)
+> now pass deterministically: T8a pins debounced minimal rewinds (extends are model-luck
+> and asserted delta-exact when they occur); T8b's revising-commit signature accepts the
+> glued retype / bs-only shapes; T8f/T8g pin the keystroke-free frozen absorb. Names that
+> changed: test_commit_empty_delta_types_only_the_space →
+> test_commit_empty_delta_defers_the_space_lazily;
+> test_commit_frozen_absorbs_tail_and_types_separator →
+> test_commit_frozen_absorbs_tail_and_defers_the_separator;
+> test_commit_space_type_failure_keeps_checkpoint_at_boundary →
+> test_commit_exact_confirm_with_failing_backend_cannot_freeze;
+> test_frozen_commit_space_type_failure_absorbs_nothing →
+> test_frozen_commit_absorb_is_keystroke_free_even_with_failing_backend;
+> test_session_frozen_tail_late_commit_absorbs_plus_separator_and_stays_frozen →
+> test_session_frozen_tail_late_commit_absorbs_and_stays_frozen.
+
 Code-state **`2335a9e`** at HEAD **`d78ff95`** (plan-docs-only on top; `git diff 2335a9e --stat
 -- voice_typing/ tests/ config.toml` EMPTY before the runs). Recorded **2026-11-23**.
 Methodology (parity with the research record): `timeout 300 /home/dustin/.local/bin/uv run

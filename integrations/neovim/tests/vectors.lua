@@ -3,7 +3,7 @@
 --
 -- Asserts EVERY applicable case against lua/voice_typing/protocol.lua, mirroring
 -- integrations/pi/test/protocol.ts exactly:
---   request 34 + event 22 + truncate 8 + frame 5 = 69 cases (the 18 `pad` cases are
+--   request 34 + event 24 + truncate 8 + frame 5 = 71 cases (the 18 `pad` cases are
 --   S3's splice_padding — skipped here with a note). Frame cases replay the bytes-only
 --   splitter: frames from push(), the terminal "eof" from finish().
 --
@@ -81,7 +81,7 @@ function M.run(T)
   end
   local applicable =
     #by_kind.request + #by_kind.event + #by_kind.truncate + #by_kind.frame
-  T.eq(applicable, 69, "expected exactly 69 applicable cases (request+event+truncate+frame)")
+  T.eq(applicable, 71, "expected exactly 71 applicable cases (request+event+truncate+frame)")
   print(string.format(
     "note: skipping %d pad cases (S3 splice_padding owns them — they are not transport)",
     #by_kind.pad

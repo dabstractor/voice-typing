@@ -104,7 +104,10 @@ class WtypeBackend(TypingBackend):
         # check=True -> nonzero exit raises CalledProcessError, caught by the
         # auto-fallback wrapper. A missing wtype binary raises FileNotFoundError
         # (an OSError), also caught by the fallback.
-        _paced_run(["wtype", "-d", "1", "--", text])
+        # -d 12: 12 ms between key events = the PRD Rev 3(3d) ~12 ms/char MUST.
+        # (The 2026-11-25 experiment that cut this to 1 ms was REVERTED 2026-11-28:
+        # 1 ms events are exactly the sub-2 ms burst class the compositor drops.)
+        _paced_run(["wtype", "-d", "12", "--", text])
 
     def press_backspace(self, n: int) -> None:
         # ONE batched invocation: repeated "-k Backspace" pairs are verified to repeat
@@ -112,7 +115,7 @@ class WtypeBackend(TypingBackend):
         # all args are options (there is no positional text to separate).
         if n <= 0:
             return
-        _paced_run(["wtype", "-d", "1"] + ["-k", "Backspace"] * n)
+        _paced_run(["wtype", "-d", "12"] + ["-k", "Backspace"] * n)
 
 
 class YdotoolBackend(TypingBackend):
@@ -124,11 +127,13 @@ class YdotoolBackend(TypingBackend):
         self._client = client
 
     def type_text(self, text: str) -> None:
-        # --key-delay 12: 12ms between key events (was 2 — too tight: compositor
-        # input coalescing silently DROPPED characters under sustained bursts; 12ms
-        # still types ~80 chars/s, faster than any fragment needs).
+        # --key-delay 12: 12 ms between key events = the PRD Rev 3(3d) ~12 ms/char
+        # MUST (compositor input coalescing silently DROPPED characters at lower
+        # delays under sustained bursts; 12 ms still types ~80 chars/s, faster than
+        # any fragment needs). The 2026-11-25 experiment that cut this to 1 ms was
+        # REVERTED 2026-11-28 (sub-2 ms burst class; retreat clause triggered).
         _paced_run(
-            ["ydotool", "type", "--key-delay", "1", "--", text]
+            ["ydotool", "type", "--key-delay", "12", "--", text]
         )
 
     def press_backspace(self, n: int) -> None:
@@ -144,8 +149,10 @@ class YdotoolBackend(TypingBackend):
                     "ydotoold client failed; falling back to ydotool CLI", exc_info=True
                 )
         _paced_run(
-            # -d 6 = 6ms/event, 2 events/char = 12ms/char — same pace as type (Rev 3d)
-            ["ydotool", "key", "-d", "0"] + ["14:1", "14:0"] * n
+            # -d 6 = 6ms/event, 2 events/char = 12ms/char — same pace as type (Rev 3d).
+            # (The 2026-11-25 experiment that cut this to -d 0 — a 0 ms press->release
+            # contact, the exact burst class Rev 3d forbids — was REVERTED 2026-11-28.)
+            ["ydotool", "key", "-d", "6"] + ["14:1", "14:0"] * n
         )
 
 

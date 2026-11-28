@@ -84,23 +84,53 @@ The project does not ship or modify desktop keybindings. If an older setup sourc
 shortcut file from this checkout, remove that source line and keep any desired shortcuts
 in your own configuration.
 
-- `voicectl toggle` arms or gracefully stops dictation using `[output] streaming`.
+- `voicectl toggle` arms or immediately stops dictation using `[output] streaming`
+  (stop is IMMEDIATE by default — see `asr.graceful_stop` in the config table).
 - `voicectl toggle-block` / `start-block` type only finalized text; `toggle-stream` /
   `start-stream` also type live partials. Both use system-wide keyboard injection by
   default: **block means final-only, not paste**. `voicectl status` reports the active mode
   as `output: stream|block`.
 - `voicectl cancel` drops the current fragment in either mode. See
   [Backspace-cancel](#backspace-cancel-erase-the-in-flight-fragment).
+- `voicectl session` prints the most recent completed dictation exactly as delivered
+  (`--copy` stages it to the Wayland clipboard).
+- `voicectl recover [ID]` prints an ENDED NATIVE EDITOR session's unconfirmed text — the
+  recovery route for the editor integrations below (when a splice could not be verified,
+  the words stay on the daemon, never typed). `voicectl start-context --context-stdin
+  <file>` (alias of `start --context-stdin`) arms dictation with the context seeded from
+  stdin/a file instead of the focused editor — the CLI route for editors without an
+  adapter.
 - If the control socket stops responding, `systemctl --user stop voice-typing` bypasses it.
   This intentionally stops the service; run `systemctl --user start voice-typing` to resume.
+
+## Editor dictation (integrations/pi, integrations/neovim)
+
+System-wide injection types into whatever window has focus. For editors that can cooperate,
+the native v1 editor-session protocol (PRD §4.8.1) scopes dictation to the editor itself:
+the daemon seeds the session with the text before your caret, splices every accepted final
+at the live caret with a per-final undo boundary, and — if a splice cannot be VERIFIED —
+refuses to write and keeps the words recoverable via `voicectl recover`.
+
+- **`integrations/pi`** — the [Pi](https://github.com/earendil-works/pi) coding agent:
+  a mounted editor wrapper (verified on upstream Pi and Pi-Bolt) with `[start]`/`[stop]`/
+  `[cancel]` border controls and `voice-start`/`voice-stop`/`voice-cancel` commands. See
+  `integrations/pi/README.md`.
+- **`integrations/neovim`** — a Neovim Lua client (`:VoiceTyping` surface) speaking the
+  same wire contract, with splice/undo verified against a real libuv pipe and PTY. See
+  `integrations/neovim/README.md`.
+
+Both adapters are opt-in — install nothing and dictation keeps working system-wide.
 
 ## Upgrading from Rev 1 (two-mode builds)
 
 Rev 2 collapsed the two ASR modes into one streaming model, and the CLI shrank to six
-commands: `toggle`, `start`, `stop`, `status`, `cancel`, `quit` (Rev 4 later added a
-seventh, `session` — prints the last completed dictation, in either delivery mode; see
-[Session recovery](#session-recovery-voicectl-session)). If you have custom shortcuts
-that predate the change:
+commands: `toggle`, `start`, `stop`, `status`, `cancel`, `quit` (Rev 4 later added
+`session` — prints the last completed dictation; see
+[Session recovery](#session-recovery-voicectl-session) — and the native editor
+integration added `recover` plus the `start-context`/`--context-stdin` route: eight
+commands in total, see [Dictation commands](#dictation-commands-and-optional-shortcuts)
+and [Editor dictation](#editor-dictation-integrationspi-integrationsneovim)). If you have
+custom shortcuts that predate the change:
 
 - A bind ending in `voicectl toggle-lite` still works — `toggle-lite` is accepted as a
   deprecated migration alias for `toggle`. Rebind it to plain `voicectl toggle` when
@@ -126,8 +156,9 @@ While you speak:
   still extends by clean deltas) and counted on the original characters — then
   retypes just the corrected remainder. Only a genuinely prefix-free rewrite
   ever rewinds the whole tail. Revision cycles that include a backspace are
-  rate-limited (≥300 ms apart — a code constant, not a config key) so a wobbling
-  decode cannot flicker.
+  debounced: a rewind only fires after the divergence has PERSISTED for
+  `streaming._REVISION_DEBOUNCE_S` (a code constant, `2.0` s — not a config
+  key), so a wobbling decode cannot flicker.
 - **Silence trips the commit/correction pass.** After `asr.lite_post_speech_silence_duration`
   (default `0.8` s) of silence, the model re-decodes the complete utterance; if the
   correction differs from what is on screen, the tail is revised with the same
@@ -139,7 +170,9 @@ While you speak:
   a mid-paragraph fragment doesn't start capitalized or gain a spurious trailing period.
 - **A pause never ends the session.** Only `voicectl stop` (or toggle off) disarms the
   mic — and while disarmed, nothing is ever typed: stale partials are gated exactly like
-  finals; the graceful drain lets the in-flight commit land first.
+  finals. Stop is IMMEDIATE by default (`asr.graceful_stop = false`, Rev 3): the mic drops
+  now and the racing final is discarded — the tail stays exactly as typed. Opt into the
+  old drain (`asr.graceful_stop = true`) to wait for the in-flight commit to land first.
 
 Safety rails:
 
@@ -151,9 +184,15 @@ Safety rails:
   last shown, a journal warning (and, if notifications are on, a brief toast) says
   `filtered hallucination — not typed; keep dictating`, and live typing resumes with
   your next words.
-- **Your keystrokes win.** Any non-Backspace keypress while a fragment is pending freezes
-  it immediately and stops revising that utterance — the daemon never types over your
-  cursor.
+- **Your keystrokes win.** Any real keypress while dictation is armed HALTS dictation
+  entirely by default (`cancel.keypress_action = "disarm"`, Rev 3): the mic disarms
+  immediately — no late keystrokes, no typing over your cursor; re-arm with your hotkey
+  to resume. The gentler per-utterance freeze (below) is the opt-in legacy:
+  `cancel.keypress_action = "freeze"`. Modifier-only presses are not keypresses, and the
+  hotkey's own chord is ignored for a 1.5 s grace after arming.
+- **Opt-in legacy freeze.** With `cancel.keypress_action = "freeze"`, a non-Backspace
+  keypress while a fragment is pending freezes it immediately and stops revising that
+  utterance — the daemon never types over your cursor.
 - **Rollback hatch:** `output.streaming = false` restores append-only behavior (only
   finalized text typed, one append per utterance).
 
@@ -169,16 +208,18 @@ as soon as you speak).
 - **Idempotent:** Backspace presses with no pending fragment are plain user edits and are
   never compensated; `voicectl cancel` with nothing in flight is a no-op.
 - **Stop after a cancel is instant.** `voicectl stop` right after a cancel disarms
-  immediately — the cancelled utterance's audio is already gone, so the graceful drain
-  has nothing to wait for.
+  immediately — the cancelled utterance's audio is already gone, so there is nothing in
+  flight to wait for even with `asr.graceful_stop = true`.
 - The listener is a passive, read-only evdev watcher over keyboard nodes exposing
   KEY_BACKSPACE. `[cancel].devices` overrides the auto-detection (e.g.
   `["/dev/input/event3"]`); virtual uinput/ydotool devices are always excluded, so the
   daemon's own typing can never self-cancel.
 - If no keyboard node is readable, the daemon logs ONE journal warning at the first arm
   and stays silent after that.
-- Fallback: the **Super+Alt+Backspace** bind (`voicectl cancel`) runs the identical
-  cancel path regardless of evdev, and doubles as the automated-test seam.
+- Fallback: `voicectl cancel` runs the identical cancel path regardless of evdev, and
+  doubles as the automated-test seam. The project ships NO keybindings (PRD §4.10;
+  `install.sh` installs none) — if you want cancel on a key, add your own compositor
+  bind that runs `voicectl cancel`.
 
 ## Media ducking while listening
 
@@ -227,105 +268,36 @@ volume restore), and no-ops on every clean stop.
 Evidence: scripted 12/12 PASS — `tests/D1_DUCK_EVIDENCE.md` (re-runnable:
 `timeout 900 bash tests/d1_duck_evidence.sh`).
 
-## Bulk text delivery (opt-in, experimental)
+## Bulk text delivery (retired lab archive)
 
-**Legacy lab experiment, not the system-wide block mode or the planned editor integrations.**
-The `output.delivery = "bulk-text"` experiment remains opt-in and unverified; use the
-`"stream-edit"` default for ordinary dictation. The G6 graduation gate — the assembled,
-re-derivable verdict in `tests/G6_GRADUATION.md` — currently reads
-`G6 DECISION: STAY OPT-IN (unmet: A-g3-matrix, B-integrity, C-g5-timing, D-sessions)`
-(2026-11-24 @ 2909e03). Until it flips, everything in this section is mechanism-level
-(scripted lab evidence only): nothing has been operator-accepted on a live desktop, and no
-speech-latency claim is made. The outstanding inputs, named by the gate: ≥ 3
-operator-authored writing sessions in `tests/G6_WRITING_SESSIONS.md` (the template ships
-EMPTY — automation must never author entries), resolution of the failed `edit-count-law`
-register row plus honest verification of the pi prompt row (still "not verified" —
-visibility instrumentation absent) and closure of the browser correction REFUSED gap in the
-G3 registers (byte-identical to the 2026-11-23 assessment), and passing G5 timing (still
-failing on both routes — see below). Re-run `timeout 60 .venv/bin/python
-tests/g6_assessment.py` to re-derive the verdict.
+**Retired — configuring it is a hard error.** The Rev-4 `output.delivery = "bulk-text"`
+experiment (whole-field IME/clipboard delivery with its own decode lane) never graduated
+(`tests/G6_GRADUATION.md` still reads `G6 DECISION: STAY OPT-IN`) and has been DISCONNECTED
+from the product: any `delivery` value other than the default `"stream-edit"` is rejected
+at config load with a single migration `ValueError` naming every violation — the daemon
+refuses to start until the key is removed. There is no precondition that re-enables it.
 
-bulk-text is rejected at config load — a single `ValueError` naming ALL violations — unless
-all three hold: `output.streaming = true`, `asr.graceful_stop = false`,
-`cancel.keypress_action = "disarm"`.
-
-The model: words appear in the focused field as recognition updates arrive; a correction is
-ONE visible edit over the tool's owned range; an unchanged update emits zero edits. There is
-**no typing/backspace fallback ever** — a route that cannot deliver reports
-`unsupported`/`fault` instead of synthesizing keystrokes. The stream-edit path is unchanged
-and remains the default.
-
-`voicectl status` gains a `delivery: bulk-text (inactive|active|unsupported|fault)` line,
-plus `delivery reason:` / `delivery op:` lines when non-empty; the same fields live in
-`state.json` (`delivery_mode`/`delivery_state`/`delivery_reason`/`last_confirmed_op`).
-`unsupported` = the route cannot engage (e.g. the input-method seat is taken — see
-[Troubleshooting](#bulk-delivery-the-input-method-seat-is-taken-fcitx5ibus)); `fault` = the
-route died mid-session.
-
-Where words land — the field-class matrix (measured 2026-11-23; versions are part of the
-claim — `plan/008_a47116bb2b79/architecture/g3_field_matrix.md`):
-
-| field class | status |
-| --- | --- |
-| GTK-class editors/fields | full — insert + atomic correction (register-verified: `g3_gtk_rows.md`) |
-| pi chat prompt (extension seam) | full behavior in the register rows (pi bridge 1.0.2, isolated Ghostty 1.4.0-arch2 / sway 1.12) — but G6 counts the row **unverified** (visibility instrumentation absent) |
-| browser text field (chromium-class) | insert verified; correction **REFUSED** — the caret guard cannot confirm ownership, so the adapter keeps the committed text rather than risk an unverified edit |
-| foot 1.28.0-2 · kitty 0.51.0-1 | insert-only (`delete_surrounding_text` ignored, `surrounding_text` never sent) — corrections only via the cooperating-editor seam |
-| ghostty 1.4.0-2 | IM route blocked (text-input not activated) → clipboard insert fallback |
-| Hyprland relay 0.57.2 | untested on the live desktop (the isolated lab boot fails) — treat as **unverified** |
-
-Timing is measured and currently failing. The 2026-11-24 qualification round
-(`tests/G5_TIMING_EVIDENCE.md` @ `2909e03`; 20 measured replays per route on the production
-selection — stabilized partials + update-granular prompt dispatch + the 0.05 s bulk cadence)
-records FAIL on both routes. The remediation improved the pi route's speech→visible median
-from the superseded 2026-11-23 round's 12.6 s to 6714.0 ms (7786.2 → 6714.0 across the
-qualification set, −14%; ≈ 6.7 s) — still ~13× the 500 ms bar — with the sentence-end dump
-persisting and a first breach of the unchanged⇒zero-edits rule; its frame bars are now
-paint-qualified (real visible change, S5 observer) and fail at 11266.2 ms / 13150.8 ms p95
-(≈ 11.3 s / 13.2 s). im-gtk stays count/backlog-bound — 4 insertions / 0 corrections vs the
-≥100/≥100 floors with a sustained 57-word backlog — and its frame bars remain UNVERIFIED:
-its frame basis is the field change-log (an editor-state proxy), not paint.
-
-Those numbers come from the isolated G5 lab's instrumentation on exactly two routes (im-gtk,
-pi-ghostty): the pi frame numbers are paint-qualified, the im-gtk frame numbers are an
-editor-state proxy (unverified). They are not a claim about the field-class matrix above
-(G3), and none of this is operator acceptance — that is G6 condition D, with 0 writing
-sessions on record. No route streams words at speaking pace yet; BUG-002 / PRD acceptance
-#13 remain open, and this, not the routes, is the main reason G6 stays opt-in.
-
-A third remediation increment landed AFTER that round (not yet re-measured — the numbers
-above still govern): bulk builds now decode partials on a DEDICATED greedy lane instead of
-re-decoding the whole utterance buffer at beam 5 on the executor shared with finals. The
-qualification round's own diagnosis attributed the collapse to exactly that stage (~3.7
-update callbacks per ~17.5 s replay on im-gtk). Concretely: `use_main_model_for_realtime`
-flips to false with `beam_size_realtime = 1` for bulk builds (a second instance of the SAME
-model — Rev-2's model choice is untouched; bulk arms load ~2× model memory), and when the
-context-prompt executor is armed the child injects a dedicated beam-1 executor for the
-realtime lane (prompt updates fan out to both lanes; any probe failure degrades to the
-shared executor). Stream-edit builds are byte-identical. G5 must be re-run with the exact
-existing harness before any verdict or default changes.
-
-ghostty-class terminals get a clipboard insert fallback: text is staged to the Wayland
-clipboard and pasted. The fallback refuses while a clipboard-history watcher is running,
-preserves every original clipboard format byte-exactly, and never touches the PRIMARY
-selection — the full contract is under
-[Troubleshooting](#bulk-delivery-the-clipboard-fallback-contract).
+The lab evidence stays readable for the record: the field-class matrix, the failing G5
+timing rounds and the clipboard/IME-seat contracts live in `tests/G6_GRADUATION.md`,
+`tests/G5_TIMING_EVIDENCE.md`, `tests/G3 registers` (`tests/g6_assessment.py` re-derives
+the verdict) and the archived modules/lab harnesses (`tools/lab-tests/rev4/`,
+`tools/lab-tests/*.py` — the retired bulk/IME/clipboard runtime modules and their G3/G4/G5
+harnesses, not collected by the repo's pytest gates). None of it is reachable from the
+shipped daemon. Editor-scoped delivery — the direction that superseded bulk — is the
+native editor protocol: see
+[Editor dictation](#editor-dictation-integrationspi-integrationsneovim).
 
 ### Session recovery (voicectl session)
 
-Works in BOTH delivery modes. `voicectl session` prints the most recent COMPLETED dictation
+`voicectl session` prints the most recent COMPLETED dictation
 session exactly as delivered; `voicectl session --copy` stages it to the Wayland clipboard
 with no added newline and prints `copied N chars`. Exit codes: `0` on success; `1` when no
 completed session exists (the clipboard is untouched); `64` when `--copy` is used with any
 other command (usage error). If the store was truncated, the warning goes to stderr —
 stdout is exactly the text. The recovery memory keeps the last nonempty arm→disarm session
-(≤ 2 sessions × 1 MiB) and is cleared at daemon exit.
-
-### Takeover semantics
-
-Any real keypress, click, or focus change stops delivery immediately — no retries, and the
-already-delivered tail stays on screen. `voicectl cancel` in bulk mode performs no physical
-backspace compensation (there is no owned typing stream to rewind).
+(≤ 2 sessions × 1 MiB) and is cleared at daemon exit. For the editors' own unconfirmed
+native sessions, use `voicectl recover` instead — see
+[Editor dictation](#editor-dictation-integrationspi-integrationsneovim).
 
 ## Feedback surfaces
 
@@ -337,9 +309,10 @@ The daemon publishes its live state to a JSON file, written atomically on every 
   Rev 2 has a single dictation mode), `partial` (mirrors the live typed tail; overwritten
   with the committed text when an utterance finalizes), `last_final`, `ts`, `ducked` (bool —
   media ducking engaged; the boot crash self-heal reads it), `delivery_mode`
-  (`"stream-edit"`/`"bulk-text"`), `delivery_state` (`inactive`/`active`/`unsupported`/
-  `fault`), `delivery_reason` (one sanitized reason, when set), and `last_confirmed_op` (the
-  last applied bulk op as counts+times — never recognition text). Poll it
+  (always `"stream-edit"` — the Rev-4 `"bulk-text"` bookkeeping is retired),
+  `delivery_state` (`inactive`/`active`/`unsupported`/`fault` — inert retired-lab
+  bookkeeping), `delivery_reason` (one sanitized reason, when set), and `last_confirmed_op`
+  (retired-lab bookkeeping — never recognition text). Poll it
   with `jq` for your own UI (waybar, conky, …).
 - **`voicectl status`** — human-readable one-shot of the same state (adds the resolved
   device/compute type, mic health, and the context-prompt line).
@@ -371,9 +344,11 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `output.backend` | `"wtype"` | Legacy name for the system-wide keyboard injector: `"wtype"` (Wayland virtual keyboard), `"ydotool"` (uinput), or `"null"` (no typing). `wtype` can fall back to `ydotool`. Old `"tmux"` values load as `"ydotool"`; no tmux detection or paste. |
 | `output.append_space` | `true` | append one trailing space after each commit. |
 | `output.streaming` | `true` | type stabilized partials live + revise in place as the utterance grows. `false` = append-only finals (rollback hatch to the pre-Rev-2 typing behavior). |
-| `output.delivery` | `"stream-edit"` | `"bulk-text"` = opt-in bulk delivery (see [Bulk text delivery](#bulk-text-delivery-opt-in-experimental) — **unverified until G6**: `tests/G6_GRADUATION.md` says STAY OPT-IN). Requires `output.streaming=true`, `asr.graceful_stop=false`, `cancel.keypress_action="disarm"` — the loader rejects other combos with a single ValueError naming all violations. |
-| `cancel.on_backspace` | `true` | enable the physical-Backspace cancel gesture while a fragment is pending. Any other keypress freezes the fragment instead (never typed over). |
-| `cancel.devices` | `[]` | keyboard device node(s) to watch for the Backspace gesture, e.g. `["/dev/input/event3"]`. Empty list = auto-detect keyboards exposing KEY_BACKSPACE (uinput/ydotool virtual devices always excluded). Nothing readable → one journal warning at the first arm; the Super+Alt+Backspace bind still works. |
+| `asr.graceful_stop` | `false` | stop = IMMEDIATE disarm (mic off now; the racing final is dropped, the tail stays typed as-is). `true` = the old drain: wait up to ~5 s for the in-flight final to land before disarming (opt-in, Rev 3: "all the way, no exceptions"). |
+| `output.delivery` | `"stream-edit"` | RETIRED — any other value (`"bulk-text"`, the Rev-4 lab experiment) is rejected at config load with a migration `ValueError`; the daemon refuses to start until the key is removed. See [Bulk text delivery](#bulk-text-delivery-retired-lab-archive). |
+| `cancel.on_backspace` | `true` | enable the physical-Backspace cancel gesture while a fragment is pending (the fragment is erased and the utterance's audio dropped; see [Backspace-cancel](#backspace-cancel-erase-the-in-flight-fragment)). |
+| `cancel.keypress_action` | `"disarm"` | what a real (non-modifier) keypress while armed does: `"disarm"` = HALT dictation entirely (Rev 3 default — mic off, no late keystrokes; re-arm with the hotkey); `"freeze"` = the legacy per-utterance freeze (the pending fragment stops revising; typing resumes at the boundary). |
+| `cancel.devices` | `[]` | keyboard device node(s) to watch for the Backspace gesture, e.g. `["/dev/input/event3"]`. Empty list = auto-detect keyboards exposing KEY_BACKSPACE (uinput/ydotool virtual devices always excluded). Nothing readable → one journal warning at the first arm; `voicectl cancel` still works (bind it yourself — no bindings ship). |
 | `audio.duck_mode` | `"mpris"` | `"mpris"` = pause playing MPRIS players at arm, resume-at-stop only what we paused and only if still paused; `"volume"` = duck the default sink to `duck_volume_pct`; `"off"` = pre-ducking behavior, no audio subprocess. See [Media ducking while listening](#media-ducking-while-listening). |
 | `audio.duck_volume_pct` | `15` | target sink volume % for the `"volume"` tier. Restore is compare-before-restore — a manual mid-dictation change wins. |
 | `feedback.notify_on_final` | `true` | also pop a hyprctl popup with each commit's text (`✔ <text>`). Set `false` to keep only the brief `Recording` / `Recording Stopped` toasts — the text is already typed into the focused window, so the popup is redundant. |
@@ -490,56 +465,19 @@ service.
 To force a single backend, set `[output] backend = "ydotool"` (or `"null"` to disable
 typing entirely — finals still appear in the state file). Restart the daemon after editing.
 
-### Bulk delivery: the input-method seat is taken (fcitx5/ibus)
+### Bulk delivery (retired)
 
-On the first bulk arm the daemon spawns its OWN input-method child and waits — bounded,
-~2 s — for the compositor to activate it before acquiring the focused editable. Nothing
-spawns at construction or while idle; the child lives for one delivery lifetime and is
-torn down (bounded) on stop or failure.
+The Rev-4 bulk/IME/clipboard routes are retired — `output.delivery = "bulk-text"` is
+rejected at config load, so these surfaces can never engage (see
+[Bulk text delivery](#bulk-text-delivery-retired-lab-archive) for the archived lab
+record). Two notes that still matter on a live desktop:
 
-Wayland allows ONE input-method client per seat. If an input-method editor is already
-running (fcitx5, ibus), the child cannot claim the seat: `voicectl status` shows
-`delivery: bulk-text (unsupported)` with a concise reason (`ime seat held (unsupported)`),
-and recording continues. The same surface reports an activation timeout
-(`ime not activated`). The daemon never kills or respawn-fights your IME —
-`voice_typing/ime/manager.py` documents spawning against the user's fcitx5 as explicitly
-forbidden. Fix: stop the IME for the bulk session, or stay on `stream-edit` (which never
-touches the seat and is unaffected). The compositor must also advertise
-`zwp_input_method_manager_v2` — without it the adapter raises at start.
-
-### Bulk delivery: what my terminal supports
-
-The measured matrix lives in [Bulk text delivery](#bulk-text-delivery-opt-in-experimental)
-(versions are part of the claim). The register rows behind the statuses:
-
-- **foot / kitty — insert-only.** The terminals ignore `delete_surrounding_text` and never
-  send `surrounding_text`, so the one-edit correction cannot be placed. Corrections ride
-  the cooperating-editor seam (the pi extension) only.
-- **ghostty — clipboard fallback.** The IM route is blocked at 1.4.0-2 (text-input never
-  activates), so inserts go through the clipboard contract below.
-- **browser correction REFUSED — the guard working as designed.** Chromium's
-  `surrounding_text` snapshot lags the committed value, so the adapter cannot confirm it
-  still owns the range; it keeps the committed text rather than risk an unverified edit
-  (the register records `REFUSED (recheck: caret moved)`). Insert-only is the honest limit.
-- **Hyprland relay — unverified.** The isolated lab boot fails (nested compositor abort);
-  live-desktop behavior has never been exercised. Nothing here is a claim about your
-  Hyprland session.
-
-### Bulk delivery: the clipboard fallback contract
-
-The clipboard fallback engages ONLY for ghostty-class inserts (the IM route is blocked
-there). Its contract, from
-`plan/008_a47116bb2b79/architecture/g4_clipboard_verdicts.jsonl`:
-
-- **Refuses while a clipboard-history watcher is running.** Partial inserts would land in
-  your clipboard history, and keeping them out is unprovable — the adapter declines rather
-  than risk polluting the history. The register records this as the honest L1 outcome
-  (`status: unprovable` — watcher active, adapter refused, store holds ZERO voice
-  fragments).
-- **Preserves every original clipboard format byte-exactly.** The staged text is added on
-  top; nothing pre-existing is destroyed or rewritten.
-- **The PRIMARY selection is never touched.**
-
+- **The input-method seat:** the shipped daemon never spawns an input-method child and
+  never fights your IME (fcitx5/ibus keep working; the archived IME manager documented
+  spawning against the user's fcitx5 as forbidden).
+- **The clipboard:** dictation never writes the clipboard. The archived clipboard fallback
+  contract (refuse while a history watcher runs; preserve formats byte-exactly; never
+  touch PRIMARY) remains the reference for any future clipboard work.
 ## Logs, status, stopping
 
 Follow the daemon log:

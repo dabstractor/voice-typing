@@ -17,8 +17,9 @@ config must load in CPU-only and test contexts. The `device="cuda"` default is t
 user's DESIRED setting; whether CUDA is actually available is decided at daemon
 startup by voice_typing.cuda_check.resolve_device_and_models() (P1.M1.T2.S2),
 which the daemon (P1.M4.T1.S1) APPLIES as an override on the loaded config
-(e.g. `cfg.asr.device = "cpu"`). `compute_type` is NOT a config field (it is a
-cuda_check concern per §4.4); do not add it here.
+(e.g. `cfg.asr.device = "cpu"`). `compute_type` IS a config field
+(AsrConfig.compute_type, default "float16" — cuda_check applies it on the CUDA
+path per §4.4; do not remove it here).
 
 state_file LAZY RESOLUTION: FeedbackConfig.state_file defaults to "" (empty).
 Its effective path ($XDG_RUNTIME_DIR/voice-typing/state.json when empty) is

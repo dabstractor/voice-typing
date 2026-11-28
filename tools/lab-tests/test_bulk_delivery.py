@@ -1,4 +1,4 @@
-"""Unit tests for voice_typing.bulk_delivery — the R.3 bulk-delivery contract surface (PRD §4.2sexies).
+"""Unit tests for rev4.bulk_delivery — the R.3 bulk-delivery contract surface (PRD §4.2sexies).
 
 Pure-Python: no CUDA, no daemon, no audio. Run:
     cd /home/dustin/projects/voice-typing
@@ -19,11 +19,12 @@ import types
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))          # rev4 + sibling lab modules
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))      # repo root: live voice_typing package
 
 import pytest  # noqa: E402
 
-import voice_typing.bulk_delivery as bd  # noqa: E402
+import rev4.bulk_delivery as bd  # noqa: E402
 
 
 # ---------------------------------------------------------------------------

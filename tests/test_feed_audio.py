@@ -311,6 +311,59 @@ def recorder() -> "Iterator[tuple[AudioToTextRecorder, _Collector]]":
     shutdown_thread.join(timeout=30.0)
 
 
+# --- order-independence (issue NEW-005): quiesce the SHARED recorder around every test -------
+# The session-scoped recorder is reused across tests. A prior test's abort/teardown can leave
+# RealtimeSTT holding buffered frames (recorder.frames / last_frames), a completed-but-un-
+# transcribed recording, or an in-flight final-transcription RESULT (the killed decode parks
+# it in the worker FIFO). The next test's feed then completes THAT stale utterance — an
+# instant spurious final — so the feed loop is stopped before its last slice (t_last_speech
+# stays None → "timestamps missing") or the new utterance starves (no final → "no
+# 'voice-typing latency:' line emitted"). Full-file runs expose it; -k isolation does not —
+# exactly the reported order dependence. Fix: run the DAEMON'S OWN purge seam (the exact
+# clear every production arm/disarm executes, recorder_host._clear_recorder_audio + the
+# stale-final result purge) before AND after each test, so every test starts from the same
+# known-empty recorder state regardless of order.
+@pytest.fixture(autouse=True)
+def _quiesce_shared_recorder(
+    recorder: "tuple[AudioToTextRecorder, _Collector]",
+) -> "Iterator[None]":
+    from voice_typing import recorder_host as _rh  # CPU-safe: no ASR import in this module
+
+    rec, col = recorder
+
+    def _quiesce() -> None:
+        try:
+            _rh._clear_recorder_audio(rec)  # audio_queue + pre-recording buffer + frames/last_frames
+            _rh._purge_final_transcription_results(rec)  # zero the decode-credit counter
+            _rh._discard_stale_final_results(rec)  # bounded-wait out any in-flight result
+        except Exception:
+            pass  # a purge failure must never mask the test's own outcome
+
+    _quiesce()
+    col.reset()
+    yield
+    _quiesce()
+
+
+def _purge_recorder(rec: "AudioToTextRecorder") -> None:
+    """The production arm-time purge, for tests that drive the RAW shared recorder.
+
+    The daemon purges the child's buffers at EVERY arm (Rev 3b) precisely so a killed
+    session's in-flight final can never be adopted by the next one. These tests attach
+    the raw recorder (no child), so each utterance's start repeats the purge at its own
+    seam — a decode from a PRIOR test that lands its result mid-utterance would otherwise
+    be adopted by this utterance's text() as an instant stale final (spiking
+    t_last_speech=None / a pre-feed latency line, per NEW-005). No-op when clean."""
+    try:
+        from voice_typing import recorder_host as _rh
+
+        _rh._clear_recorder_audio(rec)
+        _rh._purge_final_transcription_results(rec)
+        _rh._discard_stale_final_results(rec)
+    except Exception:
+        pass
+
+
 # --- per-utterance harness: reset, consume+feed, wait, teardown (G-SHARED-RECORDER-STATE) ------
 def _run_utterance(
     rec: AudioToTextRecorder,
@@ -323,6 +376,7 @@ def _run_utterance(
     assert _DEPS is not None  # populated by the `recorder` fixture before any test runs
     sf = _DEPS["sf"]
     col.reset()
+    _purge_recorder(rec)  # production arm-time purge (NEW-005): no stale final adoptable
     samples, _sr = sf.read(str(wav), dtype="int16")  # 16k mono int16 (soxi-confirmed)
     stop = threading.Event()
     cons = threading.Thread(
@@ -437,6 +491,7 @@ def test_final_latency(
     rec, col = recorder
     samples, _ = sf.read(str(_WAVS["simple"]), dtype="int16")
     col.reset()
+    _purge_recorder(rec)  # production arm-time purge (NEW-005): no stale final adoptable
     stop = threading.Event()
     # Stamp the moment the LAST speech slice is fed (before the trailing-silence pad). criterion (e)
     # = final callback time - last speech sample fed (PRD §6).
@@ -572,18 +627,29 @@ def test_daemon_path_emits_latency_line_and_types_nothing(
     VoiceTypingConfig = _DEPS["VoiceTypingConfig"]  # type: ignore[assignment]
     rec, _col = recorder
     cfg = hermetic_cfg(VoiceTypingConfig())  # P1.M1.T1.S2: duck off + private state
+    cfg.cancel.on_backspace = False  # HERMETICITY (NEW-005): without this the daemon opens
+    # the REAL /dev/input keyboards and any keystroke ON THE OPERATOR'S DESK while this
+    # test waits (a >90 s window) halts dictation (keypress HALT) and drops the final —
+    # the "no latency line" order-flake. The gesture is not under test here.
     fb = _StubFeedback()
     backend = _NoopBackend()
     lat = daemon.LatencyLog()
     d = daemon.VoiceTypingDaemon(cfg, fb, recorder=rec, backend=backend, latency=lat)
     run_thread = threading.Thread(target=d.run, daemon=True)
+    _purge_recorder(rec)  # BEFORE run(): the loop enters text() immediately, and a prior
+    # test's in-flight decode result adopted by that first text() would emit the latency
+    # line OUTSIDE the caplog window below (NEW-005).
     run_thread.start()
     samples, _ = sf.read(str(_WAVS["simple"]), dtype="int16")
     stop = threading.Event()
     try:
         _wait_for(lambda: True, timeout=0.5)  # let run() enter its loop + log device
-        d.start()  # arm: set_microphone(True) + _listening.set() + feedback.set_listening(True)
+        _purge_recorder(rec)  # the daemon's own Rev-3b arm-time purge (NEW-005): a killed
+        # session's in-flight final must never be adopted by THIS arm's first text() —
+        # a pre-feed latency line would land outside the caplog window below and read
+        # as "no 'voice-typing latency:' line emitted".
         with caplog.at_level(logging.INFO, logger="voice_typing.daemon"):
+            d.start()  # arm: set_microphone(True) + _listening.set() + feedback.set_listening(True)
             _feed_paced(rec, samples, stop=stop)
             _wait_for(lambda: len(lat.snapshot()) >= 1, timeout=90.0)
         line = next(
@@ -669,6 +735,7 @@ def _final_latency_ms(rec: "AudioToTextRecorder", col: _Collector, wav: Path) ->
     sf = _DEPS["sf"]
     samples, _ = sf.read(str(wav), dtype="int16")
     col.reset()
+    _purge_recorder(rec)  # production arm-time purge (NEW-005): no stale final adoptable
     stop = threading.Event()
     # Stamp the moment the LAST speech slice is fed (before the trailing-silence pad),
     # mirroring test_final_latency's t_last_speech hook.

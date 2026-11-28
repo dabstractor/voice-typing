@@ -79,6 +79,17 @@ M.EVENT_FIELDS = {
 }
 M.EVENT_NAMES = to_set({ "starting", "listening", "pong", "final", "finishing", "ended" })
 
+-- Optional event fields: allowed by validate_event, never required, never emitted by the
+-- daemon. PRD §4.8.1 B's wire table documents the first frame as
+-- {"ok":true,"event":"starting","id":"…"}, while the shipped daemon speaks events WITHOUT
+-- an `ok` key on the owner channel (its {"ok":…} frames are only the start-REJECT path),
+-- so a client written straight from the PRD table would be revoked as
+-- "unexpected:ok-reply". Tolerating an explicit ok:true on `starting` keeps the table and
+-- the wire interoperable; every other event keeps its closed schema (issue NEW-006).
+M.EVENT_OPTIONAL_FIELDS = {
+  starting = to_set({ "ok" }),
+}
+
 -- --- ids (canonical lowercase RFC 4122 v4 — mirrors editor_protocol.py's UUID_V4_RE) ---
 
 -- Lua patterns have no {n} quantifiers and %x admits uppercase — build the strict
@@ -288,13 +299,20 @@ function M.validate_event(o)
       throw("invalid_request") -- field 'event': unknown native event
     end
     local spec = M.EVENT_FIELDS[event]
-    reject_unknown(obj, spec)
+    local optional = M.EVENT_OPTIONAL_FIELDS[event] or {}
+    local allowed = {}
+    for key, _ in pairs(spec) do allowed[key] = true end
+    for key, _ in pairs(optional) do allowed[key] = true end
+    reject_unknown(obj, allowed)
     for key, _ in pairs(spec) do
-      if key ~= "context_reason" and obj[key] == nil then -- the one optional field
+      if key ~= "context_reason" and optional[key] == nil and obj[key] == nil then -- optional fields
         throw("invalid_request") -- missing field
       end
     end
     require_id(obj)
+    if event == "starting" and obj["ok"] ~= nil and obj["ok"] ~= true then
+      throw("invalid_request") -- field 'ok': expected true
+    end
     if event == "listening" then
       if type(obj["context_seeded"]) ~= "boolean" then
         throw("invalid_request") -- field 'context_seeded': expected bool

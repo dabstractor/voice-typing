@@ -152,6 +152,18 @@ const EVENT_FIELDS: Record<string, ReadonlySet<string>> = {
 	ended: new Set(["event", "id", "reason", "recoverable"]),
 };
 const EVENT_NAMES = new Set(Object.keys(EVENT_FIELDS));
+export { EVENT_NAMES };
+
+/** Optional event fields: allowed by validateEvent, never required, never emitted by the
+ * daemon. PRD §4.8.1 B's wire table documents the first frame as
+ * {"ok":true,"event":"starting","id":"…"}, while the shipped daemon speaks events WITHOUT
+ * an `ok` key on the owner channel (its {"ok":…} frames are only the start-REJECT path),
+ * so a client written straight from the PRD table would be revoked as
+ * "unexpected:ok-reply". Tolerating an explicit ok:true on `starting` keeps the table and
+ * the wire interoperable; every other event keeps its closed schema (issue NEW-006). */
+const EVENT_OPTIONAL_FIELDS: Record<string, ReadonlySet<string>> = {
+	starting: new Set(["ok"]),
+};
 
 function isPlainObject(o: unknown): o is Record<string, unknown> {
 	return typeof o === "object" && o !== null && !Array.isArray(o);
@@ -263,14 +275,18 @@ export function validateEvent(o: unknown): Record<string, unknown> {
 		throw new ProtocolError("invalid_request", "field 'event': unknown native event");
 	}
 	const spec = EVENT_FIELDS[event];
-	rejectUnknown(obj, spec);
+	const optional = EVENT_OPTIONAL_FIELDS[event] ?? new Set<string>();
+	rejectUnknown(obj, new Set([...spec, ...optional]));
 	for (const key of spec) {
-		if (key === "context_reason") continue; // the one optional field
+		if (key === "context_reason" || optional.has(key)) continue; // the optional fields
 		if (!(key in obj)) {
 			throw new ProtocolError("invalid_request", `missing field ${JSON.stringify(key)}`);
 		}
 	}
 	requireId(obj);
+	if (event === "starting" && "ok" in obj && obj["ok"] !== true) {
+		throw new ProtocolError("invalid_request", "field 'ok': expected true");
+	}
 	if (event === "listening") {
 		if (typeof obj["context_seeded"] !== "boolean") {
 			throw new ProtocolError("invalid_request", "field 'context_seeded': expected bool");

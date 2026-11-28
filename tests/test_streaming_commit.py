@@ -113,17 +113,21 @@ def test_commit_extend_applies_casing_guard_to_the_delta():
     stream, be, _fb = _make_stream()
     stream.on_partial("then he said")
     stream.commit("then he said Stop.")     # mid-sentence final waffle
-    assert _typed(be) == ["then he said", " stop" ]
+    assert _typed(be) == ["then he said", " stop "]  # space GLUED into the delta payload (Rev 3d: never a lone spawn)
     assert stream.committed == "then he said stop "
 
 
-def test_commit_empty_delta_types_only_the_space():
-    # tail already matches the final exactly: only the trailing space is typed.
+def test_commit_empty_delta_defers_the_space_lazily():
+    # tail already matches the final exactly: ZERO further keystrokes (Rev 3c/3d —
+    # a lone-space spawn is exactly the sub-2 ms burst class browsers drop); the
+    # separator is carried lazily and rides INSIDE the next typed payload.
     stream, be, _fb = _make_stream()
     stream.on_partial("hello world")
     stream.commit("hello world")
-    assert be.calls == [("type", "hello world ")]
-    assert stream.committed == "hello world "
+    assert be.calls == [("type", "hello world")]
+    assert stream.committed == "hello world "   # checkpoint includes the deferred space
+    stream.on_partial("more")
+    assert be.calls == [("type", "hello world"), ("type", " more")]  # separator glued to the next payload
 
 
 def test_commit_extend_matches_case_insensitively():
@@ -208,8 +212,9 @@ def test_commit_shorter_final_backspaces_only_the_extra():
     stream.commit("hello world")            # final SHORTER: k=11 -> bs 8, no retype
     assert be.calls == [
         ("type", "hello world how are"),
-        ("bs", 8),
-        ("type", " "),
+        ("bs", 8),  # rewind ONLY the extra — never the kept prefix; NO lone-space retype
+                    # (Rev 3d): the guard suffix is empty, so the separator is carried
+                    # lazily into the next payload instead of its own spawn.
     ]
     assert stream.committed == "hello world "
 
@@ -223,7 +228,7 @@ def test_commit_advances_checkpoint_next_partial_diffs_against_empty_tail():
     stream.on_partial("Hello wor")
     stream.commit("Hello world")            # checkpoint -> "Hello world "
     stream.on_partial("The quick")          # NEXT utterance: fresh tail (no prefix diff)
-    assert _typed(be) == ["Hello wor", "ld", " ", "the quick"]  # casing guard saw committed
+    assert _typed(be) == ["Hello wor", "ld ", "the quick"]  # casing guard saw committed; space glued to the delta
     assert stream.committed == "Hello world "   # partials never advance the checkpoint
     assert stream.tail == "the quick"
     stream.commit("The quick fox")          # the next commit extends the checkpoint
@@ -238,7 +243,7 @@ def test_commit_checkpoint_guard_context_is_screen_truth():
     stream.commit("he said Stop.")          # '.' stripped by the mid-sentence guard
     assert stream.committed == "he said stop "
     stream.on_partial("Then")
-    assert _typed(be) == ["he said", " stop", " ", "then"]   # "Then" landed lowercase
+    assert _typed(be) == ["he said", " stop ", "then"]   # "Then" landed lowercase
 
 
 def test_commit_extend_strips_spurious_mid_sentence_period():
@@ -249,7 +254,7 @@ def test_commit_extend_strips_spurious_mid_sentence_period():
     stream.commit("Done.")
     assert stream.committed == "Done "      # period eaten -> still mid-sentence
     stream.on_partial("Next")
-    assert _typed(be) == ["Done", " ", "next"]       # next partial lands lowercase
+    assert _typed(be) == ["Done", " next"]       # deferred separator glued; lands lowercase
 
 
 # ---------------------------------------------------------------------------
@@ -280,13 +285,17 @@ def test_commit_append_space_false_revise_path():
 # typed (BUG-003 fix) — no revision keystrokes (no rewind, no retype)
 # ---------------------------------------------------------------------------
 
-def test_commit_frozen_absorbs_tail_and_types_separator():
+def test_commit_frozen_absorbs_tail_and_defers_the_separator():
+    # Rev 3c: the frozen absorb sends NO keystrokes at all — a lone-space separator
+    # spawn is the burst class browsers drop, so the space is carried lazily (flag)
+    # and lands glued to the next fragment's payload. Screen-truth accounting
+    # (`committed` gains tail + space) is unchanged.
     stream, be, fb = _make_stream()
     stream.on_partial("hello wor")          # typed tail
     stream.freeze("test freeze")
     stream.commit("hello world")
-    assert be.calls == [("type", "hello wor ")]  # separator only
-    assert stream.committed == "hello wor "           # tail + separator (screen truth)
+    assert be.calls == [("type", "hello wor")]   # absorb: zero keystrokes, no separator spawn
+    assert stream.committed == "hello wor "           # tail + deferred separator (screen truth)
     assert stream.tail == ""
     assert fb.partials[-1] == "hello wor "
     assert stream.frozen is True                      # freeze lifecycle untouched (T6.S3)
@@ -333,15 +342,18 @@ def test_commit_backspace_failure_freezes_tail_intact():
     assert be.calls == [("type", "hello")]
 
 
-def test_commit_space_type_failure_keeps_checkpoint_at_boundary():
-    # tail already equals the final: delta path types nothing, the SPACE fails.
+def test_commit_exact_confirm_with_failing_backend_cannot_freeze():
+    # Rev 3c: an exact-confirm commit has NO delta and NEVER spawns the separator as
+    # its own op — there is no keystroke to fail, so the old separator-failure
+    # fail-safe promote cannot fire. The checkpoint advances (screen truth) and the
+    # separator rides the next payload.
     stream, be, _fb = _make_stream()
     stream.on_partial("hello world")
     be._fail_type = True
     stream.commit("hello world")            # must NOT raise
-    assert stream.frozen is True
-    assert stream.committed == ""           # checkpoint stays at the pre-commit boundary
-    assert be.calls == [("type", "hello world")]
+    assert stream.frozen is False           # nothing was typed -> nothing can fail
+    assert stream.committed == "hello world "
+    assert be.calls == [("type", "hello world")]   # only the ORIGINAL partial typing
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +383,7 @@ def test_reset_session_clears_everything_including_frozen():
     assert stream.tail == ""
     assert stream.frozen is False
     stream.on_partial("Next")               # fresh session start: case preserved, types again
-    assert _typed(be) == ["Hello", " world", " ", "Next"]
+    assert _typed(be) == ["Hello", " world ", "Next"]  # separator glued to the commit delta
     assert fb.partials[-1] == "Next"
 
 
@@ -478,16 +490,19 @@ def test_frozen_commit_append_space_false_stays_space_free():
     assert ("type", " ") not in be.calls
 
 
-def test_frozen_commit_space_type_failure_absorbs_nothing():
-    # Fail-safe mirror of the non-frozen discipline: if typing the separator
-    # fails, the engine freezes SESSION-class and absorbs NOTHING — the
-    # checkpoint stays at the pre-commit boundary, no exception.
+def test_frozen_commit_absorb_is_keystroke_free_even_with_failing_backend():
+    # Rev 3c mirror of the old separator-failure fail-safe: the frozen absorb path
+    # sends NO keystrokes (no separator spawn), so a dying backend cannot wedge it —
+    # the absorb SUCCEEDS, screen truth is kept, and no fail-safe promote fires
+    # (nothing typed, nothing failed). The keypress freeze itself survives the
+    # boundary; only the freeze CLASS is untouched (per-utterance stays).
     stream, be, _fb = _make_stream()
     stream.on_partial("hello wor")
     stream.note_user_keypress()
-    be._fail_type = True                 # the separator type_text will fail
+    be._fail_type = True                 # nothing types here — the absorb cannot fail
     stream.commit("hello world")         # must NOT raise
-    assert stream.frozen is True
-    assert stream.frozen_session is True # _safe_type's promote-only fail-safe
-    assert stream.committed == ""        # nothing absorbed
-    assert stream.tail == "hello wor"    # tail intact on screen
+    assert stream.frozen is True         # the keypress freeze survives (the boundary lifts it)
+    assert stream.frozen_session is False  # absorb path never promotes to session-class
+    assert stream.committed == "hello wor "  # tail absorbed + deferred separator
+    assert stream.tail == ""
+    assert be.calls == [("type", "hello wor")]

@@ -1,40 +1,50 @@
 # voice-typing — Pi integration (PRD §4.8.1 D)
 
 Opt-in contextual dictation for [Pi](https://github.com/earendil-works/pi) via a **mounted
-editor wrapper**. This is the P1.M2.T1.S1 foundation: the wrapper, the public runtime seam,
-and the editor-local invocation surface — proven on stock upstream Pi and stock Pi-Bolt.
-The native voice-typing session wiring lands in S2; nothing here types on your behalf yet.
+editor wrapper**. The wrapper, the public runtime seam, the editor-local invocation surface,
+AND the native v1 editor-session client (P1.M2.T1) are all shipped here: a click on the
+border `[start]` control starts a real daemon session seeded with the pre-caret draft, each
+accepted final is spliced at the live caret with a per-final undo boundary, and every
+anomaly revokes locally with one visible warning. Proven on stock upstream Pi and stock
+Pi-Bolt; the Neovim adapter (`integrations/neovim`) speaks the same wire contract.
 
 ## Compatibility & prerequisites (VERIFIED FACTS ONLY)
 
-Verified on this machine (2026-11, isolated-PTY smoke `tests/pi_wrapper_smoke.py`,
-`PI_WRAPPER_SMOKE=1`, both binaries, exit 0):
+Verified on this machine (**2026-11-28**, isolated-PTY smoke `tests/pi_wrapper_smoke.py`,
+`PI_WRAPPER_SMOKE=1`, both binaries, **exit 0, every leg PASS** — re-run after retargeting
+the INVOKE leg at the native v1 wire):
 
 | Fact | Value |
 |---|---|
-| Upstream Pi | **1.7.0** (`@earendil-works/pi-coding-agent`) — mount / no-orphan / preserved keys / mock-peer socket round-trip / pointer invoke on a nonempty draft (byte-identical) / `/reload` remount: **PASS** |
+| Upstream Pi | **1.7.0** (`@earendil-works/pi-coding-agent`) — mount (marker once) / preserved keys (typed key = ONE frame) / mock-peer socket round-trip + real timer event / **pointer `[start]` on a nonempty draft sends a native v1 `editor-start` carrying the draft prefix as `context`, draft byte-identical** / `/reload` remount (exactly one new peer connection, keys still work): **PASS** |
 | Pi-Bolt | **1.7.0 (Pi-Bolt 1.3.2, linux-x64, JIT off)** — same matrix: **PASS** (no patch, no JIT switch, no terminal-key simulation) |
+| Unit suites (same day) | `npm run typecheck` clean; `npm test` 192 passed / 0 failed (2 env-gated/deferred skips) |
+| Session journey (same day) | `validate.sh` Phase 5's embedded real-Pi + fake-v1-daemon journey passed on BOTH binaries: seeded `editor-start` from a mid-draft caret → `starting`/`listening` → two finals spliced in place → `applied` ACKs → stop → `ended` → one undo per final |
 | Node | v24.22.0 (older nodes untested — Pi itself runs the extension via jiti, so the Node requirement is only for the repo's own unit tests) |
-| Runtime deps | `node:` builtins only (`node:net` for the smoke transport). No python-dbus / GPU / compositor / clipboard / display dependency in the editor path. |
+| Runtime deps | `node:` builtins only (`node:net` for the transport). No python-dbus / GPU / compositor / clipboard / display dependency in the editor path. |
 | XDG | `$XDG_RUNTIME_DIR` must be set to resolve the control socket path (systemd user sessions set it). Missing dir → clear `RuntimeSeamError`, never a guessed `/tmp` path. |
 
 **Limits (stated as such — do not assume more):**
 
 - The **invocation surface**: the editor-local pointer control (click zones on the editor's
   top border — public `Editor.handleMouse` surface, no `MouseRegion` wrap needed since the
-  wrapper IS the mounted editor) was **qualified in real PTYs on BOTH binaries**: a left
-  click on `[start]`/`[stop]`/`[cancel]` fires the action and leaves the draft byte-identical.
-  What is NOT yet proven: mouse-mode enablement across OTHER terminals/multiplexers (the
-  smoke used tmux with default mouse off; the app's own mouse handling relayed our clicks),
-  and touch/trackpad gesture variance. Slash commands (`/voice-start` etc.) exist as a
-  convenience route but are NOT the native surface: typing them into a NONEMPTY draft
-  changes/submits the draft (editor_apis.md caveat) — the pointer control is the draft-safe
-  route; a `registerShortcut` mapping (opt-in, S5) is the next route.
-- The **runtime seam**: S1 ships the interface + XDG path rule + a mock peer (the peer is
-  mocked; the transport is real). The REAL `node:net` EditorRuntime + native voice-typing
-  session protocol is **S2** — frames used here are the throwaway smoke schema.
-- Not yet proven (later subtasks): insertion into the draft (S4), target pinning/revoke
-  (S3), installer/packaging (S5). Anything outside the table above is unproven.
+  wrapper IS the mounted editor) is **PTY-proven for the `[start]` route on BOTH binaries**:
+  a left click on `[start]` with a nonempty draft sends the native v1 `editor-start`
+  (context = the pre-caret draft) and leaves the draft byte-identical. The `[stop]`/`[cancel]`
+  clicks share the same fixed-zone mechanism (`editor.ts` `VOICE_BORDER_ZONES`, unit-pinned)
+  but are NOT PTY-asserted by the smoke. What is NOT yet proven: mouse-mode enablement across
+  OTHER terminals/multiplexers (the smoke used tmux with default mouse off; the app's own
+  mouse handling relayed our clicks), and touch/trackpad gesture variance. Slash commands
+  (`/voice-start` etc.) exist as a convenience route but are NOT the native surface: typing
+  them into a NONEMPTY draft changes/submits the draft (editor_apis.md caveat) — the pointer
+  control is the draft-safe route; a `registerShortcut` mapping (opt-in) is the next route.
+- The **smoke's mock peer speaks the throwaway S1 schema** (it logs every line as a
+  `peer-frame` and pongs): the v1 client that the `[start]` click spins up is therefore
+  revoked by the pong moments after the request — the smoke asserts the REQUEST wire and the
+  untouched draft, NOT a full session journey. The journey evidence lives in `validate.sh`
+  Phase 5 (real Pi + a fake v1 daemon).
+- Not yet proven: packaging/installer polish (the copy/symlink install below works but is
+  manual). Anything outside the table above is unproven.
 
 ## Mounted wrapper API
 
@@ -84,12 +94,12 @@ ctx.ui.setEditorComponent((tui, theme, keybindings) => {
   extension factory — and `session_shutdown` releases them idempotently. `/reload` re-runs
   the wave; ownership state is module-level.
 - **Actions**: `voice-start` / `voice-stop` / `voice-cancel` via `pi.registerCommand` AND the
-  editor-local border control (fixed columns, see `editor.ts` `VOICE_BORDER_ZONES`). S1 stubs
-  report "no native session yet"; S2 wires them to the real session over the runtime seam.
+  editor-local border control (fixed columns, see `editor.ts` `VOICE_BORDER_ZONES`) — all
+  wired to the real native session over the transport (see the client section below).
 - **Runtime seam** (`runtime.ts`): `EditorRuntime` (`connect/send/onEvent/close`), the
   canonical `xdgControlSocketPath()` (`$XDG_RUNTIME_DIR/voice-typing/control.sock`),
   `MockRuntime` (in-memory, unit tests), and `SocketPeerRuntime` (smoke-only real transport;
-  superseded by S2).
+  superseded by the native client for sessions).
 
 ## Install (S5 will polish)
 

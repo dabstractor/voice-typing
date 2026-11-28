@@ -493,6 +493,31 @@
    }
   },
   {
+   "name": "ev.starting.ok.prdtable.001",
+   "kind": "event",
+   "frame": {
+    "ok": true,
+    "event": "starting",
+    "id": "123e4567-e89b-42d3-a456-426614174000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "ev.starting.ok.false.001",
+   "kind": "event",
+   "frame": {
+    "ok": false,
+    "event": "starting",
+    "id": "123e4567-e89b-42d3-a456-426614174000"
+   },
+   "expect": {
+    "ok": false,
+    "code": "invalid_request"
+   }
+  },
+  {
    "name": "ev.listening.ok.001",
    "kind": "event",
    "frame": {

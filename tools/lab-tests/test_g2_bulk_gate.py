@@ -36,11 +36,12 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))          # rev4 + sibling lab modules
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))      # repo root: live voice_typing package
 
 import voice_typing.typing_backends as typing_backends  # noqa: E402  (sentinel patching ONLY)
-from voice_typing.bulk_controller import BulkController  # noqa: E402
-from voice_typing.bulk_delivery import (  # noqa: E402
+from rev4.bulk_controller import BulkController  # noqa: E402
+from rev4.bulk_delivery import (  # noqa: E402
     AcquireResult,
     ShowResult,
     rendered_equal,

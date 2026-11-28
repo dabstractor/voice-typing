@@ -254,7 +254,11 @@ function Client:_on_frame(frame)
     self:_revoke("malformed_json")
     return
   end
-  if obj["ok"] ~= nil then
+  -- Event frames take precedence over the generic reply path: the PRD §4.8.1 B table
+  -- documents the first frame as {"ok":true,"event":"starting","id":"…"} — an ok-bearing
+  -- STARTING event is a legal owner-channel frame (validate_event enforces ok:true when
+  -- present), NOT a generic-path reply (which would revoke us as unexpected:ok-reply).
+  if obj["ok"] ~= nil and not (type(obj["event"]) == "string" and P.EVENT_NAMES[obj["event"]]) then
     self:_on_reply(obj)
     return
   end

@@ -206,7 +206,7 @@ def test_cfg_to_kwargs_cuda_path(cfg, monkeypatch):
     _cuda_resolve(monkeypatch, daemon.cuda_check.CUDA_DEFAULTS)
     kw = daemon.cfg_to_kwargs(cfg)
     assert kw["device"] == "cuda"
-    assert kw["compute_type"] == "float32"
+    assert kw["compute_type"] == "float16"  # the shipped AsrConfig.compute_type default (config.py)
     assert kw["model"] == "small.en"
     assert kw["realtime_model_type"] == "small.en"
 
@@ -354,7 +354,7 @@ def test_cfg_to_kwargs_calls_resolve_with_cfg_defaults(cfg, monkeypatch):
     }  # 3-key Rev 2 resolve contract (S1)
     assert d["model"] == cfg.asr.lite_model
     assert d["device"] == cfg.asr.device
-    assert d["compute_type"] == "float32"  # derived from device=='cuda'
+    assert d["compute_type"] == "float16"  # derived from device=='cuda' via CUDA_DEFAULTS (float16 shipped)
 
 
 # ---------------------------------------------------------------------------
@@ -963,9 +963,9 @@ def test_on_final_happy_path_appends_space():
     d, fb, rec, be = _make_daemon()
     d.start()  # arm
     d.on_final("hello world")
-    # P1.M2.T6.S2: streaming (default) commits through the engine — the final, then
-    # the trailing space as its own keystroke call. Recorded WITHOUT a trailing space.
-    assert be.typed == ["hello world", " "]
+    # P1.M2.T6.S2: streaming (default) commits through the engine. Rev 3c/3d: the
+    # trailing space is GLUED into the payload (never a lone-space spawn), so ONE call.
+    assert be.typed == ["hello world "]
     assert fb.finals == ["hello world"]
 
 
@@ -988,9 +988,9 @@ def test_on_final_rejects_hallucination():
 
 
 def test_on_final_typing_raises_is_caught_and_record_still_happens():
-    d, fb, rec, be = _make_daemon(backend=_FakeBackend(raise_on="boom"))
+    d, fb, rec, be = _make_daemon(backend=_FakeBackend(raise_on="boom "))  # the GLUED payload (Rev 3d)
     d.start()
-    d.on_final("boom")  # commit's first type_text("boom") matches raise_on → raises
+    d.on_final("boom")  # commit's single type_text("boom ") matches raise_on → raises
     assert be.typed == []  # nothing typed (it raised)
     assert fb.finals == [
         "boom"
@@ -1077,7 +1077,7 @@ def test_on_final_clears_final_pending():
     assert d._final_pending is True
     d.on_final("hello world")
     assert d._final_pending is False
-    assert be.typed == ["hello world", " "]  # commit: final + space (P1.M2.T6.S2)
+    assert be.typed == ["hello world "]  # commit: final with the GLUED space (Rev 3d)
 
 
 def test_arm_resets_stale_final_pending_from_prior_session():
@@ -1152,7 +1152,7 @@ def test_stop_within_session_stray_partial_after_final_disarms_immediately():
     d.on_final(
         "hello world"
     )  # final lands + is typed; _final_pending=False, _utterance_finalized=True
-    assert be.typed == ["hello world", " "]  # commit: final + space (P1.M2.T6.S2)
+    assert be.typed == ["hello world "]  # commit: final with the GLUED space (Rev 3d)
     assert d._utterance_finalized is True
     # run loop re-enters text() for the next utterance (still blocked inside text()); _utterance_finalized
     # stays True until the loop resets it on the NEXT text() entry — but a stray partial fires FIRST:
@@ -1310,7 +1310,7 @@ def test_on_final_lock_held_across_type_text():
     assert d._on_final_lock.locked() is False, (
         "lock must be released once on_final returns"
     )
-    assert probe.typed == ["hello world", " "]  # commit: final, then the space
+    assert probe.typed == ["hello world "]  # commit: final with the GLUED space (Rev 3d)
 
 
 def test_on_final_serializes_two_concurrent_callbacks():
@@ -1356,7 +1356,7 @@ def test_on_final_serializes_two_concurrent_callbacks():
     t1.join(timeout=2.0)
     t2.join(timeout=2.0)
     assert not t1.is_alive() and not t2.is_alive(), "workers did not finish"
-    assert sorted(probe.typed) == [" ", " ", "alpha", "bravo"]  # text+space per commit
+    assert sorted(probe.typed) == ["alpha ", "bravo "]  # text+space GLUED per commit (Rev 3d)
 
 
 # --- start / stop / toggle ---
@@ -2094,7 +2094,7 @@ def test_on_final_emits_structured_latency_line(caplog):
     # total_ms is a number (t_speech_end was set) -> not n/a
     assert re.search(r"total_ms=\d", line)
     # S2 behavior preserved (commit emits the latency line on the streaming path too):
-    assert be.typed == ["hello world", " "] and fb.finals == ["hello world"]
+    assert be.typed == ["hello world "] and fb.finals == ["hello world"]  # glued space (Rev 3d)
 
 
 def test_on_final_latency_line_na_when_no_vad_stop(caplog):
@@ -2423,7 +2423,7 @@ def test_resolved_device_unaffected_by_cuda_check_failure(tmp_path, monkeypatch)
     assert (
         s["device"] == "cuda"
     )  # configured value; cuda_check never called, so no 'unknown'
-    assert s["compute_type"] == "float32"
+    assert s["compute_type"] == "float16"  # the shipped AsrConfig.compute_type default
 
 
 def test_status_snapshot_does_not_import_cuda_stack(tmp_path, monkeypatch):
@@ -4543,7 +4543,7 @@ def test_status_device_reseeded_not_stale_after_child_death(tmp_path, monkeypatc
         ), "VT-002 reseed did not land"
         # VT-002: reseeded to the CONFIGURED device (cuda), not stale at the dead child's cpu.
         snap = d.status_snapshot()
-        assert snap["device"] == "cuda" and snap["compute_type"] == "float32"
+        assert snap["device"] == "cuda" and snap["compute_type"] == "float16"  # shipped default
         assert snap["phase"] == "unloaded" and snap["models_loaded"] is False
     finally:
         d.request_shutdown()
@@ -4588,7 +4588,7 @@ def test_status_device_reseeded_not_stale_after_idle_unload(tmp_path, monkeypatc
     )
     # VT-002: reseeded to the CONFIGURED device (cuda), not stale at the unloaded child's cpu.
     snap = d.status_snapshot()
-    assert snap["device"] == "cuda" and snap["compute_type"] == "float32"
+    assert snap["device"] == "cuda" and snap["compute_type"] == "float16"  # shipped default
     assert snap["phase"] == "unloaded" and snap["models_loaded"] is False
 
 
@@ -4860,7 +4860,7 @@ def test_cancel_suppression_drops_racing_final_and_clears_on_sentinel():
     assert be.typed == [] and fb.finals == []  # sentinel typed/recorded nothing
     d._touch_speech()  # live flow: a partial precedes the final, lifting the drop-freeze
     d.on_final("fresh sentence")  # a NORMAL final afterwards flows through
-    assert be.typed == ["fresh sentence", " "]  # commit: final + space (P1.M2.T6.S2)
+    assert be.typed == ["fresh sentence "]  # commit: final with the GLUED space (Rev 3d)
     assert fb.finals == ["fresh sentence"]
 
 
@@ -5045,8 +5045,8 @@ def test_on_final_streaming_commit_types_via_engine():
     d, fb, rec, be = _make_daemon()
     d.start()
     d._on_partial("hello wor")  # routes through the engine: types the tail
-    d.on_final("hello world")  # commit: extend delta "ld" + the trailing space
-    assert be.typed == ["hello wor", "ld", " "]
+    d.on_final("hello world")  # commit: extend delta "ld" with the space GLUED (Rev 3d)
+    assert be.typed == ["hello wor", "ld "]
     assert d._stream.committed == "hello world "
     assert fb.finals == ["hello world"]
 
@@ -5058,8 +5058,8 @@ def test_on_final_streaming_revise_minimal_diff():
     d, fb, rec, be = _make_daemon()
     d.start()
     d._on_partial("hello world")
-    d.on_final("hello there")               # k=6 -> bs 5, type "there"
-    assert be.typed == ["hello world", ("bs", 5), "there", " "]
+    d.on_final("hello there")               # k=6 -> bs 5, type "there " (space glued, Rev 3d)
+    assert be.typed == ["hello world", ("bs", 5), "there "]
     assert d._stream.committed == "hello there "
     assert fb.finals == ["hello there"]
 
@@ -5246,7 +5246,7 @@ def test_on_final_streaming_pushes_context_prompt_to_host():
     d.start()
     d._on_partial("First one. sec")
     d.on_final("First one. second")  # commit -> committed "First one. second "
-    assert be.typed == ["First one. sec", "ond", " "]
+    assert be.typed == ["First one. sec", "ond "]  # space glued to the delta (Rev 3d)
     assert host.prompts == [
         "",
         "second",
@@ -5260,7 +5260,7 @@ def test_refresh_context_prompt_missing_host_seam_is_silent_noop():
     d.start()
     d.on_final("hello world")  # commit + refresh: must not raise
     assert fb.finals == ["hello world"]
-    assert be.typed == ["hello world", " "]
+    assert be.typed == ["hello world "]  # glued space (Rev 3d)
 
 
 def test_arm_and_disarm_reset_the_stream_session():
@@ -5521,13 +5521,13 @@ def test_on_final_user_keypress_frozen_commit_absorbs_then_unfreezes():
     d.note_user_keypress()
     assert d._stream.frozen is True
     d.on_final("hello world")
-    # Frozen-absorb: the tail text adds no keystrokes, but the commit still honors append_space
-    # (commit aae7060, BUG-003: otherwise the next utterance's first word glues to the tail).
-    assert be.typed == ["hello wor", " "]
-    assert d._stream.committed == "hello wor"
+    # Frozen-absorb (Rev 3c): ZERO further keystrokes — no separator spawn; the space
+    # is carried lazily (committed still gains it: screen-truth accounting).
+    assert be.typed == ["hello wor"]
+    assert d._stream.committed == "hello wor"  # the post-commit boundary rstrips; the separator lives in the pending flag
     assert d._stream.frozen is False  # lifted at the boundary, after the commit
     d._on_partial("next")
-    assert be.typed == ["hello wor", " ", "next"]  # the next utterance types normally
+    assert be.typed == ["hello wor", " next"]  # the next utterance types; separator glued
 
 
 def test_drain_timeout_freezes_pending_tail_session_class():
@@ -5663,7 +5663,7 @@ def test_lost_sentinel_self_heals_after_timeout():
     d._touch_speech()  # live flow: a partial precedes the final, lifting the drop-freeze
     d.on_final("fresh sentence")  # self-heal: processed like a normal final
     assert d._cancel_suppress_final is False and d._cancel_suppress_since is None
-    assert be.typed == ["fresh sentence", " "]
+    assert be.typed == ["fresh sentence "]  # glued space (Rev 3d)
     assert fb.finals == ["fresh sentence"]
 
 
@@ -5679,7 +5679,7 @@ def test_sentinel_consume_clears_suppress_since():
     assert d._cancel_suppress_since is None
     d._touch_speech()  # live flow: a partial precedes the final, lifting the drop-freeze
     d.on_final("next sentence")  # normal processing resumes immediately
-    assert d._backend.typed == ["next sentence", " "]
+    assert d._backend.typed == ["next sentence "]  # glued space (Rev 3d)
     assert fb.finals == ["next sentence"]
 
 

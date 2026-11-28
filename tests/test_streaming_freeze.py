@@ -200,15 +200,16 @@ def test_note_user_keypress_cannot_demote_session_freeze():
 def test_note_user_keypress_frozen_commit_absorbs_then_boundary_lifts_and_next_types():
     """The S3 daemon sequence (PRP gotcha — do not reorder): keypress freezes the
     tail -> the final arrives -> commit() takes the frozen-ABSORB branch (tail
-    into committed + the append_space separator — BUG-003 fix; no revision
-    keystrokes) -> reset_boundary() lifts the per-utterance freeze -> the NEXT
-    utterance types normally, space-separated from the absorbed tail."""
+    into committed; the append_space separator is carried LAZILY — Rev 3c — so
+    zero keystrokes) -> reset_boundary() lifts the per-utterance freeze -> the
+    NEXT utterance types normally, with the deferred separator glued to its
+    payload (space-separated from the absorbed tail)."""
     stream, be, _fb = _make_stream()
     stream.on_partial("hello wor")
     stream.note_user_keypress()
     stream.commit("hello world")
-    assert be.calls == [("type", "hello wor ")], (
-        "a frozen commit must absorb (no revision keystrokes) but still type the separator"
+    assert be.calls == [("type", "hello wor")], (
+        "a frozen commit must absorb with ZERO keystrokes (Rev 3c: no separator spawn)"
     )
     assert stream.committed == "hello wor "
     assert stream.tail == ""
@@ -216,7 +217,7 @@ def test_note_user_keypress_frozen_commit_absorbs_then_boundary_lifts_and_next_t
     stream.reset_boundary()                   # the daemon's post-commit boundary call
     assert stream.frozen is False
     stream.on_partial("next")
-    assert be.calls == [("type", "hello wor "), ("type", "next")]
+    assert be.calls == [("type", "hello wor"), ("type", " next")]  # deferred separator glued
 
 
 def test_note_user_keypress_logs_warning(caplog):
@@ -231,16 +232,15 @@ def test_note_user_keypress_logs_warning(caplog):
 # Stranded-tail semantics (PRD rule 4): drain timeout / child death class
 # ---------------------------------------------------------------------------
 
-def test_session_frozen_tail_late_commit_absorbs_plus_separator_and_stays_frozen():
+def test_session_frozen_tail_late_commit_absorbs_and_stays_frozen():
     """Race case: the watchdog froze a stranded tail but the final fires anyway —
-    commit() must absorb (no rewind, no retype) + the append_space separator
-    (BUG-003 fix), and the session freeze must survive the daemon's post-commit
-    reset_boundary()."""
+    commit() must absorb (no rewind, no retype, no separator spawn — Rev 3c), and
+    the session freeze must survive the daemon's post-commit reset_boundary()."""
     stream, be, _fb = _make_stream()
     stream.on_partial("hello wor")
     stream.freeze("drain timeout: stranded tail", session=True)
     stream.commit("hello world")
-    assert be.calls == [("type", "hello wor ")]
+    assert be.calls == [("type", "hello wor")]
     assert stream.committed == "hello wor "
     stream.reset_boundary()
     assert stream.frozen is True and stream.frozen_session is True
@@ -311,7 +311,13 @@ def test_rejected_final_freeze_lives_until_resume_then_next_utterance_types():
     assert any("next real sentence" in t for _, t in be.calls), "real typing must resume"
     n2 = len(be.calls)
     stream.commit("The next real sentence")
-    assert len(be.calls) > n2, "the next commit must produce real backend calls"
+    # Rev 3c/3d: the commit CONFIRMS the resumed tail exactly, so it is a
+    # zero-keystroke commit (the deferred separator rides the NEXT payload) —
+    # an exact-confirm commit must never type, never rewind.
+    assert len(be.calls) == n2, "an exact-confirm commit must produce ZERO backend calls"
+    assert stream.committed == "Hello world.  Thank you the next real sentence "
+    stream.on_partial("More words")           # the lazy separator lands with this payload
+    assert be.calls[-1] == ("type", " more words"), "the deferred separator rides the next payload"
 
 
 def test_resume_cannot_lift_backend_failure_freeze():
@@ -387,8 +393,8 @@ def test_cancel_then_resume_restores_live_delta_typing():
     # Guard half — suppression HOLDS without resume(): zero NEW keystrokes (the
     # stale partial of the cancelled utterance must not re-type anything).
     assert be.calls == [
-        ("type", "Hello world "),                # commit's inter-final space
-        ("type", "the quick brown"),  # pre-cancel tail (daemon deletes it off-screen)
+        ("type", "Hello world"),                 # exact-confirm commit: NO keystroke for the space
+        ("type", " the quick brown"),  # pre-cancel tail (deferred separator rides the payload)
     ], "suppression must HOLD until resume() — the stale partial typed NOTHING"
     assert fb.partials[-1] == "the quick brown fox"  # suppressed: RAW partial mirrored
     stream.resume()

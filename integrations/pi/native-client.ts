@@ -27,6 +27,7 @@ import {
 	type NativeErrorCode,
 	FrameSplitter,
 	encodeLine,
+	EVENT_NAMES,
 	makeSessionId,
 	truncateUtf8,
 	validateEvent,
@@ -268,7 +269,13 @@ export class NativeSessionClient {
 				this._revoke("malformed_json");
 				return;
 			}
-			if ("ok" in parsed) {
+			// Event frames take precedence over the generic reply path: the PRD §4.8.1 B table
+			// documents the first frame as {"ok":true,"event":"starting","id":"…"} — an
+			// ok-bearing STARTING event is a legal owner-channel frame (validateEvent enforces
+			// ok:true when present), NOT a generic-path reply (which would revoke us).
+			const isEventFrame =
+				typeof parsed["event"] === "string" && EVENT_NAMES.has(parsed["event"]);
+			if ("ok" in parsed && !isEventFrame) {
 				this._onReply(parsed);
 				if (this._terminal) return;
 				continue;

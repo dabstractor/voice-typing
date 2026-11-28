@@ -188,7 +188,7 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 			mountEditor(ctx);
 			if (!state.notifiedMounted) {
 				state.notifiedMounted = true;
-				ctx.ui.notify("voice-typing: voice editor mounted (S1)", "info");
+				ctx.ui.notify("voice-typing: voice editor mounted", "info");
 			}
 			// Runtime seam: connect to the peer if one is listening at the canonical XDG
 			// path (the smoke's mock peer in S1; the real daemon socket from S2 on). Started

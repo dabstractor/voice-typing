@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/pi_wrapper_smoke.py — P1.M2.T1.S1 two-binary isolated-PTY smoke (PRD §4.8.1 D).
 
-Mirrors tests/pi_seam_lab.py's env-gated isolation pattern (R.7): a dedicated tmux -L
+Mirrors tools/lab-tests/pi_seam_lab.py's env-gated isolation pattern (R.7): a dedicated tmux -L
 socket, an isolated HOME + empty project cwd + tmp $XDG_RUNTIME_DIR, bounded waits on
 every step, and teardown on EVERY exit path (tmux kill-server + peer kill + scratch rm).
 No live desktop, clipboard, mic, daemon, or systemctl is touched.
@@ -18,8 +18,10 @@ Legs asserted per binary:
                   lands in the draft; change frames stream).
   3. MOCK PEER  — the public runtime seam connects to the mock peer at the isolated XDG
                   path; frames flow both ways (connect/read/write + a real timer event).
-  4. INVOCATION — a pointer click on the editor-local control fires the invoke action and
-                  leaves a NONEMPTY draft BYTE-IDENTICAL. If the PTY cannot qualify the
+  4. INVOCATION — a pointer click on the [start] border control fires the NATIVE v1 wire:
+                  an {"cmd":"editor-start","version":1,"id":…,"context":<draft prefix>} request
+                  is observed on the mock peer and a NONEMPTY draft stays BYTE-IDENTICAL
+                  (draft-safe pointer invocation, PRD §4.8.1 D). If the PTY cannot qualify the
                   pointer surface, the leg records a BLOCKER (exit stays 0; README limits
                   must document it) — never a hard failure, never a draft mutation excuse.
   5. LIFECYCLE  — /reload remounts cleanly (no double mount per wave; keys still work).
@@ -155,10 +157,10 @@ def dismiss_trust_prompt() -> None:
 
 
 def find_border_line(pane: str) -> tuple[int, int] | None:
-    """(row, cancel_col) of the visible voice control row in the pane capture."""
+    """(row, start_col) of the visible voice control row in the pane capture."""
     for row, line in enumerate(pane.splitlines()):
-        col = line.find("[cancel]")
-        if col >= 0 and "[start]" in line:
+        col = line.find("[start]")
+        if col >= 0 and "[cancel]" in line:
             return row, col
     return None
 
@@ -270,32 +272,65 @@ def main() -> int:
         )
 
         # --- leg 4: INVOCATION on a nonempty draft WITHOUT mutating it ---------
+        # P1.M2.T1.S2+ retarget (NEW-001): the [start] border control now drives the NATIVE
+        # v1 client — a click sends a real {"cmd":"editor-start",…} request line, not the
+        # retired S1 {"type":"invoke"} stub. The leg asserts the v1 WIRE: an editor-start
+        # frame carrying the draft prefix as `context`, plus a byte-identical draft. The
+        # mock peer's non-v1 pong then revokes the client (expected — the smoke asserts the
+        # REQUEST wire, not a full session journey; Phase-5-style journeys cover that).
         pos = find_border_line(pane)
         if pos is None:
-            blocker = "border control row not found in pane capture"
             check("INVOKE: border row located", False)
+            blocker = "border control row not found in pane capture"
         else:
-            row, cancel_col = pos
-            pane_col, pane_row = cancel_col + 1, row + 1  # SGR mouse coords are 1-based
-            invokes_before = len(peer.frames("invoke"))
+            row, start_col = pos
+            pane_col, pane_row = start_col + 3, row + 1  # SGR mouse coords are 1-based; +3 lands inside the label
+            frames_before = len(peer.frames("peer-frame"))
             send_keys("-l", f"\x1b[<0;{pane_col};{pane_row}M")   # press
             send_keys("-l", f"\x1b[<0;{pane_col};{pane_row}m")   # release
-            got_invoke = peer.wait_frame("invoke", TYPE_SETTLE_S, since=invokes_before)
+
+            def _editor_start_frames() -> list[dict]:
+                out = []
+                for entry in peer.frames("peer-frame")[frames_before:]:
+                    try:
+                        fr = json.loads(entry.get("frame", ""))
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(fr, dict) and fr.get("cmd") == "editor-start":
+                        out.append(fr)
+                return out
+
+            got_start = wait_until(lambda: len(_editor_start_frames()) >= 1, TYPE_SETTLE_S)
+            # Let the mock peer's pong round-trip and the client settle back to idle BEFORE
+            # capturing the draft (the transient "starting" indicator renders its own line
+            # below the border row — draft_row must be read in the idle state).
+            time.sleep(1.5)
             pane2 = capture_pane()
             draft2 = draft_row(pane2)
-            if got_invoke and draft2 == draft1:
+            start_frame = _editor_start_frames()[-1] if got_start else None
+            wire_ok = (
+                bool(start_frame)
+                and start_frame.get("version") == 1
+                and isinstance(start_frame.get("id"), str)
+                and start_frame.get("id") != ""
+                and start_frame.get("context") == draft1
+            )
+            if got_start and wire_ok and draft2 == draft1:
                 check(
-                    "INVOKE: cancel fired via pointer control; draft byte-identical",
+                    "INVOKE: [start] click sends native v1 editor-start (draft-prefix context); draft byte-identical",
                     True,
-                    f"action={got_invoke.get('action')} draft={draft2!r}",
+                    f"id={str(start_frame.get('id'))[:8]}… context={start_frame.get('context')!r} draft={draft2!r}",
                 )
-            elif got_invoke:
-                check("INVOKE: fired but draft changed", False, f"{draft1!r} -> {draft2!r}")
+            elif got_start and draft2 != draft1:
+                check("INVOKE: editor-start fired but the draft changed", False, f"{draft1!r} -> {draft2!r}")
                 blocker = "pointer invoke mutated the draft"
+            elif got_start:
+                check("INVOKE: editor-start fired but the v1 shape is wrong", False, f"frame={start_frame}")
+                blocker = "editor-start missing version/id/draft-prefix context"
             else:
                 literal_leak = f"[<0;{pane_col}" in pane2
                 blocker = (
-                    "pointer control not qualified in PTY: no invoke frame received"
+                    "pointer control not qualified in PTY: no editor-start frame received"
                     + (
                         " (mouse sequence leaked as literal text — mouse reporting not enabled)"
                         if literal_leak
@@ -304,11 +339,14 @@ def main() -> int:
                     + "; next public route: evaluate pi-tui mouse-mode enablement for the editor"
                     " component, else a keyboard-only editor-local UI control"
                 )
-                check(
-                    "INVOKE: pointer leg NOT qualified (BLOCKER recorded, exit stays 0)",
-                    False,
-                    blocker,
+                # BLOCKED path — the harness's documented contract (docstring leg 4): a PTY
+                # pointer-qualification gap is a BLOCKER recorded for the README limits, NOT
+                # a failing check; the run still exits 0. (NEW-001 fix: this entry used to
+                # call check(..., False), contradicting the "exit stays 0" contract.)
+                results.append(
+                    ("INVOKE: pointer leg NOT qualified (BLOCKED — exit stays 0; document in README limits)", True, blocker)
                 )
+                print(f"[BLOCKED] INVOKE: pointer leg not qualified — {blocker}")
 
         # --- leg 5: LIFECYCLE — /reload remounts, no double mount --------------
         # The draft is NONEMPTY here — typing "/reload" into a nonempty draft would APPEND

@@ -29,6 +29,13 @@ Run:
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))                  # rev4 + sibling lab modules
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))              # repo root: live voice_typing package
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))    # tests/conftest.py helpers
+
 import dataclasses
 import inspect
 from typing import Any, Callable
@@ -39,6 +46,14 @@ from voice_typing import daemon
 from voice_typing.config import AsrConfig, OutputConfig, VoiceTypingConfig
 
 from conftest import hermetic_cfg
+
+# ARCHIVED-LANE NOTE (2026-11-28, issue NEW-009): pins the RETIRED Rev-4 bulk
+# stage lanes against the LIVE daemon — delivery='bulk-text' is a config migration
+# error now and the daemon's bulk wiring is gone. Kept as lab reference; skipped.
+pytestmark = pytest.mark.skip(
+    reason="Rev-4 bulk lanes are retired (config migration error; daemon bulk wiring "
+    "removed); lab reference only"
+)
 
 
 # ---------------------------------------------------------------------------

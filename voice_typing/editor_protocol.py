@@ -377,6 +377,17 @@ _EVENT_SPECS: dict = {
     "ended": {"event", "id", "reason", "recoverable"},
 }
 
+# OPTIONAL event fields — allowed by validate_event, never required, never emitted by the
+# daemon. PRD §4.8.1 B's wire table documents the first frame as
+# {"ok":true,"event":"starting","id":"…"}, while the shipped daemon speaks events WITHOUT
+# an `ok` key on the owner channel (its {"ok":…} frames are only the start-REJECT path),
+# so a client written straight from the PRD table would be revoked as "unexpected:ok-reply".
+# Tolerating an explicit ok:true on `starting` keeps the table and the wire interoperable;
+# every other event keeps its closed schema (issue NEW-006, 2026-11-28).
+_EVENT_OPTIONAL: dict = {
+    "starting": {"ok"},
+}
+
 
 def validate_event(obj: object) -> dict:
     """Validate one daemon→editor v1 event (used by clients on receive; by the daemon before encode_line).
@@ -390,12 +401,15 @@ def validate_event(obj: object) -> dict:
     if not isinstance(event, str) or event not in _EVENT_SPECS:
         raise ProtocolError("invalid_request", "field 'event': unknown native event")
     spec = _EVENT_SPECS[event]
-    _reject_unknown(obj, spec)
+    optional = _EVENT_OPTIONAL.get(event, set())
+    _reject_unknown(obj, spec | optional)
     required = spec - {"context_reason"}          # context_reason is optional
     missing = sorted(required - set(obj))
     if missing:
         raise ProtocolError("invalid_request", f"missing field {missing[0]!r}")
     _require_id(obj)
+    if event == "starting" and "ok" in obj and obj["ok"] is not True:
+        raise ProtocolError("invalid_request", "field 'ok': expected true")
     if event == "listening":
         if type(obj["context_seeded"]) is not bool:
             raise ProtocolError("invalid_request", "field 'context_seeded': expected bool")
@@ -444,7 +458,6 @@ def splice_padding(before: str, text: str, after: str) -> tuple:
 # --- owner connection pump (P1.M1.T3.S3; PRD §4.8.1 B: lease, bounded writes, terminal callbacks) ---
 # Transport ONLY: no daemon import, no reservation/offer state (T3.S4/T4.*), no ACK deadline (T4.S2).
 import enum
-import json
 import queue
 import socket
 import struct

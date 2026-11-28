@@ -1,0 +1,5 @@
+{
+  "hasIssues": true,
+  "issueCount": 10,
+  "summary": "10 issues (0 critical, 5 major, 5 minor): Pi real-binary smoke red on both binaries with README over-claiming PASS/exit 0 (stale harness since S2); injector pacing below PRD Rev 3(3d) MUST with a deterministically red unbaselined ydotoold test; README contradicts shipped behavior on 5 points; 41 known red tests incl. acceptance-#11 pins; T1 test_feed_audio order-dependent. Core journeys verified: 1823 pure tests pass with 0 new reds, Neovim gate green, real Pi + Pi-Bolt native-session journey passes end-to-end."
+}

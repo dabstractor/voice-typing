@@ -133,7 +133,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from voice_typing import prompt_engine, textproc
-from voice_typing.streaming import StreamingOutput
+from voice_typing.streaming import StreamingOutput, _REVISION_DEBOUNCE_S
 from voice_typing.typing_backends import TypingBackend
 
 if TYPE_CHECKING:
@@ -977,13 +977,20 @@ def _assert_commit_invariants(harness: StreamingHarness, refs: list[str]) -> Non
         f"{engine_truths[-1]!r}\n" + _dump_events(harness)
     )
 
-    # 2. every commit typed its trailing space
+    # 2. every commit delivered its trailing space GLUED into its typed payload, or
+    #    deferred it lazily (Rev 3c/3d: NEVER a lone type_text(" ") spawn)
     for k, (ct, _piece, _ec) in enumerate(commits):
         prev_t = commits[k - 1][0] if k else float("-inf")
         win = [e for e in events if prev_t < e.t <= ct]
-        assert any(e.kind == "type" and e.text == " " for e in win), (
-            f"commit {k} ({pieces[k]!r}) has no trailing type_text(' ') in its window\n"
+        typed = [e for e in win if e.kind == "type"]
+        assert typed == [] or typed[-1].text.endswith(" "), (
+            f"commit {k} ({pieces[k]!r}) neither typed a glued trailing space nor "
+            f"deferred it lazily (typed payloads: {[e.text for e in typed]!r})\n"
             + _dump_events(harness)
+        )
+        assert not any(e.kind == "type" and e.text == " " for e in win), (
+            f"commit {k} ({pieces[k]!r}) spawned a LONE type_text(' ') — Rev 3d "
+            f"forbids lone-space spawns (compositors drop them)\n" + _dump_events(harness)
         )
 
     # 3. MINIMAL-DIFF REVISION (PRD T8a/T8b, as amended): every backspace deletes
@@ -1024,21 +1031,27 @@ def _assert_commit_invariants(harness: StreamingHarness, refs: list[str]) -> Non
         screen = e.screen_after
 
     # 4. at each commit stamp the replayed keystrokes land exactly on the engine's committed
+    #    (a lazily-deferred separator may leave the screen exactly ONE space behind)
     for k, (ct, _piece, ec) in enumerate(commits):
         replay = ""
         for e in events:
             if e.t > ct:
                 break
             replay = e.screen_after
-        assert replay == ec, (
-            f"after commit {k}: screen {replay!r} != engine committed {ec!r}\n"
-            + _dump_events(harness)
+        assert replay == ec or (ec.endswith(" ") and replay == ec[:-1]), (
+            f"after commit {k}: screen {replay!r} != engine committed {ec!r} "
+            f"(beyond a deferred lazy separator)\n" + _dump_events(harness)
         )
 
-    # 5. end state: screen == committed + pending tail (nothing else may be on screen)
-    assert harness.backend.screen == harness.stream.committed + harness.stream.tail, (
-        f"screen {harness.backend.screen!r} != committed+tail "
-        f"{harness.stream.committed + harness.stream.tail!r}\n" + _dump_events(harness)
+    # 5. end state: screen == committed + pending tail (nothing else may be on screen);
+    #    a pending LAZY separator may leave the screen exactly one space behind
+    expected_screen = harness.stream.committed + harness.stream.tail
+    assert harness.backend.screen == expected_screen or (
+        expected_screen.endswith(" ")
+        and harness.backend.screen == expected_screen[:-1]
+    ), (
+        f"screen {harness.backend.screen!r} != committed+tail {expected_screen!r}\n"
+        + _dump_events(harness)
     )
 
     # 6. per-piece fuzzy vs the pinned references (G-FUZZY — model output, never exact)
@@ -1055,10 +1068,11 @@ def _assert_commit_invariants(harness: StreamingHarness, refs: list[str]) -> Non
 def _has_revising_commit(harness: StreamingHarness) -> bool:
     """True iff some commit REVISED (rewound a non-empty diverging suffix).
 
-    Event signature within one commit window: [bs(n>0)] then EXACTLY the retype
-    tail — either [type(guarded corrected suffix)] [type(" ")], or just
-    [type(" ")] alone (a SHORTER final: the commit deletes only the extra chars
-    and types the separator). An extending/fresh commit has NO bs at all.
+    Rev 3c/3d event signature within one commit window: [bs(n>0)] then EXACTLY the
+    retype payload — [type(guarded corrected suffix + " ")] (the separator GLUED,
+    never a lone type(" ")) — or the bs ALONE (a SHORTER final: the commit deletes
+    only the extra chars and carries the separator lazily). An extending/fresh/
+    exact-confirm commit has NO bs at all.
     """
     events = harness.backend.events
     for k, (ct, _piece, _ec) in enumerate(harness.commit_log):
@@ -1068,12 +1082,9 @@ def _has_revising_commit(harness: StreamingHarness) -> bool:
             if e.kind != "bs":
                 continue
             rest = win[i + 1 :]
-            if (
-                rest
-                and all(x.kind == "type" for x in rest)
-                and rest[-1].text == " "
-                and (len(rest) == 1 or (len(rest) == 2 and rest[0].text.strip()))
-            ):
+            if not all(x.kind == "type" for x in rest):
+                continue
+            if not rest or rest[-1].text.endswith(" "):
                 return True
     return False
 
@@ -1190,6 +1201,15 @@ def test_a_delta_cadence(
     # Delta-only extends: a type event whose IMMEDIATELY preceding backend event is another
     # type event extending the screen (pure append — no backspace since the previous
     # keystroke). By the screen model, the payload is exactly the on-screen suffix delta.
+    # REV 3 AMENDMENT (the G1 watch-set reconciliation): small.en's stabilized partials for
+    # the espeak fixtures REWRITE the tail end (every stabilized partial trails a '.'), so
+    # whether a delta-only extend cycle occurs at all is MODEL luck, not a code property —
+    # when one occurs its payload must be EXACTLY the on-screen delta (never a retype);
+    # when none occurs, the test pins the Rev-3 property that replaced the eager-extend
+    # churn instead: every NON-commit rewind is DEBOUNCED (>= _REVISION_DEBOUNCE_S after
+    # the previous mid-utterance rewind) and MINIMAL (never deletes more than the text on
+    # screen — PRD acceptance #11 "minimal backspacing, never the whole tail"; with a
+    # zero common prefix the minimal diff IS the whole tail, so the bound is the screen).
     extends = []
     for prev, e in zip(events, events[1:]):
         if e.kind == "type" and prev.kind == "type":
@@ -1198,11 +1218,37 @@ def test_a_delta_cadence(
                 and e.screen_after.startswith(prev.screen_after)
                 and len(e.screen_after) > len(prev.screen_after)
             ):
-                extends.append(e)
-    assert extends, (
-        "no delta-only extend cycle observed (every cycle rewound?)\n"
-        + _dump_events(harness)
-    )
+                extends.append((prev, e))
+    for prev, e in extends:
+        assert e.text == e.screen_after[len(prev.screen_after):], (
+            f"extend cycle typed more than the on-screen delta: {e.text!r}\n"
+            + _dump_events(harness)
+        )
+
+    commit_ts = [ct for ct, _, _ in harness.commit_log]
+
+    def _in_commit_window(t: float) -> bool:
+        return any(ct - 0.05 <= t <= ct + 0.05 for ct in commit_ts)
+
+    screen_before = ""
+    last_mid_rewrite_t: float | None = None
+    for e in events:
+        if e.kind == "bs":
+            assert e.n <= len(screen_before), (
+                f"rewind deleted {e.n} chars with only {len(screen_before)} on screen "
+                f"(deleted more than was typed?)\n" + _dump_events(harness)
+            )
+            if not _in_commit_window(e.t):
+                # a MID-UTTERANCE rewind: debounced (Rev 3) — never two inside one window
+                if last_mid_rewrite_t is not None:
+                    gap = e.t - last_mid_rewrite_t
+                    assert gap >= _REVISION_DEBOUNCE_S - 0.05, (
+                        f"mid-utterance rewinds {gap:.2f}s apart — the {_REVISION_DEBOUNCE_S}s "
+                        f"revision debounce is not holding (flicker churn)\n"
+                        + _dump_events(harness)
+                    )
+                last_mid_rewrite_t = e.t
+        screen_before = e.screen_after
 
     # Overall typed content fuzzy >=0.80 vs the pinned fixture text (G-FUZZY).
     screen_now = harness.backend.screen.strip()
@@ -1571,13 +1617,13 @@ def test_f_user_key_freeze(
 ) -> None:
     """T8(f): a NON-Backspace keypress while a tail is pending freezes that utterance.
 
-    daemon.note_user_keypress (L1448) -> stream.note_user_keypress: the engine's next
+    daemon.note_user_keypress -> stream.note_user_keypress: the engine's next
     keystrokes would land on top of the user's edit, so the tail freezes PER-UTTERANCE —
-    zero REVISION keystrokes until the boundary; the commit absorbs the tail (no rewind,
-    no retype) typing ONLY the append_space separator (BUG-003 fix — without it the next
-    utterance's first word glues onto the absorbed tail), reset_boundary lifts the
-    freeze, and the NEXT utterance types live again. Scoped asserts keep the scenario
-    precise: the only backend event in (keypress, commit] must be the separator itself."""
+    zero keystrokes until the boundary; the commit absorbs the tail (no rewind,
+    no retype, NO separator spawn — Rev 3c: the space is carried lazily and glued
+    to the NEXT payload), reset_boundary lifts the freeze, and the NEXT utterance
+    types live again. Scoped asserts keep the scenario precise: the only backend
+    event in (keypress, commit] must be NOTHING at all."""
     rec, harness = stream_recorder
     harness.reset()
     frozen_at_act: "list[tuple[bool, bool]]" = []
@@ -1621,12 +1667,12 @@ def test_f_user_key_freeze(
     )
     ct, _piece, engine_committed = harness.commit_log[-1]
 
-    # Between the keypress and the commit: NO revision keystrokes. The frozen commit
-    # itself types ONLY the append_space separator (BUG-003 fix).
+    # Between the keypress and the commit: NO keystrokes AT ALL. The frozen commit
+    # absorbs without typing (Rev 3c: the separator is carried lazily, never spawned).
     frozen_events = [e for e in harness.backend.events if snap.t_act < e.t <= ct]
-    assert [(e.kind, e.text) for e in frozen_events] == [("type", " ")], (
-        f"between the keypress and the commit the engine must send ONLY the "
-        f"append_space separator (BUG-003), got {frozen_events!r}\n"
+    assert frozen_events == [], (
+        f"between the keypress and the commit the engine must send ZERO keystrokes "
+        f"(Rev 3c: frozen absorb is keystroke-free), got {frozen_events!r}\n"
         + _dump_events(harness)
     )
     replay = ""
@@ -1634,11 +1680,11 @@ def test_f_user_key_freeze(
         if e.t > ct:
             break
         replay = e.screen_after
-    # Screen at the commit = the keypress screen + exactly one appended separator:
-    # nothing revised, nothing deleted.
-    assert replay == snap.screen_before + " ", (
-        f"screen at commit {replay!r} != keypress screen + separator "
-        f"{snap.screen_before + ' '!r}\n" + _dump_events(harness)
+    # Screen at the commit = the keypress screen BYTE-IDENTICAL: nothing revised,
+    # nothing deleted, nothing appended (the separator rides the next payload).
+    assert replay == snap.screen_before, (
+        f"screen at commit {replay!r} != keypress screen {snap.screen_before!r} "
+        f"— the frozen absorb must be keystroke-free\n" + _dump_events(harness)
     )
 
     # The engine committed absorbed committed + tail + the separator (the frozen
@@ -1685,11 +1731,12 @@ def test_g_stranded_tail(
 
     Asserts: the frozen tail stays on screen exactly as last shown over a bounded watch
     (typed text is NEVER rewound — no backspace after the freeze stamp); frozen and
-    frozen_session are both True; a late commit absorbs the tail (no rewind, no retype)
-    typing ONLY the append_space separator (BUG-003 fix — a raced final may type its
-    separator during the settle, the documented drain race); and the SESSION freeze
-    survives the commit's reset_boundary (only reset_session at a fresh arm lifts it —
-    unit-pinned in tests/test_streaming_freeze.py, here proven on the real pipeline)."""
+    frozen_session are both True; a late commit absorbs the tail with ZERO keystrokes
+    (Rev 3c: no rewind, no retype, no separator spawn — the space is carried lazily; a
+    raced final may already have been absorbed during the settle, the documented drain
+    race); and the SESSION freeze survives the commit's reset_boundary (only
+    reset_session at a fresh arm lifts it — unit-pinned in tests/test_streaming_freeze.py,
+    here proven on the real pipeline)."""
     rec, harness = stream_recorder
 
     harness.reset()
@@ -1739,15 +1786,15 @@ def test_g_stranded_tail(
     screen_frozen = post_act[0][0]
     assert screen_frozen, "no frozen on-screen content\n" + _dump_events(harness)
 
-    # Bounded 2 s watch: the frozen screen stays untouched except that a raced final's
-    # frozen commit may already have typed its ONE append_space separator during the
-    # settle (the documented drain race); nothing else may ever change (typed text is
-    # NEVER rewound — the engine never issues a REVISION keystroke while frozen).
+    # Bounded 2 s watch: the frozen screen stays BYTE-IDENTICAL — a raced final's frozen
+    # commit absorbs with ZERO keystrokes (Rev 3c: no separator spawn), so nothing may
+    # ever change (typed text is NEVER rewound — the engine never issues a REVISION
+    # keystroke while frozen).
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
-        assert harness.backend.screen in (screen_frozen, screen_frozen + " "), (
-            f"screen drifted during the freeze watch: {harness.backend.screen!r} not in "
-            f"{screen_frozen!r} / {screen_frozen + ' '!r}\n" + _dump_events(harness)
+        assert harness.backend.screen == screen_frozen, (
+            f"screen drifted during the freeze watch: {harness.backend.screen!r} != "
+            f"{screen_frozen!r}\n" + _dump_events(harness)
         )
         assert harness.stream.frozen and harness.stream.frozen_session, (
             "freeze lifted during the watch\n" + _dump_events(harness)
@@ -1776,22 +1823,25 @@ def test_g_stranded_tail(
     # The frozen window starts at the ACT STAMP (never prev_commit: with only the
     # first half committed before the act, a prev_commit-based window would span the whole
     # session and catch the utterance's legitimate pre-freeze typing). After the session
-    # freeze the ONLY permitted keystroke is the append_space separator (BUG-003) —
-    # any rewind or retype here is a rule-4 violation.
+    # freeze the ONLY permitted keystroke count is ZERO (Rev 3c: the frozen absorb is
+    # keystroke-free; the separator is carried lazily) — any event here is a rule-4 violation.
     win = [e for e in harness.backend.events if snap.t_act < e.t <= ct]
-    assert all(e.kind == "type" and e.text == " " for e in win), (
-        f"the frozen window sent keystrokes beyond the append_space separator(s): "
-        f"{win!r}\n" + _dump_events(harness)
+    assert win == [], (
+        f"the frozen window sent keystrokes beyond the absorb: {win!r}\n"
+        + _dump_events(harness)
     )
-    # Screen across the frozen commit(s): nothing but separator(s) appended.
+    # Screen across the frozen commit(s): BYTE-IDENTICAL (nothing typed, nothing deleted).
     screen_post = harness.backend.screen
-    assert screen_post.startswith(screen_pre) and set(screen_post[len(screen_pre):]) <= {" "}, (
+    assert screen_post == screen_pre, (
         f"screen changed across the frozen commit: {screen_post!r} vs {screen_pre!r}\n"
         + _dump_events(harness)
     )
-    expected = (
-        " ".join(p for p in (committed_pre.rstrip(), tail_pre) if p) + " "
-    )
+    # Engine-truth: commit()'s frozen join, verbatim (the screen is untouched; the string
+    # bookkeeping appends the deferred separator — with an empty raced-absorbed tail the
+    # glue + separator yield the two-space accounting shape, rstripped by the next boundary).
+    base = committed_pre.rstrip()
+    glue = "" if (not base or tail_pre.startswith(" ")) else " "
+    expected = base + glue + tail_pre + " "
     assert engine_committed == expected, (
         f"absorbed committed {engine_committed!r} != expected {expected!r}\n"
         + _dump_events(harness)

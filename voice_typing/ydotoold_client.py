@@ -37,10 +37,12 @@ logger = logging.getLogger(__name__)
 
 _MSG = struct.Struct("<6I")  # 24 bytes: 4 zero u32 + [code<<16|type] + value
 _BACKSPACE = 14  # evdev KEY_BACKSPACE keycode
-_CHAR_GAP_S = 0.001  # EXPERIMENT 2026-11-25: was 0.012 (Rev 3d/3e) — word-chunk
-                      # bursts + corrections must outrun forward typing; drop chars
-                      # from coalescing = revert.
-_CONTACT_GAP_S = 0.001  # EXPERIMENT 2026-11-25: was 0.006 — same rationale.
+_CHAR_GAP_S = 0.012  # Rev 3d/3e: inter-char (release -> next press); 18 ms/char with the contact gap.
+_CONTACT_GAP_S = 0.006  # P1.M1.T2.S2 (PRD §8 protocol finding): press->release contact time.
+#   EXPERIMENT 2026-11-25 (commit ccaf08b) cut both to 0.001 to let bursts outrun forward
+#   typing, with the retreat clause "drop chars from coalescing = revert". REVERTED 2026-11-28:
+#   1 ms gaps are the sub-2 ms press/release burst class PRD Rev 3(3d) forbids (the compositor
+#   silently coalesces/drops them), so the Rev-3d numbers are back in force.
 #   The CLI (`ydotool key -d 6`) gaps EVERY event; zero-contact pairs can read as no keypress
 #   in contact-sensitive apps. Socket-path parity for the contact half; the inter-char gap
 #   above stays 12 ms (matches the text path) -> 18 ms/char total.

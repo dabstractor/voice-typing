@@ -224,7 +224,7 @@ def test_install_sh_usage_is_generic_and_names_out_of_band_stop():
     or bulk-delivery claim. STATIC — install.sh is never executed (it restarts the user's service)."""
     text = _install_sh_path().read_text()
     for needle in (
-        "toggle|start|stop|status|cancel|session|quit",                 # the generic command set
+        "toggle|start|stop|status|cancel|session|recover|quit",        # the generic command set (8 — recover = native editor recovery)
         "start-block / toggle-block", "start-stream / toggle-stream",   # working examples stay
         "voicectl cancel drops the pending fragment",                   # generic fragment cancel stays
         "voicectl session [--copy]", "copied N chars",                  # explicit session copy stays
@@ -246,7 +246,7 @@ def test_install_sh_usage_is_generic_and_names_out_of_band_stop():
 def test_install_sh_documents_cli_without_desktop_bindings():
     install = _install_sh_path()
     text = install.read_text()
-    assert "voicectl toggle|start|stop|status|cancel|session|quit" in text
+    assert "voicectl toggle|start|stop|status|cancel|session|recover|quit" in text
     assert all(cmd in text for cmd in ("start-block", "toggle-block", "start-stream", "toggle-stream"))
     assert "systemctl --user stop voice-typing" in text
     assert "toggle-lite" not in text and "start-lite" not in text

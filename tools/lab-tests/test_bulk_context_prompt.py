@@ -39,15 +39,27 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))          # rev4 + sibling lab modules
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))      # repo root: live voice_typing package
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))  # tests/conftest.py helpers
 
 from voice_typing import config as config_mod
 from voice_typing import prompt_engine
-from voice_typing.bulk_controller import BulkController
-from voice_typing.bulk_delivery import AcquireResult, ShowResult
+from rev4.bulk_controller import BulkController
+from rev4.bulk_delivery import AcquireResult, ShowResult
 from voice_typing.daemon import VoiceTypingDaemon
 
 from conftest import hermetic_cfg  # P1.M1.T1.S2: hermetic cfg for BOTH ctor sites below
+
+import pytest  # noqa: E402
+
+# ARCHIVED-LANE NOTE (2026-11-28, issue NEW-009): pins the RETIRED Rev-4 bulk lane
+# against the LIVE daemon — delivery='bulk-text' is a config migration error now and
+# the daemon's bulk wiring is gone. Kept as lab reference; skipped wholesale.
+pytestmark = pytest.mark.skip(
+    reason="Rev-4 bulk lanes are retired (config migration error; daemon bulk wiring "
+    "removed); lab reference only"
+)
 
 # ---------------------------------------------------------------------------
 # fakes — mirrors of the test_bulk_dispatch.py doubles (kept local so the

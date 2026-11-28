@@ -7,15 +7,7 @@
     "noEmit": true,
     "strict": true,
     "skipLibCheck": true,
-    "types": ["node"],
-    "paths": {
-      "@earendil-works/pi-coding-agent": [
-        "/home/dustin/.local/lib/node_modules/@earendil-works/pi-coding-agent"
-      ],
-      "@earendil-works/pi-tui": [
-        "/home/dustin/.local/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-tui"
-      ]
-    }
+    "types": ["node"]
   },
   "include": [
     "index.ts",
