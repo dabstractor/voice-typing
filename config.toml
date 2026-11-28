@@ -38,8 +38,8 @@ lite_model                   = "small.en"          # the SINGLE transcription mo
 language                     = "en"                # ISO-639-1 code, e.g. "en", "es", "fr", "de".
 device                       = "cuda"              # "cuda" | "cpu". The daemon AUTO-FALLS-BACK to "cpu" (and smaller models) at startup if ctranslate2 finds no usable CUDA device; see voice_typing/cuda_check.py (PRD 4.4). Usually leave this as "cuda".
 compute_type                 = "float16"           # ctranslate2 compute type on the CUDA path. "float16" = Ampere+ native — measured ~2x faster decode than float32, which on large models is the difference between usable and laggy live partials. "float32" = legacy cards without usable fp16 (e.g. Maxwell 940MX). Ignored when device="cpu" or on the no-CUDA fallback (always int8 there).
-post_speech_silence_duration = 0.6                 # seconds of silence after speech before a final is emitted. Lower = snappier but can cut off pauses; higher = fewer false finals but slower.
-lite_post_speech_silence_duration = 0.8            # PRD §4.2quater: the endpointer only delays COMMIT under streaming (words are already typed live) — 0.8 halves mid-thought cuts for +0.3 s commit latency. 0.5 = razor-snappy; 1.0 = near-zero cuts.
+post_speech_silence_duration = 0.6                 # seconds of silence after speech before a final is emitted. Lower = snappier but can cut off pauses; higher = fewer false finals but slower. Range: finite, >= 0 seconds — no upper bound; negatives/inf/nan are rejected at load (BUG-007).
+lite_post_speech_silence_duration = 0.8            # PRD §4.2quater: the endpointer only delays COMMIT under streaming (words are already typed live) — 0.8 halves mid-thought cuts for +0.3 s commit latency. 0.5 = razor-snappy; 1.0 = near-zero cuts. Range: finite, >= 0 seconds — no upper bound; validated at load (BUG-007).
 context_prompt               = true                # PRD §4.2quater: condition every decode on the rolling committed context (back to the last sentence boundary, ~200-token cap) so continuations read coherently. false = decode each utterance blind.
 realtime_processing_pause    = 0.15                # seconds between live partial updates. Lower = more responsive status; higher = less CPU.
 auto_stop_idle_seconds       = 30.0                # auto-disarm (stop listening) after this many seconds with NO recognized speech. Partials reset the clock while you talk, so it only fires when you truly go silent — prevents a forgotten hot-mic. Fires the normal stop popup + a journal line. 0 disables.
@@ -64,14 +64,14 @@ devices     = []        # keyboard device node(s) to watch for the physical-Back
 
 [audio]   # media ducking while listening (PRD §4.2quinquies): get media out of the way for exactly as long as the mic is hot
 duck_mode        = "mpris"  # "mpris" = pause MPRIS players at arm, resume at stop (only what WE paused, only if still paused — user sovereignty); "volume" = duck the default sink's volume at arm, restore at stop (only if the user didn't touch volume mid-dictation); "off" = do nothing. Default is "mpris" (P1.M2.T4 — landed): arming while music plays pauses it within ~1 s and your stop resumes exactly what the daemon paused; set "off" to restore pre-D1 behavior byte-for-byte.
-duck_volume_pct  = 15      # target sink volume % for the "volume" tier (wpctl). Restore is compare-before-restore — a manual mid-dictation volume change always wins.
+duck_volume_pct  = 15      # target sink volume % for the "volume" tier (wpctl). Restore is compare-before-restore — a manual mid-dictation volume change always wins. Range: integer 0..100 — the CONFIGURED target only; the live restore is never clamped (BUG-007).
 
 
 [feedback]   # runtime state file + Hyprland notifications
 
 state_file  = ""        # "" (empty) -> resolved at runtime to $XDG_RUNTIME_DIR/voice-typing/state.json (set by systemd user sessions). Set an absolute path to override. If empty AND XDG_RUNTIME_DIR is unset, the daemon raises at write time (no silent fallback). Leave empty for normal use.
 hypr_notify = true      # show a hyprctl notify one-liner for start/final/stop. Requires Hyprland; harmless elsewhere (the notify call is skipped when false). (bare true/false — a quoted "false" is REJECTED)
-notify_ms   = 2500      # how long the hyprctl notification stays on screen, in milliseconds.
+notify_ms   = 2500      # how long the hyprctl notification stays on screen, in milliseconds. Range: integer >= 0 (0 = no duration); negatives rejected at load (BUG-007).
 notify_on_final = true  # also pop a hyprctl popup for each FINALIZED utterance ("✔ <text>")? The text is already typed into the focused window, so this is redundant for most setups — set false to keep only the brief Recording / Recording Stopped toasts. hypr_notify=false still suppresses EVERYTHING. (bare true/false — a quoted "false" is REJECTED)
 
 

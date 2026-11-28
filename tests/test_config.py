@@ -824,3 +824,128 @@ def test_log_config_default_and_override():
     # round-trips through TOML
     cfg = VoiceTypingConfig.from_toml({"log": {"level": "DEBUG"}})
     assert cfg.log.level == "DEBUG"
+
+
+# ---------------------------------------------------------------------------
+# Numeric RANGE validation (BUG-007 / P1.M2.T2.S2) — type guard first, range second.
+#
+# The defect: correctly-TYPED but invalid VALUES loaded silently (duck_volume_pct=500,
+# a negative silence duration, inf/nan, notify_ms=-1) and flowed into wpctl / the
+# endpointer / hyprctl notify far from the config mistake. The fix: ValueError naming
+# section + key + accepted range, AFTER each field's existing TypeError guard —
+# mirroring the in-file device VALUE precedent (VT-005). No clamping, no coercion:
+# values are rejected, not repaired; int durations stay int; 15.0 stays a TypeError.
+# ---------------------------------------------------------------------------
+
+
+def test_duck_volume_pct_range_rejects():
+    """duck_volume_pct outside 0..100 raises a field-qualified ValueError (BUG-007)."""
+    from voice_typing.config import AudioConfig
+
+    for bad in (500, -5, 101, -1):
+        with pytest.raises(ValueError, match="duck_volume_pct"):
+            AudioConfig(duck_volume_pct=bad)
+        with pytest.raises(ValueError, match="duck_volume_pct"):
+            VoiceTypingConfig.from_toml({"audio": {"duck_volume_pct": bad}})
+
+
+def test_duck_volume_pct_boundaries_load():
+    """0 and 100 are valid percentages and are preserved exactly."""
+    from voice_typing.config import AudioConfig
+
+    assert AudioConfig(duck_volume_pct=0).duck_volume_pct == 0
+    assert AudioConfig(duck_volume_pct=100).duck_volume_pct == 100
+    cfg = VoiceTypingConfig.from_toml({"audio": {"duck_volume_pct": 100}})
+    assert cfg.audio.duck_volume_pct == 100
+
+
+def test_post_speech_durations_reject_negative_inf_nan():
+    """Both ASR silence durations reject negatives AND inf/-inf/nan (math.isfinite)."""
+    for key in ("post_speech_silence_duration", "lite_post_speech_silence_duration"):
+        for bad in (-0.5, -1, float("inf"), float("-inf"), float("nan")):
+            with pytest.raises(ValueError, match=key):
+                AsrConfig(**{key: bad})
+
+
+def test_post_speech_durations_boundaries_load_types_preserved():
+    """0 / 0.5 / 1 / 2.5 load; an int duration stays int (no coercion — Critical #3)."""
+    asr = AsrConfig(
+        post_speech_silence_duration=0,
+        lite_post_speech_silence_duration=2.5,
+    )
+    assert asr.post_speech_silence_duration == 0
+    assert isinstance(asr.post_speech_silence_duration, int)  # never coerced to float
+    assert asr.lite_post_speech_silence_duration == 2.5
+    # int 1 for the lite duration too (accepted int/float convention kept):
+    assert AsrConfig(lite_post_speech_silence_duration=1).lite_post_speech_silence_duration == 1
+
+
+def test_durations_have_no_upper_bound():
+    """An intentionally long gate is legitimate — only finiteness+nonnegativity checked."""
+    AsrConfig(post_speech_silence_duration=3600.0, lite_post_speech_silence_duration=7200)
+
+
+def test_notify_ms_range_rejects():
+    """notify_ms < 0 raises a field-qualified ValueError; 0 is a valid 'no duration'."""
+    for bad in (-1, -2500):
+        with pytest.raises(ValueError, match="notify_ms"):
+            FeedbackConfig(notify_ms=bad)
+        with pytest.raises(ValueError, match="notify_ms"):
+            VoiceTypingConfig.from_toml({"feedback": {"notify_ms": bad}})
+    assert FeedbackConfig(notify_ms=0).notify_ms == 0
+
+
+def test_type_guard_precedes_range_check():
+    """Wrong types raise the EXISTING TypeError and never reach the range comparison."""
+    from voice_typing.config import AudioConfig
+
+    with pytest.raises(TypeError, match="post_speech_silence_duration"):
+        AsrConfig(post_speech_silence_duration="x")  # never reaches isfinite
+    with pytest.raises(TypeError, match="post_speech_silence_duration"):
+        AsrConfig(post_speech_silence_duration=None)
+    with pytest.raises(TypeError, match="duck_volume_pct"):
+        AudioConfig(duck_volume_pct=True)  # bool is an int subclass — still rejected
+    with pytest.raises(TypeError, match="duck_volume_pct"):
+        AudioConfig(duck_volume_pct=15.0)  # float stays rejected — type NOT widened
+    with pytest.raises(TypeError, match="notify_ms"):
+        FeedbackConfig(notify_ms="2500")
+    with pytest.raises(TypeError, match="notify_ms"):
+        FeedbackConfig(notify_ms=True)
+
+
+def test_range_repro_through_toml_file(tmp_path):
+    """The literal TOML repro (research §1): the typo'd file now fails at load."""
+    f = tmp_path / "c.toml"
+    f.write_text("[audio]\nduck_volume_pct = 500\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duck_volume_pct"):
+        VoiceTypingConfig.from_toml_file(f)
+    f.write_text("[asr]\npost_speech_silence_duration = -0.5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="post_speech_silence_duration"):
+        VoiceTypingConfig.from_toml_file(f)
+    f.write_text("[feedback]\nnotify_ms = -1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="notify_ms"):
+        VoiceTypingConfig.from_toml_file(f)
+
+
+def test_defaults_unchanged_by_range_validation():
+    """The four shipped defaults are all IN range and unchanged: 15 / 0.6 / 0.8 / 2500."""
+    cfg = VoiceTypingConfig()
+    assert cfg.audio.duck_volume_pct == 15
+    assert cfg.asr.post_speech_silence_duration == 0.6
+    assert cfg.asr.lite_post_speech_silence_duration == 0.8
+    assert cfg.feedback.notify_ms == 2500
+
+
+def test_disabled_sentinels_untouched():
+    """auto_stop_idle_seconds=0 / auto_unload_idle_seconds=0 ('disabled') still load;
+    a negative auto-stop is NOT newly rejected (out of scope — documented boundary)."""
+    AsrConfig(auto_stop_idle_seconds=0, auto_unload_idle_seconds=0)
+    AsrConfig(auto_stop_idle_seconds=-1)  # no new check — the PRD scoped it out
+
+
+def test_realtime_processing_pause_still_typed_not_ranged():
+    """realtime_processing_pause keeps its type guard only (S2's cadence constant is a
+    code-level override; no new range rule lands on it here)."""
+    AsrConfig(realtime_processing_pause=0.15)
+    with pytest.raises(TypeError, match="realtime_processing_pause"):
+        AsrConfig(realtime_processing_pause="0.15")

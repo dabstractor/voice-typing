@@ -45,7 +45,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "Harden control routing, session recovery, and configuration",
-          "status": "Ready",
+          "status": "Complete",
           "description": "Restore access to retained text, enforce the first-frame owner boundary, and reject the reported dangerous configuration mistakes without changing accepted defaults.",
           "tasks": [
             {
@@ -114,7 +114,7 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Reject invalid dictation configuration values",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Use existing dataclass validation for incorrectly quoted flags and the reported numeric fields without rewriting TOML loading or changing defaults.",
               "subtasks": [
                 {
@@ -136,7 +136,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T2.S2",
                   "title": "Validate the reported percent and duration ranges (BUG-007)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M2.T2.S1"

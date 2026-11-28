@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -107,6 +108,18 @@ class AsrConfig:
                 raise TypeError(
                     f"[asr] {_name} expects a number (int or float), "
                     f"got {type(_v).__name__}: {_v!r}"
+                )
+        # Duration RANGE validation (bugfix Issue 2 / BUG-007, P1.M2.T2.S2): the two post-speech
+        # silence durations are SECONDS fed to the recorder's endpointer. A correct TYPE with an
+        # invalid VALUE (negative, or inf/nan from a computed config) would poison the VAD far
+        # from the config mistake. ValueError (TYPE is correct, VALUE is not — the asr.device
+        # precedent). NO upper bound (an intentionally long gate is legitimate); zero is valid.
+        # The lite duration is the active endpointer; the legacy value stays loadable + validated.
+        for _name in ("post_speech_silence_duration", "lite_post_speech_silence_duration"):
+            _v = getattr(self, _name)
+            if not math.isfinite(_v) or _v < 0:
+                raise ValueError(
+                    f"[asr] {_name} must be a finite nonnegative number of seconds, got {_v!r}"
                 )
         # String fields: must be str.
         for _name in ("lite_model", "language", "device", "compute_type"):
@@ -301,6 +314,15 @@ class AudioConfig:
                 f"[audio] duck_volume_pct expects int, got "
                 f"{type(self.duck_volume_pct).__name__}: {self.duck_volume_pct!r}"
             )
+        # RANGE validation (BUG-007 / P1.M2.T2.S2): the CONFIGURED duck target is a percentage
+        # 0..100. ValueError for a correct TYPE with an invalid VALUE (the asr.device precedent).
+        # This validates the config value ONLY — the ducker's live sink snapshot/restore is
+        # compare-before-restore by design and is NEVER clamped (architecture/core.md).
+        if not 0 <= self.duck_volume_pct <= 100:
+            raise ValueError(
+                f"[audio] duck_volume_pct must be an integer percentage 0..100, "
+                f"got {self.duck_volume_pct}"
+            )
 
 
 @dataclass
@@ -331,6 +353,14 @@ class FeedbackConfig:
         if isinstance(_v, bool) or not isinstance(_v, int):
             raise TypeError(
                 f"[feedback] notify_ms expects int, got {type(_v).__name__}: {_v!r}"
+            )
+        # RANGE validation (BUG-007 / P1.M2.T2.S2): milliseconds passed to `hyprctl notify`.
+        # Nonnegative; zero is a valid "no duration". ValueError for a correct TYPE with an
+        # invalid VALUE (the asr.device precedent). Sits AFTER the type guard so a wrong type
+        # still raises the TypeError above.
+        if _v < 0:
+            raise ValueError(
+                f"[feedback] notify_ms must be a nonnegative integer number of milliseconds, got {_v}"
             )
         # The two bool flags must be genuine bools (BUG-007) — mirrors the
         # AsrConfig.context_prompt / OutputConfig.streaming guards: a quoted TOML
