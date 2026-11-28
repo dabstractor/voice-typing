@@ -249,3 +249,96 @@ world, including the call ORDER (undo boundary → set_text → caret inside the
 own-mutation bracket; read-back → advance → ack after it) and the failure matrix.
 Honest scope note: the PTY proof is MECHANISM evidence for the Undo law; the
 editor qualification is T10c's (P1.M2.T3.S3).
+
+## UI pieces adapted from whisper.nvim (P1.M2.T2.S5) [Mode A]
+
+Two small UI pieces are adapted from the MIT-licensed reference
+[whisper.nvim](https://github.com/Avi-D-coder/whisper.nvim) (commit `43b9317`,
+Copyright (c) 2025 Avi Dessauer, dual-licensed MIT OR Apache-2.0 — we rely on the
+MIT option; see `THIRD_PARTY_NOTICES.md` for the verbatim notice and the
+borrowed/adapted/not-adopted table). The reference checkout is a **development
+reference only**: it is not required at install or at runtime, and no code path
+reads, requires, sources or executes it (tripwire-enforced by `tests/ui_test.lua`).
+
+| Piece | Borrowed | Adapted | NOT adopted |
+|---|---|---|---|
+| Recording toggle | keymap-loop shape; pure "recording → stop, else start" dispatcher | `toggle.lua`: Start/Stop only (never `cancel`), user-supplied mappings only, loud config errors, never inspects mode/buffer itself | `<C-g>` n/i/v defaults, keymap save/restore hijack, buffer-local trigger maps |
+| Statusline/lualine indicator | plain function component returning `""`/icon+label | `statusline.lua`: Starting / Listening / Finishing (PRD §4.8.1 C), driven ONLY by v1 client callbacks, clears on `ended`/`lost`/`failed`, `redrawstatus` only on a changed string | `Recording`/`Processing...` labels, poll timer, transcript in status |
+
+### Lualine
+
+```lua
+require("lualine").setup({
+  sections = {
+    lualine_x = {
+      require("voice_typing.statusline").lualine,
+      "encoding",
+      "fileformat",
+    },
+  },
+})
+```
+
+### Plain `statusline`
+
+```lua
+vim.opt.statusline:append(" %#VoiceTyping#%{v:lua.require'voice_typing.statusline'.statusline()}%*")
+```
+
+The module defines `VoiceTypingStarting` / `VoiceTypingListening` /
+`VoiceTypingFinishing` once (`default=true`, so your colorscheme wins if it
+defines them). Labels: `🎙 Starting` → `🎙 Listening` → `🎙 Finishing` → `""` on
+every termination. No transcript is ever shown.
+
+### Opt-in mappings — there are NO default bindings
+
+```lua
+local actions = ... -- S4 actions.lua: { start, stop, state }
+local toggle = require("voice_typing.toggle")
+
+-- 1) register exactly the mappings you want (empty table / nil binds nothing):
+local bound = toggle.register(actions, { { mode = "i", lhs = "<C-g>" } })
+-- vim.keymap.del them again with:  toggle.unregister(bound)
+
+-- 2) or bind keys yourself to the plug (defined in n AND i):
+vim.keymap.set("i", "<C-g>", "<Plug>VoiceTypingToggle", { remap = true })
+```
+
+`<Plug>VoiceTypingToggle` is defined in both normal and insert mode — `<Plug>`
+maps are per-mode, and an `inoremap` to a plug missing in `i` would insert the
+rhs literally. The dispatcher never calls `cancel()` (on the v1 wire cancel
+ENDS the session) and never inspects the editor: `actions.start()` refuses
+non-Insert targets with a visible reason.
+
+### Wiring (S4)
+
+`require("voice_typing.statusline").callbacks()` returns one table
+(`on_state`/`on_listening`/`on_finishing`/`on_ended`/`on_loss`/`on_error`; NO
+`on_offer` — transcript never reaches status). S4's setup merges it into
+`client.new({ callbacks = vim.tbl_extend("keep", statusline.callbacks(), other) })`
+and calls `toggle.register(actions, opts.mappings)` / `toggle.register_plug(actions)`.
+Until S4 lands, the modules stand alone on a duck-typed
+`actions = { start, stop, state }` contract.
+
+Verified against **nvim v0.12.6** (headless `--clean`). The guarded runtime case
+in `tests/ui_test.lua` proves the `%{v:lua.require'voice_typing.statusline'.render()}`
+form renders the label and that the highlight groups resolve.
+
+### T10c checklist — these pieces (per-editor qualification lives in P1.M2.T3.S3)
+
+- [x] No default binding: `register(actions, {})` and `nil` bind nothing; after
+      `register(actions, {})`, no non-`<Plug>` VoiceTyping lhs exists in n or i.
+- [x] `<Plug>VoiceTypingToggle` present in **n and i**; an `inoremap` to it resolves.
+- [x] User mappings bind exactly what was supplied (mode, lhs, silent, desc), and
+      `unregister` removes them.
+- [x] Toggle dispatches Start/Stop only — `cancel()` never dispatched; no
+      mode/buffer inspection in the modules.
+- [x] Statusline renders Starting/Listening/Finishing from v1 client callbacks
+      only; zero timers (tripwire: static token scan + dynamic fake-timer control);
+      clears on `ended`/`lost`/`failed`; `redrawstatus` only on a changed string.
+- [x] Transcript (seed/partial/final text) never appears in status (`on_offer`
+      deliberately absent); proven by the scripted-session spy.
+- [x] Label proven inside the real statusline engine (`nvim_eval_statusline`) in a
+      real nvim session — live-Insert proof is T10c's (P1.M2.T3.S3).
+- [x] Attribution headers on both modules; `THIRD_PARTY_NOTICES.md` carries the
+      verbatim MIT text; nothing outside `integrations/neovim/` was touched.
