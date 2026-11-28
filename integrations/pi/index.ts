@@ -19,6 +19,13 @@ import type {
 import type { Editor, EditorComponent, EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { VoiceEditor, type VoiceAction } from "./editor.ts";
 import { SocketPeerRuntime, xdgControlSocketPath, type EditorRuntime } from "./runtime.ts";
+import {
+	ensureVoiceClient,
+	releaseVoiceClient,
+	runVoiceAction,
+	setNotifySink,
+	wireVoiceActions,
+} from "./session.ts";
 
 /** Mirrors the app's internal EditorFactory (not re-exported at the package root):
  * (tui, theme, keybindings) => EditorComponent (docs/extensions.md:3165-3173). */
@@ -47,23 +54,16 @@ export function resetStateForTest(): void {
 	state.runtime = null;
 	state.factory = null;
 	state.notifiedMounted = false;
+	releaseVoiceClient(); // P1.M2.T1.S2: the module-level client must not leak across tests
 }
 
 function invokeAction(
 	action: VoiceAction,
 	source: "pointer" | "command",
 ): { notify: string; sent: boolean } {
-	// S1 stub: the callable surface lands here; S2 wires these to the native voice-typing
-	// session over the runtime seam. The draft is NEVER touched by this path.
-	let sent = false;
-	if (state.runtime?.connected && state.mounted) {
-		state.runtime.send(JSON.stringify({ type: "invoke", action, source }));
-		sent = true;
-	}
-	return {
-		notify: `voice-typing: ${action} (${source}) — S1 stub, no native session yet${sent ? "; invoke frame sent" : ""}`,
-		sent,
-	};
+	// P1.M2.T1.S2: the stub is GONE — the editor-local route drives the SAME native v1
+	// session as the commands (runVoiceAction; failures surface via the client callbacks).
+	return runVoiceAction(action, source);
 }
 
 function mountEditor(ctx: ExtensionContext): void {
@@ -140,6 +140,11 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 			} catch {
 				// No XDG_RUNTIME_DIR: the seam stays offline; the editor keeps working.
 			}
+			// P1.M2.T1.S2: surface the native client's visible warnings/notices through
+			// THIS session's ui, and create the (module-level) client — it does NOT connect
+			// here (lazy connect on the first start; one session per lifetime).
+			setNotifySink((msg, level) => ctx.ui.notify(msg, level));
+			ensureVoiceClient();
 		} catch (err) {
 			// ONE error line; never break pi's session start.
 			console.error("voice-typing: session_start setup failed:", err);
@@ -152,6 +157,7 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 		const rt = state.runtime;
 		state.runtime = null;
 		rt?.close();
+		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (no loss on shutdown)
 		state.mounted = null;
 		// NOTE: `unsupported` is intentionally sticky across waves; a /reload re-evaluates
 		// this module (fresh state) so a reload can legitimately retry the mount.
@@ -160,16 +166,9 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 	// Editor-local invocation callables, ALSO exposed as commands (typing /voice-* into a
 	// NONEMPTY draft changes/submits it — so commands are a convenience route, not the
 	// native surface; the editor-local pointer control is the draft-safe route).
-	const command = (action: VoiceAction) => ({
-		description: `voice-typing: ${action} dictation (S1 stub)`,
-		handler: async (_args: string, ctx: ExtensionContext) => {
-			const { notify } = invokeAction(action, "command");
-			ctx.ui.notify(notify, "info");
-		},
-	});
-	pi.registerCommand("voice-start", command("start"));
-	pi.registerCommand("voice-stop", command("stop"));
-	pi.registerCommand("voice-cancel", command("cancel"));
+	// P1.M2.T1.S2: the S1 stub bodies are REPLACED — the commands drive the native v1
+	// session client (same names, same surface; S1's wrapper test pins the names).
+	wireVoiceActions(pi);
 	// No registerShortcut mappings by default: shortcuts are opt-in and user-chosen (S5
 	// ships the installer choices). Adding one here would claim keys other extensions use.
 }

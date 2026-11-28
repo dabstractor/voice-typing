@@ -103,3 +103,81 @@ ln -s ~/.local/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@ea
 
 jiti cache gotcha: after editing the extension, a stale compile can be served from
 `/tmp/jiti` — clear it if a change doesn't take.
+
+# Native session client (P1.M2.T1.S2)
+
+The Pi extension speaks the daemon's **native v1 editor protocol** (PRD §4.8.1 B — the
+same wire contract implemented by `voice_typing/editor_protocol.py` and pinned by the
+shared oracle `tests/fixtures/editor_v1.json`, which the TS test suite replays case by
+case). The client is the editor side of one session: it reserves the daemon's dictation,
+keeps the lease alive, surfaces each accepted final as an OFFER (verified + applied by
+P1.M2.T1.S4), and — on ANY anomaly — revokes locally first and ends with a visible loss.
+
+## Modules
+
+| Module | Role |
+|---|---|
+| `protocol.ts` | Pure v1 protocol: constants, closed-schema `validateRequest`/`validateEvent`, `encodeLine` (≤ 32 KiB incl. newline), code-point-safe `truncateUtf8`, **bytes-only** `FrameSplitter` (32 KiB raw-byte cap, resync-through-newline, `eof` terminal; NEVER decodes — `frame.invalid-utf8` must pass through verbatim). No I/O. |
+| `net-transport.ts` | `connectNativeSocket(path)` → a `SocketLike` over `node:net.createConnection` (bytes passthrough; bounded 2 s writes; `onClose` exactly once). |
+| `native-client.ts` | `NativeSessionClient` — the fail-closed state machine (injectable transport + clock) with the loss/offer callbacks. |
+| `session.ts` | `wireVoiceActions`/`runVoiceAction`/`ensureVoiceClient` — drives the client from the `voice-start`/`voice-stop`/`voice-cancel` surface; renders the visible warnings. |
+
+## Wire contract (v1)
+
+One newline-framed JSON line per message, each ≤ 32 KiB UTF-8 **including the newline**.
+
+- **First frame** (client→daemon): `{"cmd":"editor-start","version":1,"id":"<UUIDv4>","context":"…"}` —
+  the id is generated BEFORE connecting (a retained/active id ⇒ `duplicate_id`); context is
+  clamped to 4 KiB UTF-8, code-point aligned.
+- **Daemon→editor events**: `starting` → `listening` (with `context_seeded`[/`context_reason`]) →
+  `final {seq,text}` (ONE outstanding at a time, text ≤ 4 KiB) → `pong` → `finishing` →
+  `ended {reason,recoverable}` (LAST; the daemon then EOFs).
+- **Editor→daemon after start**: `applied {seq}` (the ACK — see below), `ping` (lease),
+  `stop`/`cancel`/`lost`.
+- A rejection of the start arrives as `{"ok":false,"error":…}`: `busy`/`duplicate_id` are
+  reported as-is; an OLD daemon's `unknown command: …` is surfaced as `unsupported` — a
+  setup error, never retried.
+
+## Timers (all enforced; all proven by the fake-clock suite)
+
+| Timer | Bound | On expiry |
+|---|---|---|
+| Ping interval | every 2 s while reserved (incl. load + drain) | — |
+| Lease | 6 s without a valid pong | loss |
+| Start cap | 30 s without `listening` | loss |
+| ACK deadline | 5 s from the offer write (the verified-edit hook) | loss |
+| Write cap | 2 s per whole line | loss (write ambiguity) |
+
+## The failure law — **no automatic fallback**
+
+The client **fails closed**: a malformed/unexpected frame, wrong seq, a final outside
+Listening/Finishing, invalid UTF-8, duplicate final, lease/ACK/start timeout, EOF, or a
+stalled write each **revokes locally first** (timers cleared, delivery disabled, transport
+closed — synchronously) and produces exactly ONE visible warning:
+
+> `voice-typing: dictation stopped (<reason>) — nothing was typed. Your last words are
+> safe on the daemon: run \`voicectl recover <id>\`.`
+
+There is **no reconnect, no replay, no retry, no backoff, and no typing/clipboard
+fallback** — an expired deadline is loss, never permission to send text anywhere else
+(PRD §4.8.1 B/C). `ack(seq)` is callable ONLY for the outstanding offer and ONLY by the
+verifier (P1.M2.T1.S4, after a verified native edit); the client never auto-ACKs and
+never resends.
+
+## Prerequisites
+
+- The daemon with the native v1 route (the P1.M1 build) listening at
+  `$XDG_RUNTIME_DIR/voice-typing/control.sock` (owner-only); a missing/empty
+  `XDG_RUNTIME_DIR` is a clear setup error — no guessed path.
+- Node ≥ 24 (tested on v24.22.0); **Node built-ins only** (`node:net`, `node:crypto`) —
+  the modules are plain TS interpreted by stock Pi/Pi-Bolt via jiti, no build step, no
+  runtime npm dependencies.
+- No new environment variables; nothing is claimed beyond what the hermetic suites prove.
+
+## Tests
+
+```bash
+cd integrations/pi
+timeout 180 npm test            # shared vectors + client laws + S1 wrapper/smoke + real-socket smoke
+timeout 120 npx tsc --noEmit -p .   # the type gate
+```

@@ -1,0 +1,69 @@
+# NativeSessionClient — the API + callback contract (P1.M2.T1.S2)
+
+The editor-side client for the daemon's native v1 protocol (PRD §4.8.1 B). This document
+is the handoff contract for P1.M2.T1.S3 (pin+revoke), S4 (splice/verify → ack), S5
+(actions/install), and S6 (UI adaptation). Everything here is proven by
+`test/client.test.ts` (fake server + fake clock) and the shared vector suite
+(`test/protocol.test.ts` over `tests/fixtures/editor_v1.json`).
+
+## Construction & lifecycle
+
+```ts
+import { NativeSessionClient } from "./native-client.ts";
+import { connectNativeSocket } from "./net-transport.ts";
+import { xdgControlSocketPath } from "./runtime.ts";
+
+const client = new NativeSessionClient({
+	transport: connectNativeSocket(xdgControlSocketPath()), // any SocketLike; fakes in tests
+	clock: myClock, // { now, setTimeout, clearTimeout } — injectable, no real timers needed
+	path: xdgControlSocketPath(),
+	callbacks: myCallbacks,
+});
+```
+
+`integrations/pi/session.ts` owns the module-level client for the extension: created in
+`session_start` (`ensureVoiceClient()` — construct only, **lazy connect on first start**),
+released in `session_shutdown` (`releaseVoiceClient()`), both idempotent. A terminal
+client is never reused: the next `voice-start` builds a fresh lifetime.
+
+## API
+
+| Member | Contract |
+|---|---|
+| `start({context}) : Promise<void>` | Reserve the session: connect (UUIDv4 id generated FIRST), write the v1 `editor-start`, arm ping/lease/start-cap. NEVER rejects — failures surface via `onLoss`/`onRejected`. Context is clamped to 4 KiB UTF-8 code-point-safely. Valid from `idle` only; otherwise an `onWarn` and no-op. |
+| `stop()` | Graceful stop: disables local delivery FIRST, then writes `stop`. Daemon drains offerless and `ends`. |
+| `cancel()` | Same shape with `cancel` — the pending utterance is discarded; the outstanding offer is cleared SYNCHRONOUSLY before the write (a racing `ack()` returns false). |
+| `lost()` | Same shape with `lost` — call when the live target is invalidated (S3). Loss is loss, never permission to send text anywhere else. |
+| `ack(seq) : boolean` | **THE VERIFIED-EDIT HOOK** — S4 calls this ONLY after a verified native edit of THE outstanding offer. `false` (and NO wire write) for any other seq or a disabled/terminal session. Never auto-ACKs; never resends. |
+| `close()` | Local release (shutdown). Idempotent, terminal-safe, fires NO callback. |
+| `state` | `idle → starting → listening → finishing → ended`, terminal `revoked` (loss) / `failed` (setup reject). |
+| `id` | THIS session's UUIDv4 — quote it in `voicectl recover <id>` hints. |
+
+## Callbacks (exactly-once semantics; the S3/S4/S5/S6 surface)
+
+| Callback | When | Consumer |
+|---|---|---|
+| `onListening({contextSeeded, contextReason?})` | the arm committed (start budget spent) | S6 renders the listening indicator |
+| `onOffer({seq, text})` | ONE outstanding validated final; never twice without an ack; never after stop/cancel/lost/terminal | **S4**: splice/verify (the fixture `pad` vectors) → `client.ack(seq)` ONLY after a verified edit |
+| `onFinishing()` | the daemon entered the drain | S6 indicator |
+| `onEnded({reason, recoverable})` | the daemon's clean `ended` (LAST event; EOF follows) | S6 teardown; `recoverable` ⇒ show the `voicectl recover <id>` hint |
+| `onLoss(reason)` | ANY local invalidation: `lease:timeout`, `ack:timeout`, `start:timeout`, `write:expired`/`write:error`, malformed JSON, unknown/unexpected frame, wrong seq, final outside Listening/Finishing, `invalid_utf8`, `frame:frame-too-large`, `eof`, `connect:…`, `event:id-mismatch` | S3 un-pins the target; the UI shows the visible warning. Fires EXACTLY once — timers/delivery/transport are already dead when it runs |
+| `onRejected(code)` | setup rejects — `busy`/`duplicate_id` as-is, `unsupported` for an old daemon's `unknown command` reply | S5: a setup notice, never a retry |
+| `onWarn(msg)` | non-fatal notices (e.g. an ignored second `start`) | S5/S6 |
+
+## The laws (pinned by tests — do not regress them)
+
+1. **Fail closed.** Any anomaly ⇒ revoke locally FIRST (timers cleared, delivery disabled,
+   transport closed, synchronously), then exactly ONE terminal callback. Racing
+   stop/loss/EOF/ended: first wins, exactly one `onEnded`/`onLoss` ever.
+2. **Local invalidation precedes the wire.** `stop()`/`cancel()`/`lost()` disable delivery
+   BEFORE writing the command; a racing `listening` (arm committed before the daemon read
+   the stop) is accepted but stays offerless.
+3. **Exactly ONE outstanding offer; next-expected seq only.** No duplicate, skipped,
+   stale, or out-of-generation offers — an overlap or gap is a loss.
+4. **No fallback/reconnect/replay/retry** — no typing/clipboard, no second connection, no
+   backoff, no offer resend. The vocabulary is grep-pinned in the validation loop.
+5. **Bounded everything.** 32 KiB frames (raw bytes, BEFORE parse); 4 KiB context/final
+   text; 2 s pings; 6 s lease; 30 s start cap; 5 s ACK; 2 s writes.
+6. **Bytes-only framing; strict decode in the client.** The splitter never decodes
+   (`frame.invalid-utf8` passes `fffe7b` through verbatim); a fatal-decode failure is a loss.

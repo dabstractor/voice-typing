@@ -1,0 +1,226 @@
+// integrations/pi/session.ts — the voice actions wired to the native v1 session client
+// (PRD §4.8.1 B; P1.M2.T1.S2). This REPLACES S1's "no session" stub behavior: the
+// voice-start/stop/cancel surface now drives NativeSessionClient over the REAL node:net
+// transport to the daemon's owner-only control socket.
+//
+// Scope guard: this module does NOT implement P1.M2.T1.S3's live-target pinning, S4's
+// splice/verify/pad logic (onOffer is its hook — it ack()s ONLY after a verified edit),
+// S5's installer, or S6's UI. It exposes the client + its callbacks and renders the
+// VISIBLE loss/recovery warnings (PRD §4.8.1 C: a loss is always surfaced, with the
+// `voicectl recover <id>` hint — never silent, never retried).
+//
+// No fallback exists BY DESIGN: if the daemon is unreachable or the session is lost,
+// nothing is typed, nothing is retried, and the user sees exactly one warning.
+import type { Clock, ClientCallbacks, SocketLike } from "./native-client.ts";
+import { NativeSessionClient } from "./native-client.ts";
+import { connectNativeSocket } from "./net-transport.ts";
+import { xdgControlSocketPath } from "./runtime.ts";
+import type { EndReason } from "./protocol.ts";
+
+/** Structural command host (S1's ExtensionAPI surface this module touches). The handler
+ * returns Promise<void> — the real RegisteredCommand shape (public type). */
+export interface VoiceCommandHost {
+	registerCommand(
+		name: string,
+		def: {
+			description: string;
+			handler: (args: string, ctx: unknown) => Promise<void>;
+		},
+	): void;
+}
+
+type NotifyLevel = "info" | "warning";
+
+/** Where visible warnings/notices go. index.ts points this at ctx.ui.notify in
+ * session_start; the console fallback keeps losses VISIBLE even without a sink. */
+let notifySink: ((msg: string, level: NotifyLevel) => void) | null = null;
+
+export function setNotifySink(fn: (msg: string, level: NotifyLevel) => void): void {
+	notifySink = fn;
+}
+
+function notifyUser(msg: string, level: NotifyLevel = "info"): void {
+	if (notifySink !== null) {
+		try {
+			notifySink(msg, level);
+			return;
+		} catch {
+			// a broken sink must never swallow a loss — fall through to the console
+		}
+	}
+	if (level === "warning") console.error(msg);
+	else console.log(msg);
+}
+
+/** The §4.8.1 A context source (the newest pre-caret editor text). S2 ships the neutral
+ * "" default — the daemon then reports context_seeded=false/context_reason=empty; S3/S4
+ * refine this to the live draft. Injectable, never read from anywhere else. */
+let contextSource: () => string = () => "";
+
+export function setContextSource(fn: () => string): void {
+	contextSource = fn;
+}
+
+/** The production clock (real timers — tests inject a fake into the client directly). */
+const realClock: Clock = {
+	now: () => Date.now(),
+	setTimeout: (fn, ms) => setTimeout(fn, ms),
+	clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** The module-level client (ONE per Pi session): created in session_start via
+ * ensureVoiceClient(), released in session_shutdown via releaseVoiceClient() — both
+ * idempotent. It does NOT connect at creation: the transport connects lazily on the
+ * first start (a connect failure is a visible loss, never a second attempt). */
+let client: NativeSessionClient | null = null;
+
+export function currentVoiceClient(): NativeSessionClient | null {
+	return client;
+}
+
+function lossMessage(reason: string, id: string): string {
+	if (reason.startsWith("connect:")) {
+		return `voice-typing: could not reach the voice-typing daemon (${reason.slice(8)}) — is it running? Nothing was typed.`;
+	}
+	// PRD §4.8.1 C: every loss ends with a visible warning + the recovery hint.
+	return `voice-typing: dictation stopped (${reason}) — nothing was typed. Your last words are safe on the daemon: run \`voicectl recover ${id}\`.`;
+}
+
+function endMessage(end: { reason: EndReason; recoverable: boolean }, id: string): string {
+	if (!end.recoverable) return `voice-typing: dictation ended (${end.reason}).`;
+	return `voice-typing: dictation ended (${end.reason}) — recover the text with \`voicectl recover ${id}\`.`;
+}
+
+function rejectMessage(code: string): string {
+	if (code === "unsupported") {
+		return "voice-typing: the running daemon does not support native editor sessions (pre-v1 build) — update voice-typing to use dictation here.";
+	}
+	if (code === "busy") {
+		return "voice-typing: the daemon is busy (already armed/listening) — stop the other session first. Nothing was queued.";
+	}
+	if (code === "duplicate_id") {
+		return "voice-typing: the daemon still holds this editor's previous session — try again in a moment. Nothing was queued.";
+	}
+	return `voice-typing: the native session was rejected (${code}) — nothing was queued.`;
+}
+
+/** Construct (or return) the session client. NEVER throws: a setup failure (e.g. no
+ * XDG_RUNTIME_DIR) warns visibly and returns null — the editor keeps working. */
+export function ensureVoiceClient(): NativeSessionClient | null {
+	if (client !== null) return client;
+	let path: string;
+	try {
+		path = xdgControlSocketPath();
+	} catch (err) {
+		notifyUser(
+			`voice-typing: native dictation unavailable — ${(err as Error).message}`,
+			"warning",
+		);
+		return null;
+	}
+	const callbacks: ClientCallbacks = {
+		onListening: (info) => {
+			notifyUser(
+				info.contextSeeded
+					? "voice-typing: listening — context seeded from the editor"
+					: `voice-typing: listening${info.contextReason ? ` (context ${info.contextReason})` : ""}`,
+			);
+		},
+		// P1.M2.T1.S4's hook: splice/verify the offer against the live draft, then call
+		// client.ack(seq) ONLY after a verified native edit. S2 surfaces nothing here.
+		onOffer: () => {},
+		onFinishing: () => {
+			notifyUser("voice-typing: finishing…");
+		},
+		onEnded: (end) => {
+			notifyUser(endMessage(end, client?.id ?? ""), "info");
+		},
+		onLoss: (reason) => {
+			notifyUser(lossMessage(reason, client?.id ?? ""), "warning");
+		},
+		onRejected: (code) => {
+			notifyUser(rejectMessage(code), "warning");
+		},
+		onWarn: (msg) => {
+			notifyUser(msg, "info");
+		},
+	};
+	const transport: SocketLike = connectNativeSocket(path);
+	client = new NativeSessionClient({
+		transport,
+		clock: realClock,
+		path,
+		callbacks,
+	});
+	return client;
+}
+
+/** Idempotent release (session_shutdown). Fires no loss — a shutdown is not a failure. */
+export function releaseVoiceClient(): void {
+	if (client !== null) client.close();
+	client = null;
+}
+
+/** Drive ONE voice action (the shared surface behind the commands AND S1's editor-local
+ * invokeAction). Returns the user-facing line + whether the session path was engaged.
+ * A terminal client (loss/fail/ended) is replaced by a FRESH one for a new start —
+ * never reused (one session per lifetime), never resumed. */
+export function runVoiceAction(
+	action: "start" | "stop" | "cancel",
+	source?: string,
+): { notify: string; sent: boolean } {
+	void source; // the editor-local vs command route — same native surface (S5 may differentiate)
+	let c = ensureVoiceClient();
+	if (c === null) {
+		return {
+			notify: "voice-typing: native dictation unavailable (see the warning) — nothing was sent",
+			sent: false,
+		};
+	}
+	if (action === "start") {
+		if (c.state === "revoked" || c.state === "failed" || c.state === "ended") {
+			releaseVoiceClient(); // a dead session is never resumed — a fresh lifetime starts
+			c = ensureVoiceClient();
+			if (c === null) {
+				return { notify: "voice-typing: native dictation unavailable", sent: false };
+			}
+		}
+		if (c.state !== "idle") {
+			return { notify: `voice-typing: already ${c.state} — stop first`, sent: false };
+		}
+		void c.start({ context: contextSource() }); // failures surface via onLoss/onRejected
+		return { notify: "voice-typing: starting dictation…", sent: true };
+	}
+	if (c.state === "idle") {
+		return { notify: "voice-typing: not dictating", sent: false };
+	}
+	if (action === "stop") c.stop();
+	else c.cancel();
+	return { notify: action === "stop" ? "voice-typing: stopping…" : "voice-typing: cancelled", sent: true };
+}
+
+/** Register the voice-start/stop/cancel commands driving the native session (replaces
+ * S1's "no session" stubs). The command names are unchanged — the action surface is the
+ * SAME (S1's wrapper test pins the names). */
+export function wireVoiceActions(
+	pi: VoiceCommandHost,
+	getClient: () => NativeSessionClient | null = currentVoiceClient,
+): void {
+	void getClient; // the module-level client IS the surface; the seam stays injectable
+	const handlerFor = (action: "start" | "stop" | "cancel") => async () => {
+		const { notify } = runVoiceAction(action);
+		notifyUser(notify);
+	};
+	pi.registerCommand("voice-start", {
+		description: "voice-typing: start dictation (native v1 session)",
+		handler: handlerFor("start"),
+	});
+	pi.registerCommand("voice-stop", {
+		description: "voice-typing: stop dictation (drain + end the native session)",
+		handler: handlerFor("stop"),
+	});
+	pi.registerCommand("voice-cancel", {
+		description: "voice-typing: cancel dictation (discard the pending utterance)",
+		handler: handlerFor("cancel"),
+	});
+}

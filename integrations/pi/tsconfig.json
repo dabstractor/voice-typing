@@ -17,5 +17,14 @@
       ]
     }
   },
-  "include": ["index.ts", "editor.ts", "runtime.ts", "test/**/*.ts"]
+  "include": [
+    "index.ts",
+    "editor.ts",
+    "runtime.ts",
+    "protocol.ts",
+    "net-transport.ts",
+    "native-client.ts",
+    "session.ts",
+    "test/**/*.ts"
+  ]
 }
