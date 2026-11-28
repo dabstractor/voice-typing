@@ -1,0 +1,19 @@
+h1.0 Bug Fix Requirements
+ h2.0 Overview
+ h2.1 Critical Issues (Must Fix)
+ h2.2 Major Issues (Should Fix)
+  h3.0 Issue 1: voicectl session (and session --copy) fails with a killed connection whenever the recovered session exceeds ~32 KiB
+  h3.1 Issue 2: Both editor adapters drop the in-flight utterance on Stop instead of finishing it (PRD: 'Stop (finish the current utterance)', 'stop drains, retaining the editor as sink')
+  h3.2 Issue 3: Streaming dictation strips the sentence-final period (guard uses the typed tail as casing context) — run-on unpunctuated output and lowercase sentence starts on the PRD's own test audio
+  h3.3 Issue 4: Neovim adapter is not usable as shipped: no Start/Stop/Cancel wiring (no actions module, no :VoiceTyping command, splice never invoked) despite README claims
+  h3.4 Issue 5: Pi: every keyboard route to Stop (/voice-stop command and any registered shortcut) self-revokes the session before the Stop handler runs — only the mouse border control stops
+ h2.3 Minor Issues (Nice to Fix)
+  h3.5 Issue 1: editor-start on a non-first frame silently converts a generic lockstep connection into a native owner session
+  h3.6 Issue 2: Four boolean config keys accept a quoted string and then behave as the opposite of what was written (graceful_stop = "false" enables the drain)
+  h3.7 Issue 3: Pi extension connects to the live daemon's control socket on every session start and sends a telemetry frame per keystroke (S1 smoke leftover in the production entry path)
+  h3.8 Issue 4: Pi loss notice asserts facts the adapter cannot know ('nothing was typed', 'your last words are safe on the daemon')
+  h3.9 Issue 5: output.stream_chunks is missing from the README configuration table
+ h2.4 Testing Summary
+ h2.5 Recommendations
+---
+para:35 list:3

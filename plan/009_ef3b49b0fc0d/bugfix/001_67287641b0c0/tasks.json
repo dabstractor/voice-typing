@@ -1,0 +1,253 @@
+{
+  "backlog": [
+    {
+      "type": "Phase",
+      "id": "P1",
+      "title": "Dictation correctness and editor recovery bugfix release",
+      "status": "Planned",
+      "description": "Resolve BUG-001 through BUG-010 against the shipped Python daemon/CLI, Pi TypeScript integration and Neovim Lua integration. Preserve protocol v1 live-frame limits, recovery retention, local-only delivery and system-wide immediate Stop defaults. Ship only with behavioral regressions covered and documentation in sync.",
+      "milestones": [
+        {
+          "type": "Milestone",
+          "id": "P1.M1",
+          "title": "Restore streaming transcript correctness",
+          "status": "Planned",
+          "description": "Prioritize BUG-003: output from authoritative finals must not depend on the amount of speculative text already typed.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M1.T1",
+              "title": "Correct authoritative streaming commits",
+              "status": "Planned",
+              "description": "Preserve sentence boundaries and casing while retaining the minimal, safe correction behavior and intentional mid-paragraph joins.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M1.T1.S1",
+                  "title": "Reconcile the displayed tail against the guarded whole final (BUG-003)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.2", "h2.4", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md records the extend/revise fault, stale tests and T8 oracle limits.\nINPUT: voice_typing/streaming.py StreamingOutput.commit(final_text), _committed, _tail, _lead_sep and _pending_leading_space; voice_typing/textproc.py apply_streaming_guards(committed, fragment).\nLOGIC: Guard the entire whitespace-normalized final exactly once against prior committed context, keeping synthetic separators out of the language rule. Diff its resulting bytes/text against the displayed tail at character boundaries without guarding the delta again or retaining case-only mismatches that change the visible result. Preserve the correctly normalized zero-rewind extension case, minimal rewind of only divergent uncommitted text, no lone-space writes, deferred separator truth, append_space behavior, frozen/no-op/failure and repeated-final absorb branches; leave on_partial and nonstreaming delivery unchanged. Replace contradicted test_streaming_commit.py pins; assert extend/revise/punctuation-only, next sentence capital, real mid-paragraph guard against an earlier nonterminal commit, and independent seeded screen differentials across wobble/debounce. Tighten tests/test_streaming.py T8 commit-screen oracle to compare against actual cleaned finals plus prior committed context; cover a controlled three-terminator sequence, and run targeted utt_simple/utt_multi GPU qualification where CUDA/assets exist. Assert preservation only of model-supplied punctuation as allowed by the guard, never invent missing terminators; record explicit hardware/asset skip reason if unavailable.\nMOCKING: Fake typing/backend screen, feedback, clock and deterministic partial/final inputs; only the bounded T8 qualification uses a real model with fed WAVs and a virtual screen, no mic or live desktop.\nOUTPUT: The same commit(final_text) interface advances the finalized transcript and feedback from the corrected output, verified by exact screen assertions; P1.M3.T4.S1 summarizes the landed guard behavior.\nDOCS: [Mode A] Update StreamingOutput.commit and textproc.apply_streaming_guards docstrings and README.md streaming correction paragraph if it misstates the guard. P1.M3.T4.S1 owns the overview sweep."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "Milestone",
+          "id": "P1.M2",
+          "title": "Harden control routing, session recovery, and configuration",
+          "status": "Planned",
+          "description": "Restore access to retained text, enforce the first-frame owner boundary, and reject the reported dangerous configuration mistakes without changing accepted defaults.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M2.T1",
+              "title": "Separate control connection classification from bounded recovery replies",
+              "status": "Planned",
+              "description": "Make owner handoff first-frame-only and fully support the 1 MiB completed-session store over the legacy CLI recovery command.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T1.S1",
+                  "title": "Lock the native owner route to the first physical frame (BUG-006)",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.5", "h2.2", "h3.0"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md identifies ControlServer._handle's per-iteration peek.\nINPUT: voice_typing/daemon.py ControlServer._handle, _dispatch and _native_handshake; voice_typing/editor_protocol.py FrameReader and its unread buffer.\nLOGIC: Freeze the route on physical frame one, including malformed/blank, bad UTF-8 and rejected oversized frames. Hand off only a parsed first-frame editor-start, preserving unread coalesced frames and existing handshake refusal behavior. A later editor-start gets one generic error and no reservation; subsequent generic commands still get replies. Preserve per-request command inspection independently of this decision, including editor-recover later in a generic connection. Prove normal first-frame start, pipelining, error/resync and status-after-denied-start on private sockets.\nMOCKING: tests/test_native_socket.py _build_env and tests/test_control_socket.py socket pattern with a fake host/daemon and tripwire desktop backend; no system daemon.\nOUTPUT: The generic route and its per-request command classification remain available for P1.M2.T1.S2; the verified first-frame native handshake is consumed by P1.M3.T1.S1.\nDOCS: [Mode A] Update ControlServer._handle/_dispatch protocol docstrings to describe route lock and later-start rejection; native client bytes and public invocations are unchanged."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T1.S2",
+                  "title": "Send the full legacy session snapshot under a bounded write (BUG-001)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M2.T1.S1"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.0", "h2.3", "h3.5", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md and external.md; 1 MiB raw UTF-8 can expand up to 6x in JSON plus the fixed envelope and LF.\nINPUT: Per-request generic command classification from P1.M2.T1.S1; voice_typing/daemon.py VoiceTypingDaemon.session_reply(copy=False), _encode_reply_line and MAX_RECOVERY_REPLY_BYTES; voice_typing/session_recovery.py _MAX_SESSION_BYTES; voice_typing/editor_protocol.py send_line_capped.\nLOGIC: Route only session replies through a dedicated bounded write, using its own named MAX_SESSION_REPLY_BYTES (7 MiB including LF, may share the existing bound) and checking actual encoded size. Preserve the session payload, including store truncation fields, no-session result and copy flag. For unexpected excess send a small normal error; on partial/capped/failed write close the connection rather than concatenating a later reply. No transcript logs or raw-frame cap increase; preserve generic lockstep and the editor-recover route. Verify exact matching payload for >32 KiB through near-cap multibyte/escape-heavy text, standard-size replies, stalled-send cleanup and follow-up commands via private-socket tests.\nMOCKING: Real local serializer/store and private ControlServer via tests/test_control_socket.py or tests/test_native_socket.py fakes; capped writer double for failure paths. Never run real audio or clipboard.\nOUTPUT: voice_typing/daemon.py MAX_SESSION_REPLY_BYTES and existing LF-terminated {ok, session: {...}} or {ok:false,error:...} reply, shared with the CLI in P1.M2.T1.S3.\nDOCS: [Mode A] Update daemon.py ControlServer and reply-helper protocol comments/docstrings for the two recovery replies and session write-abort boundary."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T1.S3",
+                  "title": "Read bounded session replies for print and clipboard (BUG-001)",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M2.T1.S2"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.0", "h2.4", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md; ctl.py send_command already has an editor-recover buffered cap but session does not use it.\nINPUT: MAX_SESSION_REPLY_BYTES and legacy reply shape from P1.M2.T1.S2; voice_typing/ctl.py main, send_command, format_result and _copy_session_to_clipboard.\nLOGIC: Use the shared cap for both session modes and require the complete LF-terminated first line for session; reject oversize/incomplete replies without printing or copying partial content. Keep command, copy flag, success exit and exact output, existing truncation warning on stderr and no-session behavior. Preserve other commands and editor-recover compatibility. Test long successful print and exact --copy payload, over-cap/incomplete clean failure and no clipboard side effect.\nMOCKING: tests/test_voicectl.py running_server/private fake peer and tests/test_voicectl_recover.py bounded reply pattern; mock the clipboard helper, no live daemon/system clipboard.\nOUTPUT: Existing voicectl session [--copy] retrieves any retained snapshot within the store cap; CLI output and errors inform P1.M3.T4.S1.\nDOCS: [Mode A] Update ctl.py send_command documentation and README.md §Session recovery (voicectl session) as needed for full stored-text print/copy and the existing retention/truncation distinction."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M2.T2",
+              "title": "Reject invalid dictation configuration values",
+              "status": "Planned",
+              "description": "Use existing dataclass validation for incorrectly quoted flags and the reported numeric fields without rewriting TOML loading or changing defaults.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T2.S1",
+                  "title": "Require actual booleans for the four unchecked flags (BUG-007)",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.6", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md and external.md; quoted TOML booleans parse as str, not bool.\nINPUT: voice_typing/config.py AsrConfig, OutputConfig, FeedbackConfig post-init checks and VoiceTypingConfig.from_toml_file; sibling strict bool guards in the same module.\nLOGIC: Reject non-bool values for asr.graceful_stop, output.append_space, feedback.hypr_notify and feedback.notify_on_final with field-qualified TypeError; keep the true/false and omitted defaults exactly. Cover actual TOML quoted false, other truthy types, bare false/true and direct dataclass construction with tests/test_config.py.\nMOCKING: No external service; use temporary TOML/dict fixtures only, never the operator's config.\nOUTPUT: Field-specific typed validation pattern and tests for P1.M2.T2.S2; no settings or defaults added.\nDOCS: [Mode A] Clarify bare booleans in config.toml and matching config.py error/validation notes; top-level configuration guidance is reconciled by P1.M3.T4.S1."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T2.S2",
+                  "title": "Validate the reported percent and duration ranges (BUG-007)",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M2.T2.S1"],
+                  "prd_selectors": ["h2.3", "h3.6", "h3.9", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md; legacy and Lite ASR endpointer durations coexist, and live sink restore is intentionally not clamped.\nINPUT: Config post-init validation and bool checks from P1.M2.T2.S1; voice_typing/config.py AudioConfig.duck_volume_pct, AsrConfig.{post_speech_silence_duration,lite_post_speech_silence_duration}, FeedbackConfig.notify_ms.\nLOGIC: After type checks, require configured duck target 0..100%, finite nonnegative ASR durations in seconds, nonnegative integer notify duration in milliseconds. Preserve zero, accepted numeric types, defaults and TypeError for wrong types; report field-qualified ValueError for correctly typed invalid values. Cover boundaries, negative inputs, ASR inf/nan, shipped defaults and unrelated sentinel values in tests/test_config.py. Do not change live ducker restore logic or clamp/coerce inputs.\nMOCKING: Temporary TOML/dict inputs only; do not access real audio/PipeWire or notification services.\nOUTPUT: Checked configuration snapshot consumed by existing runtime and documented by P1.M3.T4.S1.\nDOCS: [Mode A] Record accepted ranges/units beside relevant config.toml fields and config.py validation notes. Leave output.stream_chunks behavior unchanged."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "Milestone",
+          "id": "P1.M3",
+          "title": "Make native editor dictation usable and safe to stop",
+          "status": "Planned",
+          "description": "Deliver verified editor Stop and loss behavior, wire Neovim's public actions, and remove Pi keyboard and privacy regressions; end with the user-facing overview sync.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M3.T1",
+              "title": "Honor graceful Stop in both native editor clients",
+              "status": "Planned",
+              "description": "Keep valid pinned targets as sinks during a graceful drain, and discard immediately after Cancel or Lost, even when finishing.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T1.S1",
+                  "title": "Retain verified Pi offer delivery through Stop (BUG-002)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M2.T1.S1"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h3.4", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md; native_stop admits the drain utterance, the Pi client currently discards it.\nINPUT: First-frame owner handoff from P1.M2.T1.S1; integrations/pi/native-client.ts NativeSessionClient._sendStopCmd, _dispatch, ack(seq), and session.ts onOffer -> applySplice; existing native_stop/native_cancel/native_lost behavior.\nLOGIC: Keep pending ACK window and valid next-seq offers on local/server-initiated graceful finishing; daemon controls in-flight admission and existing queue, not a new client counter. Cancel/Lost (also after Stop) disable offer/ACK synchronously before wire, allow one terminal escalation and never reopen delivery. Allow the legitimate startup confirmation racing Stop without switching back to Listening; handle idle/repeated/terminal and pre-start connect races without a non-start first frame or late arm. Preserve leased finishing, timers/schema, target checks and exactly one ACK from verified splice. Replace the drop assertion in test/client.test.ts. In a focused production ControlServer + real node:net client test, drive Stop with one in-flight final to one ACK and prompt ended(stopped, nonrecoverable); Cancel and Lost do not apply/ACK, including target loss while finishing.\nMOCKING: TS fake timers/transport for unit races; real private socket and tests/test_native_socket.py _build_env plus tests/test_native_lifecycle.py drain seams for integration; fake ASR, tripwire global output, bounded Node subprocess and teardown.\nOUTPUT: Existing stop/cancel/lost/ack interface with safe finishing and escalation behavior consumed by P1.M3.T1.S2 for parity and P1.M3.T3.S2 for keyboard dispatch.\nDOCS: [Mode A] Update native-client.ts method JSDoc, integrations/pi/docs/client-api.md methods/callbacks, and integrations/pi/README.md wire/failure law for graceful drain versus local invalidation."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T1.S2",
+                  "title": "Retain verified Lua offer delivery through Stop (BUG-002)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M3.T1.S1"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h3.3", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md; scheduled Lua on_offer can run after cancellation unless the gate is checked again.\nINPUT: The Stop/Cancel/Lost contract from P1.M3.T1.S1; integrations/neovim/lua/voice_typing/client.lua Client:_send_stop_cmd, _dispatch_event, _dispatch, _on_connected and :ack(seq).\nLOGIC: Match Pi's delivery and escalation semantics without changing the wire surface or scheduler API. Keep outstanding/queued eligible offers and ACK checks in graceful finishing, including idle auto-stop; accept legitimate startup confirmation without re-listening on races. Cancel/Lost disable scheduled callbacks and ACK before the wire, including already-finishing transitions, and cannot be reversed; guard connecting/starting/terminal races. Drive tests/client_fake_test.lua through stop/finishing/final/ack/ended and cancellation/loss before an already scheduled callback, plus timer reentrancy and non-resumption.\nMOCKING: Lua fake transport, fake clock, manual scheduler and ACK spy; no live socket, recorder or buffer in this layer.\nOUTPUT: Existing Client:stop/:cancel/:lost/:ack semantics used by P1.M3.T2.S1's controller, with scheduled offer isolation.\nDOCS: [Mode A] Update client.lua public comments and integrations/neovim/README.md client methods/state/timers for guarded graceful Stop and Cancel/Lost revocation."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M3.T2",
+              "title": "Ship the Neovim native action and setup surface",
+              "status": "Planned",
+              "description": "Compose existing Lua building blocks into a usable, independently installable adapter with one verified undoable edit per offer and no default key ownership.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T2.S1",
+                  "title": "Compose Neovim actions with target pinning, verified splice and teardown (BUG-004)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M3.T1.S2"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h3.3", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md maps the currently unwired Lua modules.\nINPUT: Client methods/lifecycle from P1.M3.T1.S2; integrations/neovim/lua/voice_typing/{target,guard,splice,statusline,transport,init}.lua APIs including guard.new/:pin, splice.apply(guard,client,offer,deps), statusline.callbacks() and init.socket_path().\nLOGIC: Add actions.lua controller (e.g. new(deps, opts) yielding start/stop/cancel/state/close closures). Pin a current eligible Insert target and respect context opt-out before connecting, then create/use a fresh client and guard for that generation on the existing XDG pipe. In the client's scheduled offer turn call splice.apply with the same generation; it alone verifies and ACKs. Keep target pinned through Stop, disable and detach synchronously on Cancel/Lost without duplicate Cancel/Lost writes, and release once on end/loss/rejection/exit. Fan out statusline and cleanup callbacks explicitly and keep warnings conditional; no fallback, auto-retry or resume. Cover one exact verified edit + ACK, refusal/no arm, Stop-in-flight, Cancel/Lost, stale offer/restart and idempotent teardown.\nMOCKING: Inject vim APIs/scheduler, fake transport/client timers and notifications; use the existing fake client and splice harness patterns under integrations/neovim/tests.\nOUTPUT: A single-generation controller with start/stop/cancel/state/close consumed by P1.M3.T2.S2; no new wire protocol.\nDOCS: [Mode A] Document internal controller callback and target lifetime in actions.lua and update integrations/neovim/README.md §Target pinning & invalidation wiring and splice ownership. Do not claim public setup yet."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T2.S2",
+                  "title": "Expose Neovim setup, Lua actions, command and opt-in plugs (BUG-004)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M3.T2.S1"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h3.3", "h2.4", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md and external.md; typing : leaves Insert, unlike Lua mapping callbacks or <Cmd>.\nINPUT: Controller start/stop/cancel/state/close from P1.M3.T2.S1; integrations/neovim/lua/voice_typing/init.lua, toggle.lua dispatcher/register_plug/register/unregister, statusline.lua.\nLOGIC: Expose require('voice_typing').setup(opts) and Lua start/stop/cancel; register :VoiceTyping start|stop|cancel and mode-appropriate, opt-in <Plug>VoiceTypingStart/Stop/Cancel/Toggle hooks, with no user key defaults. Route all entry points through the same controller, including Stop during Insert via a callback/<Cmd>. Direct normal/command-line Start visibly refuses ineligible mode; do not relax loss on InsertLeave. Keep socket resolver/exports and idempotent setup/teardown; use non-overwriting initial command registration (force=false) and track owned mappings so collision/teardown cannot clobber other plugins. Avoid stale hooks and reloading over an active target. Verify with integrations/neovim/tests/run.sh fakes and mode/undo smoke through existing PTY pattern when needed; confirm one undo restores the pre-offer state.\nMOCKING: Fake peer/XDG and scheduler; clean Neovim and an isolated temporary buffer/PTY; no user defaults or real daemon.\nOUTPUT: Independently installable Neovim actions/setup with runnable Insert-safe bindings and validated lifecycle, summarized by P1.M3.T4.S1.\nDOCS: [Mode A] Replace the standalone/placeholder setup and mapping examples in integrations/neovim/README.md with working setup, commands, mapping examples, config/context and Insert eligibility guidance; update exported Lua API comments."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M3.T3",
+              "title": "Correct Pi input routing, socket lifecycle, and recovery notices",
+              "status": "Planned",
+              "description": "Keep draft-safe keyboard actions from self-revoking, preserve invalidation for real user work, and remove stale smoke traffic and misleading claims.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T3.S1",
+                  "title": "Remove Pi production smoke telemetry and idle socket traffic (BUG-008)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.7", "h2.2", "h3.4", "h2.4"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md; tests/pi_wrapper_smoke.py currently requires the unwanted key/change frames and startup/reload connection.\nINPUT: integrations/pi/index.ts mount/session_start/session_shutdown hooks, session.ts lazy native client, runtime.ts SocketPeerRuntime and xdgControlSocketPath, test/wrapper.test.ts and test/mock-peer.mjs.\nLOGIC: Remove production runtime state, exists/connect/write/close paths and telemetry observer assignments; leave TargetGuard's real hooks, native lazy dial and indicator/mount/reload behavior intact. Keep reusable smoke doubles test-only. Migrate PTY smoke and mounted-wrapper checks to prove normal typing is preserved, no connection/frames on start/reload or ordinary input, and exactly one native connection on an eligible Start with shutdown cleanup. Do not merely delete the tests that depended on telemetry.\nMOCKING: Counting AF_UNIX fake peer on isolated XDG path and controlled Pi session; no live daemon, keyboard or desktop.\nOUTPUT: Telemetry-free editor mount and lifecycle with active guard hooks and lazy native Start, the input wiring base for P1.M3.T3.S2.\nDOCS: [Mode A] Update integrations/pi/README.md mounted wrapper lifecycle/runtime and smoke sections to distinguish test-only runtime from the one production native connection."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T3.S2",
+                  "title": "Dispatch only confirmed Pi Stop/Cancel shortcuts ahead of ordinary-input loss (BUG-005)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M3.T1.S1", "P1.M3.T3.S1"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h3.4", "h2.3", "h3.7", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md and external.md; version-pinned CustomEditor onExtensionShortcut and registration conflicts are confirmed; index.ts has no default or current production registerMappings caller.\nINPUT: Safe finishing contract from P1.M3.T1.S1 and cleaned mount from P1.M3.T3.S1; integrations/pi/editor.ts VoiceEditor.handleInput, src/guard.ts TargetGuard, src/ui/mappings.ts registerMappings and session.ts runVoiceAction.\nLOGIC: Expose an explicit opt-in production mapping path using the existing validated registerMappings (e.g. a configurable extension factory with empty default). Limit any before-guard dispatch scope to a recognized candidate and prove the effective Pi dispatcher actually invoked this adapter's Stop/Cancel synchronously before bypassing raw observation; no blanket key allowlist or bypass for other extensions/built-ins. Fail shut on an unconfirmed action, keeping normal loss and at-most-once host dispatch with change/submit/caret/paste/external-action protections active. Preserve no default mappings, mouse/border paths and draft state. Test confirmed Stop -> late final -> verified ACK, Cancel -> no edit/ACK, collision/no dispatch, ordinary/external key behavior, and draft/target integrity using wrapper/guard/mapping/UI tripwires.\nMOCKING: Fake key matcher/effective host with conflict cases, mounted editor and private v1 peer; use public Pi APIs only, no live terminal or daemon socket.\nOUTPUT: Explicit registered action metadata and a confirmed, mounted Stop/Cancel dispatch contract consumed by P1.M3.T3.S3; complete keyboard actions coexist with normal guard paths.\nDOCS: [Mode A] Update exported opt-in API comments and integrations/pi/README.md action/installation and key guard sections for how to enable shortcuts, collision behavior and no-default policy."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T3.S3",
+                  "title": "Route typed Pi Stop/Cancel commands without editing the pinned draft (BUG-005)",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": ["P1.M3.T3.S2"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h3.4", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md and external.md; Pi submit mutates/clears the draft, so skipping only onKeyObserved is insufficient.\nINPUT: Confirmed action dispatch and registered metadata from P1.M3.T3.S2; integrations/pi/editor.ts VoiceEditor input/change/submit/settled hooks, session.ts wireVoiceActions/runVoiceAction, and TargetGuard current pinned session.\nLOGIC: For a live mounted session and a genuine empty prompt, recognize only bounded exact /voice-stop and /voice-cancel tokens (and supported registered aliases) in transient UI input outside the guarded draft; visibly stage if needed and act only when confirmed. Route to the same action, not a chat submit. Keep ordinary input/paste/selection/movement and other slash commands fail-closed; on deviation/timeout replay held input through existing observe-before-delegate on the same mount, not into a replacement or new session. Don't clear or repin the draft; preserve native Start, pointer and registered shortcuts. Prove with actual per-keystroke wrapper flow and private-peer Stop/final/splice/ACK and Cancel/no-edit; also prove unrelated command/paste, incomplete prefixes, nonempty draft, mount replacement and timers cannot widen the guard exemption.\nMOCKING: Mounted editor fakes/real wrapper, controllable timers and tests/ui-tripwire.test.ts FakeV1Peer; no model, user editor/draft or system socket.\nOUTPUT: Typed built-in slash Stop/Cancel route that preserves the same live target until a valid final or real invalidation, summarized by P1.M3.T4.S1.\nDOCS: [Mode A] Update integrations/pi/README.md actions/target sections and session.ts command descriptions for the empty-prompt path and draft-safe pointer/shortcut alternatives."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T3.S4",
+                  "title": "Make Pi loss recovery hints conditional and truthful (BUG-009)",
+                  "status": "Planned",
+                  "story_points": 0.5,
+                  "dependencies": ["P1.M3.T3.S3"],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.8", "h2.2", "h3.1", "h3.4"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md; local loss cannot establish apply status or daemon retention.\nINPUT: integrations/pi/session.ts lossMessage, endMessage, notifyUser and loss/ended callbacks; finalized action handling from P1.M3.T3.S3.\nLOGIC: In local loss show reason and conditional recovery guidance keyed to that session, without asserting text was never typed or was retained. Keep a clear connection/setup warning without an unsupported retention claim; retain distinct daemon-authoritative ended.recoverable handling. Assert one warning and no unsupported claims after an acknowledged edit and on loss before retention/with ambiguous ACK. Do not issue a recovery request.\nMOCKING: Private peer/fake clock and notification recorder in integrations/pi/test/ui-tripwire.test.ts or the existing client fakes; no live recovery call.\nOUTPUT: Accurate user-visible loss message and conditional command hint; notes available to P1.M3.T4.S1.\nDOCS: [Mode A] Replace the old quoted loss notice in integrations/pi/README.md §The failure law and keep recovery examples conditional where the client cannot know the outcome."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M3.T4",
+              "title": "Sync changeset-level documentation",
+              "status": "Planned",
+              "description": "Reconcile the canonical end-user overview with the behavior actually delivered across streaming, recovery, configuration and both editors.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T4.S1",
+                  "title": "Sync README.md and document output.stream_chunks (BUG-010)",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M1.T1.S1", "P1.M2.T1.S1", "P1.M2.T1.S2", "P1.M2.T1.S3", "P1.M2.T2.S1", "P1.M2.T2.S2", "P1.M3.T1.S1", "P1.M3.T1.S2", "P1.M3.T2.S1", "P1.M3.T2.S2", "P1.M3.T3.S1", "P1.M3.T3.S2", "P1.M3.T3.S3", "P1.M3.T3.S4"],
+                  "prd_selectors": ["h2.0", "h2.2", "h3.0", "h3.1", "h3.2", "h3.3", "h3.4", "h2.3", "h3.5", "h3.6", "h3.7", "h3.8", "h3.9", "h2.4", "h2.5"],
+                  "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md and adapters.md identify summary sections and missing stream_chunks row; detailed adapter and API docs ride with implementation.\nINPUT: Landed behavior and run/skip evidence from all listed dependencies, README.md sections Editor dictation, streaming, Session recovery and Configuration; voice_typing/config.py OutputConfig.stream_chunks and config.toml as code-backed references.\nLOGIC: Add the missing output.stream_chunks row (char default vs word, streaming-only); verify documented values match shipped config. Reconcile the top-level editor/install/action overview with actual Neovim and Pi routes, plus streaming punctuation, session recovery size/print/copy, config validation and conditional recovery language where summarized. Explicitly distinguish adapter drain from generic immediate Stop default. Remove rather than repeat any unsupported promise. Check config key coverage, internal anchors/links and agreement with landed adapter docs; don't reopen per-feature docs or requirement sources.\nMOCKING: None; static comparison to landed code/docs and validation evidence, no live environment.\nOUTPUT: Synchronized root README.md with BUG-010 resolved and no unsupported release claims.\nDOCS: [Mode B] Update README.md only here for the cross-cutting overview and missing config row. Never edit the PRD or its companion sources."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
