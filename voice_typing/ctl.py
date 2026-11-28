@@ -90,6 +90,7 @@ import time
 
 from voice_typing.daemon import (
     MAX_RECOVERY_REPLY_BYTES,
+    MAX_SESSION_REPLY_BYTES,
     _default_control_socket_path,
 )  # canonical resolver (P1.M4.T2.S1) + the recovery-reply cap (P1.M1.T5.S1); reuse, do not duplicate
 from voice_typing.editor_protocol import (
@@ -129,6 +130,13 @@ _ALIASES: dict[str, str] = {"toggle-lite": "toggle"}
 # (daemon.MAX_RECOVERY_REPLY_BYTES, S1), framing newline included; re-exported so tests can pin
 # equality. ONLY `recover` passes it — every other command keeps the default (None = unbounded).
 _RECOVERY_REPLY_MAX_BYTES: int = MAX_RECOVERY_REPLY_BYTES
+
+# BUG-001 (P1.M2.T1.S3): client-side reply bound for `session` — the daemon's retained-
+# snapshot reply class (daemon.MAX_SESSION_REPLY_BYTES, S2), 7 MiB incl. the framing
+# newline; re-exported so tests can pin equality (the _RECOVERY_REPLY_MAX_BYTES pattern).
+# ONLY `session` passes it, AND requires the complete LF-terminated line — every other
+# command keeps the default (None = unbounded, EOF-after-bytes tail decode).
+_SESSION_REPLY_MAX_BYTES: int = MAX_SESSION_REPLY_BYTES
 
 # BSD sysexits.h: command-line usage error. Usage errors (unknown/missing command) exit 64
 # so exit 2 stays exclusive to "daemon not running" (PRD §4.8, bugfix Issue 7).
@@ -430,6 +438,7 @@ def send_command(
     extra: dict | None = None,
     *,
     max_reply_bytes: int | None = None,
+    require_newline: bool = False,
 ) -> dict:
     """Open the control socket, send {"cmd": <cmd>}\\n, read ONE JSON line, return the parsed dict.
 
@@ -446,9 +455,18 @@ def send_command(
 
     max_reply_bytes (P1.M1.T5.S2, keyword-only): optional cap on the BUFFERED reply — checked
     after each 4096-byte chunk, so a line longer than the cap raises ValueError naming the byte
-    bound (never reply content) without meaningfully over-buffering. ONLY `recover` passes it
-    (the daemon may retain up to 7 MiB of unconfirmed text); every other command keeps the
-    default None = unbounded — byte-identical to the pre-T5.S2 behaviour.
+    bound (never reply content) without meaningfully over-buffering. ONLY `recover` (its own
+    7 MiB class) and `session` (BUG-001: the daemon's retained-snapshot reply class,
+    daemon.MAX_SESSION_REPLY_BYTES — the SAME 7 MiB bound, shared not duplicated) pass it;
+    every other command keeps the default None = unbounded — byte-identical to the
+    pre-T5.S2 behaviour.
+
+    require_newline (P1.M2.T1.S3, keyword-only, default False): when True the reply must be
+    a COMPLETE LF-terminated line — EOF after some bytes (peer closed mid-line) raises
+    ValueError naming the condition (never reply content) INSTEAD of the default tail decode.
+    Default OFF: without it an EOF-after-bytes reply still decodes whatever was buffered —
+    every other command relies on that tail semantics; ONLY `session` sets it (a partial
+    snapshot must never print or reach the clipboard).
     """
     timeout = _socket_timeout_s()
     line = ""
@@ -485,6 +503,10 @@ def send_command(
         line = bytes(buf).split(b"\n", 1)[0].decode("utf-8", errors="replace")
     if not line:
         raise ValueError("daemon closed the connection without replying")
+    if require_newline and b"\n" not in buf:
+        # P1.M2.T1.S3 (session only): the peer closed BEFORE the framing newline — the reply
+        # is incomplete, so whatever arrived is refused whole (fixed words, no content).
+        raise ValueError("daemon reply ended before its newline — refused")
     return json.loads(line)  # json.JSONDecodeError is a ValueError subclass
 
 
@@ -665,7 +687,10 @@ def main(argv: list[str] | None = None) -> int:
     and prints 'copied N chars'. Exit 1 when no completed session exists (clipboard untouched —
     the ok:false reply rides format_result's error branch before any copy code runs). --copy
     with a non-session command is a usage error (64). Truncation (store cap) is reported on
-    stderr only; stdout stays the exact recovered text.
+    stderr only; stdout stays the exact recovered text. BUG-001 (P1.M2.T1.S3): the reply is
+    read at the daemon's session reply class (daemon.MAX_SESSION_REPLY_BYTES, shared 7 MiB
+    bound) AND must arrive complete (LF-terminated) — an over-cap or partial reply fails
+    cleanly (fixed-words stderr, exit 1) with NOTHING printed and NOTHING copied.
 
     recover (P1.M1.T5.S2, PRD §4.8.1 C): the EXPLICIT native editor recovery read. One plain
     send_command on a fresh connection ({"cmd": "editor-recover"}[, "id"]), bounded at the
@@ -734,9 +759,12 @@ def main(argv: list[str] | None = None) -> int:
     #    start/toggle may block ~1–3 s on the COLD FIRST ARM (PRD §4.2bis lazy load of the single
     #    model); route them through _send_command_with_loading_hint so voicectl prints a 'loading
     #    models…' hint if the reply is slow (resident arms reply in ms → no hint).
-    #    stop/status/quit/cancel/session use plain send_command (cancel is NOT an arm command;
-    #    P1.M2.T7.S1). session passes {"copy": true} on the wire when --copy was given (the
-    #    daemon logs it; the copy itself is CLIENT-side — P1.M6.T2.S3).
+    #    stop/status/quit/cancel use plain send_command (cancel is NOT an arm command;
+    #    P1.M2.T7.S1); session uses the bounded+complete-line read (BUG-001: the daemon's
+    #    retained-snapshot reply class, shared 7 MiB cap — a partial or over-cap reply is
+    #    refused whole, nothing printed or copied). session passes {"copy": true} on the wire
+    #    when --copy was given (the daemon logs it; the copy itself is CLIENT-side —
+    #    P1.M6.T2.S3).
     try:
         extra = {"copy": True} if (cmd == "session" and args.copy) else None
         wire_cmd = cmd
@@ -768,6 +796,19 @@ def main(argv: list[str] | None = None) -> int:
                 wire_cmd,
                 extra=extra,
                 max_reply_bytes=_RECOVERY_REPLY_MAX_BYTES,
+            )
+        elif wire_cmd == "session":
+            # BUG-001 (P1.M2.T1.S3): the session reply is its own (larger) reply class —
+            # read at the daemon's shared MAX_SESSION_REPLY_BYTES bound AND required to be
+            # COMPLETE (LF-terminated): an over-cap or partial snapshot fails cleanly
+            # (stderr + exit 1) with nothing printed and nothing copied. Plain send, no
+            # loading hint (same shape as editor-recover).
+            response = send_command(
+                socket_path,
+                wire_cmd,
+                extra=extra,
+                max_reply_bytes=_SESSION_REPLY_MAX_BYTES,
+                require_newline=True,
             )
         elif wire_cmd in ("start", "toggle", "start-context") or wire_cmd.startswith(
             ("start-", "toggle-")

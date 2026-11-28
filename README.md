@@ -291,7 +291,11 @@ native editor protocol: see
 
 `voicectl session` prints the most recent COMPLETED dictation
 session exactly as delivered; `voicectl session --copy` stages it to the Wayland clipboard
-with no added newline and prints `copied N chars`. Exit codes: `0` on success; `1` when no
+with no added newline and prints `copied N chars`. Any retained snapshot within the store
+cap prints/copies in full (BUG-001: the reply is read at the daemon's session reply class —
+the same 7 MiB bound as `recover` — and must arrive complete; an over-cap or truncated wire
+reply fails cleanly with exit 1, a fixed-words stderr line, empty stdout, and the clipboard
+untouched — nothing partial is ever printed or copied). Exit codes: `0` on success; `1` when no
 completed session exists (the clipboard is untouched); `64` when `--copy` is used with any
 other command (usage error). If the store was truncated, the warning goes to stderr —
 stdout is exactly the text. The recovery memory keeps the last nonempty arm→disarm session

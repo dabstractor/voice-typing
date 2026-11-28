@@ -52,7 +52,7 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Separate control connection classification from bounded recovery replies",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Make owner handoff first-frame-only and fully support the 1 MiB completed-session store over the legacy CLI recovery command.",
               "subtasks": [
                 {
@@ -94,7 +94,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S3",
                   "title": "Read bounded session replies for print and clipboard (BUG-001)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M2.T1.S2"
@@ -121,7 +121,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Require actual booleans for the four unchecked flags (BUG-007)",
-                  "status": "Researching",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md and external.md; quoted TOML booleans parse as str, not bool.\nINPUT: voice_typing/config.py AsrConfig, OutputConfig, FeedbackConfig post-init checks and VoiceTypingConfig.from_toml_file; sibling strict bool guards in the same module.\nLOGIC: Reject non-bool values for asr.graceful_stop, output.append_space, feedback.hypr_notify and feedback.notify_on_final with field-qualified TypeError; keep the true/false and omitted defaults exactly. Cover actual TOML quoted false, other truthy types, bare false/true and direct dataclass construction with tests/test_config.py.\nMOCKING: No external service; use temporary TOML/dict fixtures only, never the operator's config.\nOUTPUT: Field-specific typed validation pattern and tests for P1.M2.T2.S2; no settings or defaults added.\nDOCS: [Mode A] Clarify bare booleans in config.toml and matching config.py error/validation notes; top-level configuration guidance is reconciled by P1.M3.T4.S1.",
