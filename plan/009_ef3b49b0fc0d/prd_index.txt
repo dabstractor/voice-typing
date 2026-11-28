@@ -21,6 +21,7 @@ h1.0 PRD: Fully-Local Voice Typing for Linux/Wayland — "voice-typing"
     h5.1 B. Native wire protocol v1 (same owner-only Unix socket)
     h5.2 C. Target validity, edit semantics, and warnings
     h5.3 D. Required adapters and implementation boundaries
+    h5.4 E. Existing UI references (reuse where it fits)
   h3.13 4.9 systemd user service (systemd/voice-typing.service)
   h3.14 4.10 User-owned shortcuts
  h2.4 5. Installation
@@ -29,4 +30,4 @@ h1.0 PRD: Fully-Local Voice Typing for Linux/Wayland — "voice-typing"
  h2.7 8. Known risks & prescribed mitigations
  h2.8 9. Future work (explicitly out of scope now)
 ---
-code:5 para:82 list:35 table:4
+code:5 para:84 list:36 table:4

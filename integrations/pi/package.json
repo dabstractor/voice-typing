@@ -1,0 +1,19 @@
+{
+  "name": "voice-typing-pi-integration",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pi adapter foundation for voice-typing: mounted editor wrapper + public runtime seam (PRD §4.8.1 D, P1.M2.T1.S1).",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/wrapper.test.ts test/smoke.test.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.0.0"
+  }
+}

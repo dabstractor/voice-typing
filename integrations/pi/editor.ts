@@ -1,0 +1,193 @@
+// integrations/pi/editor.ts — the MOUNTED wrapper (PRD §4.8.1 D; P1.M2.T1.S1).
+//
+// VoiceEditor extends CustomEditor (NOT base Editor — app keybindings: escape-to-abort,
+// ctrl+d, model switching — docs/extensions.md "Custom Editor" key points) and is designed
+// around the three lab-proven hazards (plan/008 .../pi_seam_proof.md + editor_apis.md):
+//
+//   1. ORPHAN EDITOR (finding 5): the base editor is created EXACTLY ONCE, INSIDE the
+//      app-invoked factory (`previous?.(tui, theme, keybindings)` as our `base:` option) and
+//      THAT SAME VoiceEditor instance is mounted + returned. The previous factory is captured
+//      by index.ts but never invoked outside the factory — invoking it standalone builds a
+//      hidden duplicate editor.
+//   2. POST-FACTORY HOOK OVERWRITE (finding 3): the app ASSIGNS `editor.onChange = ...` /
+//      `editor.onSubmit = ...` AFTER the factory returns (interactive-mode wires the default
+//      handlers). Constructor assignments would be clobbered — so both properties are
+//      intercepted with Object.defineProperty accessors: later assignments are STORED and
+//      CHAINED (our observer fires first, then the app's/previous handler).
+//   3. SLOT CONTENTION (finding 4): ownership state lives at MODULE level (index.ts) and the
+//      slot is claimed ONCE per session_start wave, never re-asserted — replacement by another
+//      extension is sticky `unsupported` (fail closed), never a race to seize.
+//
+// PUBLIC-ONLY imports (no private internals, no checkout-relative paths).
+import { CustomEditor } from "@earendil-works/pi-coding-agent";
+import type { CustomEditorOptions, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type {
+	Editor,
+	EditorComponent,
+	EditorTheme,
+	TuiMouseEvent,
+	TuiMouseEventResult,
+	TUI,
+} from "@earendil-works/pi-tui";
+
+/** The three editor-local invocation callables (PRD §4.8.1 D). S1 lands the surface; S2 wires
+ * them to the native voice-typing session over the runtime seam. */
+export type VoiceAction = "start" | "stop" | "cancel";
+
+type ChangeHandler = (text: string) => void;
+type SubmitHandler = (text: string) => void;
+
+export interface VoiceEditorOptions extends CustomEditorOptions {
+	/** The base editor created by THIS app-invoked factory invocation (the previous
+	 * factory's output — at most one base per factory call, never invoked elsewhere). */
+	base?: EditorComponent;
+}
+
+// Click zones on the editor's TOP BORDER row (component-local y === 0), rendered by our
+// renderTopBorder override. Fixed columns so clicks map deterministically:
+//   cols 2-8 "[start]", 10-15 "[stop]", 17-24 "[cancel]" (0-based, component-local x).
+export const VOICE_BORDER_ZONES: ReadonlyArray<{
+	action: VoiceAction;
+	from: number;
+	to: number;
+}> = [
+	{ action: "start", from: 2, to: 8 },
+	{ action: "stop", from: 10, to: 15 },
+	{ action: "cancel", from: 17, to: 24 },
+];
+
+const BORDER_MIN_WIDTH = 32;
+
+export class VoiceEditor extends CustomEditor {
+	/** The base created inside the factory (composition with the previous editor, if any).
+	 * Genuine `Editor` bases (the default editor / another CustomEditor) keep their hook
+	 * surface for S3/S4 chaining; the type is the factory's EditorComponent contract. */
+	readonly base: EditorComponent | undefined;
+	/** Fires for every keystroke the editor handles (smoke: a typed key reaches THE mounted
+	 * editor — a second connection/frame source would mean an orphan). */
+	onKeyObserved: ((data: string) => void) | null = null;
+	/** Fires for text changes NOT made by our own mutations (S3: revoke-before-mutation). */
+	onTextChanged: ((text: string) => void) | null = null;
+	/** Fires for editor-local invocation surface activations (pointer control). */
+	onVoiceAction: ((action: VoiceAction, source: "pointer") => void) | null = null;
+	/** Monotonic text revision — bumped on every change event (S3 pins this on the live target). */
+	revision = 0;
+	/** Keystrokes handled through this wrapper (diagnostics + smoke no-orphan proof). */
+	keyStrokeCount = 0;
+
+	private _appOnChange: ChangeHandler | undefined;
+	private _appOnSubmit: SubmitHandler | undefined;
+	private _ownMutation = false;
+
+	constructor(
+		tui: TUI,
+		theme: EditorTheme,
+		keybindings: KeybindingsManager,
+		options: VoiceEditorOptions = {},
+	) {
+		super(tui, theme, keybindings, options);
+		this.base = options.base;
+		const self = this;
+		// CRITICAL: the app reassigns these AFTER the factory returns — intercept the property
+		// so assignments chain (ours first, then the app's/previous handler), never clobber.
+		Object.defineProperty(this, "onChange", {
+			configurable: true,
+			enumerable: true,
+			get: () => (text: string) => {
+				self.revision++;
+				if (!self._ownMutation) self.onTextChanged?.(text);
+				self._appOnChange?.(text); // preserve the app/previous chain
+			},
+			set: (fn: ChangeHandler | undefined) => {
+				self._appOnChange = fn;
+			},
+		});
+		Object.defineProperty(this, "onSubmit", {
+			configurable: true,
+			enumerable: true,
+			get: () => (text: string) => {
+				self._appOnSubmit?.(text); // preserve the app/previous chain (S3 hooks here)
+			},
+			set: (fn: SubmitHandler | undefined) => {
+				self._appOnSubmit = fn;
+			},
+		});
+	}
+
+	/** Pure pass-through — we consume ZERO keys (app keybindings + text editing stay native;
+	 * editor_apis.md + CustomEditor key points). Only observes. */
+	override handleInput(data: string): void {
+		this.keyStrokeCount++;
+		this.onKeyObserved?.(data);
+		super.handleInput(data);
+	}
+
+	/** Pointer control on the top-border row (public Editor.handleMouse surface — component-
+	 * local coords). Only clicks inside our zones are consumed; everything else (cursor
+	 * positioning) falls through to the base. NEVER touches the draft text. */
+	override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (
+			(event.type === "press" || event.type === "click") &&
+			event.button === "left" &&
+			event.y === 0
+		) {
+			const action = this.voiceActionAt(event.x);
+			if (action) {
+				this.onVoiceAction?.(action, "pointer");
+				return undefined;
+			}
+		}
+		return super.handleMouse(event);
+	}
+
+	/** Map a component-local column on the border row to a voice action (or null). */
+	voiceActionAt(x: number): VoiceAction | null {
+		for (const zone of VOICE_BORDER_ZONES) {
+			if (x >= zone.from && x <= zone.to) return zone.action;
+		}
+		return null;
+	}
+
+	/** Run `fn` as an OWN mutation: the change observer is suppressed (no self-invalidation
+	 * loop) while the app chain + revision still fire. S4's splice/verify uses this. */
+	runOwnMutation<T>(fn: () => T): T {
+		this._ownMutation = true;
+		try {
+			return fn();
+		} finally {
+			this._ownMutation = false;
+		}
+	}
+
+	/** Exposed for downstream tasks (S3/S4): live draft geometry (base Editor surface). */
+	override getLines(): string[] {
+		return super.getLines();
+	}
+
+	override getCursor(): { line: number; col: number } {
+		return super.getCursor();
+	}
+
+	/** Eligibility check (fail closed): a pending PASTE MARKER means the draft contains
+	 * segmented paste content whose expansion is ambiguous — refuse until resolved. */
+	eligibility(): { ok: boolean; reason?: string } {
+		const text = this.getText();
+		if (text.includes("\u2400") || text !== this.getExpandedText()) {
+			return { ok: false, reason: "paste-marker segment pending in draft" };
+		}
+		return { ok: true };
+	}
+
+	/** Top border with the visible voice control (fixed columns — see VOICE_BORDER_ZONES).
+	 * Falls back to the stock border when the terminal is too narrow. */
+	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
+		if (width < BORDER_MIN_WIDTH) {
+			return super.renderTopBorder(width, hiddenLineCount);
+		}
+		const color = this.borderColor;
+		let out = "  " + color("[start]") + " " + color("[stop]") + " " + color("[cancel]");
+		const used = out.length; // ASCII-only label → length == visible width
+		if (used < width) out += color("\u2500".repeat(width - used));
+		return out;
+	}
+}
