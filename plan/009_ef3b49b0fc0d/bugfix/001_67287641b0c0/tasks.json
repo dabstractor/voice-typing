@@ -255,7 +255,7 @@
               "type": "Task",
               "id": "P1.M3.T3",
               "title": "Correct Pi input routing, socket lifecycle, and recovery notices",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Keep draft-safe keyboard actions from self-revoking, preserve invalidation for real user work, and remove stale smoke traffic and misleading claims.",
               "subtasks": [
                 {
@@ -318,7 +318,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T3.S4",
                   "title": "Make Pi loss recovery hints conditional and truthful (BUG-009)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 0.5,
                   "dependencies": [
                     "P1.M3.T3.S3"

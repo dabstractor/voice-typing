@@ -285,8 +285,30 @@ Listening/Finishing, invalid UTF-8, duplicate final, lease/ACK/start timeout, EO
 stalled write each **revokes locally first** (timers cleared, delivery disabled, transport
 closed — synchronously) and produces exactly ONE visible warning:
 
-> `voice-typing: dictation stopped (<reason>) — nothing was typed. Your last words are
-> safe on the daemon: run \`voicectl recover <id>\`.`
+> `voice-typing: dictation stopped (<reason>).` — then exactly one STATUS sentence and
+> one CONDITIONAL recovery hint, keyed to the lost session's id `<id>`:
+>
+> - Nothing inserted here (a loss before `listening` adds `The session never reached
+>   listening.`):
+>   `Nothing was inserted into this editor by this session.` · `If the daemon kept any
+>   words for this session, \`voicectl recover <id>\` prints them.`
+> - Verified insert(s) — the text STAYS (no undo, no compensating rewrite):
+>   `The <n> passage(s) already inserted into this editor stay there.` · `If the daemon
+>   still holds unconfirmed words for this session, \`voicectl recover <id>\` prints
+>   them — they may include a passage already in the editor, so check before using them.`
+> - A stalled `applied` write (`write:*`):
+>   `The daemon may not have received the confirmation of the last passage:
+>   \`voicectl recover <id>\` may list it again — check before using it.`
+>
+> A `connect:` failure keeps its own setup line (the daemon never saw that session — no
+> id, no hint). The daemon-authoritative `ended {recoverable}` notice is a distinct,
+> unchanged path.
+
+The notice states only what THIS adapter established (listening reached, verified
+inserts, uncertain edits). It never claims what the daemon retained, and once a passage
+may be in the editor it never asserts the draft is untouched — every retention/apply
+clause is phrased as a condition the user can check, and the hint is TEXT the user runs
+(the adapter never issues a recovery request).
 
 There is **no reconnect, no replay, no retry, no backoff, and no typing/clipboard
 fallback** — an expired deadline is loss, never permission to send text anywhere else
@@ -395,8 +417,9 @@ once.
   decides). Comparisons are code-point exact; never NFC/NFD-folded.
 - **No replay.** `ack(seq)` is called exactly once, only for the outstanding
   seq, only after a verified edit; a false ack warns and revokes
-  (`client_lost`) — the daemon retains the recoverable recognition and the
-  operator recovers via `voicectl recover <id>`.
+  (`client_lost`) — the daemon MAY retain the unconfirmed recognition; the
+  operator can check with `voicectl recover <id>`, which prints whatever the
+  daemon still lists as unconfirmed (it never types).
 - **Outcome contract** (`SpliceOutcome`): `applied` (verified + acked, with
   the final UTF-16 caret) · `zero_diff` (empty text: acked, no mutation) ·
   `refused` (`not_insertable` | `caret_out_of_range` | `re_pin_failed`) ·

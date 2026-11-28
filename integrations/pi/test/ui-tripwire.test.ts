@@ -218,6 +218,13 @@ class FakeTimeouts {
 class FakeV1Peer {
 	private server: net.Server | null = null;
 	private sockets: net.Socket[] = [];
+	/** P1.M3.T3.S4 (BUG-009): "starting-only" stops the handshake before the commit so
+	 * a loss BEFORE retention is drivable on the real clock (default: full handshake). */
+	private readonly opts: { handshake?: "full" | "starting-only" };
+
+	constructor(opts: { handshake?: "full" | "starting-only" } = {}) {
+		this.opts = opts;
+	}
 	readonly writes: string[] = [];
 	readonly chunks: string[] = [];
 	readonly order: string[] = [];
@@ -252,7 +259,9 @@ class FakeV1Peer {
 						if (parsed.cmd === "editor-start" && parsed.id) {
 							// the v1 handshake: starting, then listening (context seeded)
 							this.send({ event: "starting", id: parsed.id });
-							this.send({ event: "listening", id: parsed.id, context_seeded: true });
+							if ((this.opts.handshake ?? "full") === "full") {
+								this.send({ event: "listening", id: parsed.id, context_seeded: true });
+							}
 						}
 					} catch {
 						// non-JSON (the S1 telemetry seam) — logged, ignored
@@ -361,12 +370,12 @@ interface Rig {
 	cleanup(): Promise<void>;
 }
 
-async function makeRig(): Promise<Rig> {
+async function makeRig(opts: { handshake?: "full" | "starting-only" } = {}): Promise<Rig> {
 	resetStateForTest();
 	resetSessionStateForTest();
 	const timers = new FakeTimers();
 	setIndicatorTimersForTest(timers as never);
-	const peer = new FakeV1Peer();
+	const peer = new FakeV1Peer(opts);
 	await peer.start();
 
 	const { pi, handlers } = makePi();
@@ -510,6 +519,62 @@ test("dynamic tripwire: loss → cleared + ONE warning with the voicectl recover
 		assert.equal(warnings.length, 1, `exactly one loss warning: ${JSON.stringify(warnings)}`);
 		assert.match(warnings[0]![0], /voicectl recover/);
 		assert.doesNotMatch(warnings[0]![0], /hello|late/);
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+// P1.M3.T3.S4 (BUG-009): the loss notice is CONDITIONAL and truthful — private-peer
+// legs on the REAL clock. After an ACKED edit the notice says the passage STAYS (never
+// "nothing was typed"); before `listening` it says nothing was inserted HERE and the
+// session never reached listening. Every hint is keyed to the LOST session's id, and
+// no recovery frame is ever sent (the hint is text the user runs).
+test("BUG-009: acknowledged edit then daemon death → ONE conditional warning, 'already inserted', session-keyed hint", async () => {
+	const rig = await makeRig();
+	try {
+		rig.drive("start");
+		await waitFor(() => rig.phases.includes("listening"), 2000, "listening");
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "hello" });
+		await waitFor(() => rig.mockEditor.calls.insertTextAtCursor === 1, 2000, "splice");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), 2000, "ack");
+
+		rig.peer.dropSockets(); // daemon death AFTER the ACK left the adapter
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "loss terminal");
+
+		const warnings = rig.peer.notices.filter(([, level]) => level === "warning");
+		assert.equal(warnings.length, 1, `exactly one loss warning: ${JSON.stringify(warnings)}`);
+		const [msg] = warnings[0]!;
+		assert.match(msg, /dictation stopped \(eof\)/);
+		assert.match(msg, /1 passage already inserted into this editor stay there\./);
+		assert.ok(msg.includes(`voicectl recover ${id}`), `hint keyed to the lost session: ${msg}`);
+		assert.doesNotMatch(msg, /nothing was typed|No dictated text|are safe|Your last words/i);
+		assert.ok(rig.peer.writes.every((w) => !w.includes("editor-recover")), "no recovery request is ever sent");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("BUG-009: loss during starting → ONE warning: nothing inserted here, never reached listening, conditional hint", async () => {
+	const rig = await makeRig({ handshake: "starting-only" });
+	try {
+		rig.drive("start");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes("editor-start")), 2000, "start frame");
+		const id = rig.peer.lastId()!;
+		rig.peer.dropSockets(); // the daemon dies BEFORE listening / before any final
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "loss terminal");
+
+		const warnings = rig.peer.notices.filter(([, level]) => level === "warning");
+		assert.equal(warnings.length, 1, `exactly one loss warning: ${JSON.stringify(warnings)}`);
+		const [msg] = warnings[0]!;
+		assert.match(msg, /dictation stopped \(eof\)/);
+		assert.match(msg, /Nothing was inserted into this editor by this session\. The session never reached listening\./);
+		assert.ok(
+			msg.includes(`If the daemon kept any words for this session, \`voicectl recover ${id}\` prints them.`),
+			`conditional hint keyed to the lost session: ${msg}`,
+		);
+		assert.doesNotMatch(msg, /nothing was typed|No dictated text|are safe|Your last words/i);
+		assert.ok(rig.peer.writes.every((w) => !w.includes("editor-recover")), "no recovery request is ever sent");
 	} finally {
 		await rig.cleanup();
 	}
