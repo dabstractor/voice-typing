@@ -189,6 +189,28 @@ class FakeTimers {
 	}
 }
 
+/** P1.M3.T3.S3: timeout-fake sibling of FakeTimers for the command stage's
+ * {setTimer, clearTimer} seam — the stage NEVER owns real timers (tripwire).
+ * fire() runs every pending callback (a stage arms at most one at a time). */
+class FakeTimeouts {
+	private next = 1;
+	private readonly live = new Map<number, { cb: () => void }>();
+	setTimer(cb: () => void, _ms: number): unknown {
+		const id = this.next++;
+		this.live.set(id, { cb });
+		return id;
+	}
+	clearTimer(handle: unknown): void {
+		this.live.delete(handle as number);
+	}
+	get activeCount(): number {
+		return this.live.size;
+	}
+	fire(): void {
+		for (const { cb } of [...this.live.values()]) cb();
+	}
+}
+
 /** In-process fake v1 daemon: real node:net server, newline-delimited JSON frames.
  * Replies to editor-start with starting+listening; every received frame is logged
  * into `order` (`frame:<cmd>`) so the test can prove the indicator-clear-before-
@@ -650,6 +672,314 @@ async function makeKeyboardRig(opts: { guardMatcher?: { isExternal(data: string)
 		},
 	};
 }
+
+// ===========================================================================
+// P1.M3.T3.S3 (BUG-005) — the TYPED command route: per-keystroke handleInput
+// on the REAL mounted editor (makeTypedRig below); staging keeps the keys off
+// the pinned draft, confirms on exact Enter, replays everything else.
+// ===========================================================================
+
+interface TypedRig extends Omit<KeyboardRig, "setVariant"> {
+	stage: FakeTimeouts;
+	shutdown(): void;
+}
+
+/** The typed-command rig: the DEFAULT extension (exactly the two built-in
+ * tokens) unless opts.mappings adds alias commands. Same shape as
+ * makeKeyboardRig — real mounted VoiceEditor, FakeV1Peer, real TargetGuard —
+ * plus the injected stage timers and a manual session_shutdown trigger. */
+async function makeTypedRig(opts: { mappings?: Array<{ action: "stop" | "cancel"; command: string }> } = {}): Promise<TypedRig> {
+	resetStateForTest();
+	resetSessionStateForTest();
+	const timers = new FakeTimers();
+	setIndicatorTimersForTest(timers as never);
+	const stageTimers = new FakeTimeouts();
+	const peer = new FakeV1Peer();
+	await peer.start();
+
+	const { pi, handlers, commands, shortcuts } = makePi();
+	createVoiceTypingExtension(pi, opts.mappings ? { mappings: [...opts.mappings] } : {});
+	if (opts.mappings) {
+		assert.ok(
+			commands.some((c) => c.name === opts.mappings![0]!.command),
+			"the alias command registered through the mapping host",
+		);
+	} else {
+		assert.equal(shortcuts.size, 0, "the default extension registers no shortcuts");
+	}
+
+	const uiTheme = { fg: (_n: string, s: string) => s };
+	const notices: Array<[string, string]> = peer.notices;
+	const { ctx, getFactory } = makeCtx(notices, uiTheme);
+	handlers["session_start"]![0]!({}, ctx); // mounts the editor + the client + the indicator
+	const editor = getFactory()!(fakeTui() as unknown as TUI, fakeTheme() as unknown as EditorTheme, fakeKeybindings() as unknown as KeybindingsManager) as VoiceEditor;
+	editor.stageTimers = stageTimers; // the stage's idle timer is a test fake
+
+	let liveGuard: TargetGuard | null = null;
+	let guardFactoryCalls = 0;
+	setTargetGuardFactory(() => {
+		guardFactoryCalls += 1;
+		liveGuard = new TargetGuard({
+			mount: {
+				instance: () => editor,
+				checkMounted: () => true,
+				valid: () => true,
+			},
+			editor,
+			client: () => currentVoiceClient(),
+		});
+		return liveGuard;
+	});
+
+	const phases: SessionUiState[] = [];
+	onSessionState((s) => phases.push(s));
+
+	// No shortcuts registered by default: Pi's seam falls through (unconsumed).
+	editor.onExtensionShortcut = (_data: string): boolean => false;
+
+	return {
+		peer,
+		timers,
+		stage: stageTimers,
+		editor,
+		phases,
+		notices,
+		guard: () => liveGuard,
+		guardFactoryCalls: () => guardFactoryCalls,
+		press: (data) => editor.handleInput(data),
+		async startSession() {
+			editor.onVoiceAction!("start", "pointer");
+			await waitFor(() => peer.writes.some((w) => w.includes("editor-start")), 2000, "start frame");
+			await waitFor(() => phases.includes("listening"), 2000, "listening");
+		},
+		shutdown() {
+			handlers["session_shutdown"]?.[0]?.({}, ctx);
+		},
+		async cleanup() {
+			handlers["session_shutdown"]?.[0]?.({}, ctx);
+			await peer.close();
+		},
+	};
+}
+
+function typeInto(rig: TypedRig, text: string): void {
+	for (const ch of text) rig.press(ch);
+}
+
+test("typed /voice-stop ⏎: guard stays live, drain final spliced + ACKed on the same client (no lost)", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		const guardAtStart = rig.guard();
+		assert.ok(guardAtStart, "Start pinned a live guard");
+		assert.equal(guardAtStart!.live, true);
+
+		const revisionBefore = rig.editor.revision;
+		typeInto(rig, "/voice-stop");
+		assert.equal(rig.editor.getText(), "", "the staged keys never reach the draft");
+		assert.equal(rig.editor.revision, revisionBefore, "staging never edits the draft");
+		rig.press("\r"); // the confirming Enter
+		assert.equal(rig.editor.revision, revisionBefore, "the Enter never edits the draft");
+		assert.equal(rig.guardFactoryCalls(), 1, "no re-pin");
+		assert.equal(rig.guard()!.live, true, "the guard is NOT revoked by the typed route");
+		assert.equal(rig.phases[rig.phases.length - 1], "finishing", "stop drained locally");
+		assert.equal(rig.editor.keyStrokeCount, 12, "11 staged keys + Enter; replay never recounts");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"stop"')), 2000, "stop frame");
+
+		// The in-flight final lands AFTER stop (Stop drains): spliced + ACKed on
+		// the SAME client — the P1.M3.T1.S1 contract on the typed route.
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "drained words" });
+		await waitFor(() => rig.editor.getText().includes("drained words"), 2000, "drain splice");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), 2000, "ack");
+		assert.match(rig.peer.writes.find((w) => w.includes('"cmd":"applied"'))!, /"seq":1/);
+		assert.ok(!rig.peer.writes.some((w) => w.includes("lost")), "no lost frame — never revoked");
+		assert.ok(rig.notices.every(([m]) => !m.includes("lost target")), "no loss warning");
+
+		rig.peer.send({ event: "finishing", id });
+		rig.peer.send({ event: "ended", id, reason: "stopped", recoverable: false });
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "ended");
+		const warnings = rig.notices.filter(([, level]) => level === "warning");
+		assert.equal(warnings.length, 0, `no recovery hint: ${JSON.stringify(warnings)}`);
+		assert.equal(rig.stage.activeCount, 0, "no lingering stage timers");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("typed /voice-cancel ⏎: ended(cancelled), draft stays empty, zero splice, zero ACK", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice-cancel");
+		rig.press("\r");
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "ended");
+		assert.equal(rig.editor.getText(), "", "cancel never edits the draft");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"cancel"')), 2000, "cancel frame");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), "zero ACK");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"stop"')), "no stop frame");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), "no lost frame");
+		assert.ok(rig.notices.every(([m]) => !m.includes("lost target")), "no loss warning");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("typed alias /vs ⏎ (mappings command): staged and routed identically to /voice-stop", async () => {
+	const rig = await makeTypedRig({ mappings: [{ action: "stop", command: "vs" }] });
+	try {
+		await rig.startSession();
+		typeInto(rig, "/vs");
+		rig.press("\r");
+		assert.equal(rig.guard()!.live, true, "alias confirm never revokes");
+		assert.equal(rig.phases[rig.phases.length - 1], "finishing");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"stop"')), 2000, "stop frame");
+		assert.ok(!rig.peer.writes.some((w) => w.includes("lost")), "no lost frame");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("typed /help: the prefix break replays as ordinary input — user_input loss, text in the draft", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/help");
+		assert.equal(rig.editor.getText(), "/help", "the replayed text lands in the draft");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		assert.equal(rig.guard()!.live, false);
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"stop"')), "no stop frame");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("typed /voice-s + Enter (strict prefix): replay → user_input loss, exactly today's behavior", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice-s");
+		assert.equal(rig.editor.getText(), "", "still staged — nothing reached the draft");
+		rig.press("\r");
+		// The replayed Enter is an UNSTAGED key exactly as if staging had never
+		// existed: it SUBMITS the draft (submitValue clears it) — today's loss,
+		// byte-identical. The loss itself came from the FIRST replayed chunk.
+		assert.equal(rig.editor.getText(), "", "the replayed Enter submits + clears, exactly as today");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"stop"')));
+		assert.equal(rig.editor.keyStrokeCount, 9, "8 staged keys + Enter, counted once");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("typed /voice-s + idle timeout: replay via the injected stage timer (timers back to 0)", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice-s");
+		assert.equal(rig.stage.activeCount, 1, "one armed idle timer while staging");
+		rig.stage.fire();
+		assert.equal(rig.stage.activeCount, 0, "timer cleared after the replay");
+		assert.equal(rig.editor.getText(), "/voice-s");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("movement key during staging: whole-chunk deviation → replay → user_input loss", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice");
+		rig.press("\x1b[D");
+		assert.equal(rig.editor.getText(), "/voice", "the arrow is consumed as a cursor move, not text");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("paste during staging: bracketed-paste chunk is a deviation → replay → user_input loss", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice");
+		rig.press("\x1b[200~x\x1b[201~");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"stop"')));
+		assert.notEqual(rig.editor.getText(), "", "the paste content landed as ordinary input");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("nonempty draft: '/' is NOT staged — ordinary user_input loss, draft keeps the slash", async () => {
+	const rig = await makeTypedRig();
+	try {
+		rig.editor.insertTextAtCursor("hello");
+		await rig.startSession();
+		rig.press("/");
+		assert.equal(rig.editor.getText(), "hello/", "typed / is ordinary input on a nonempty draft");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("session_shutdown during staging: the timer finds the mount gone — dropped, never replayed", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice");
+		const revisionDuring = rig.editor.revision;
+		rig.shutdown();
+		rig.stage.fire(); // the mount is gone ⇒ dropped, onTimeout NOT called
+		assert.equal(rig.editor.getText(), "", "held keys are never replayed after unmount");
+		assert.equal(rig.editor.revision, revisionDuring, "nothing edited the draft");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"stop"')));
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"applied"')));
+	} finally {
+		await rig.cleanup(); // idempotent second shutdown + socket close
+	}
+});
+
+test("/voice-start is NEVER staged: live typing replays to an ordinary user_input loss", async () => {
+	const rig = await makeTypedRig();
+	try {
+		await rig.startSession();
+		typeInto(rig, "/voice-start");
+		assert.equal(rig.editor.getText(), "/voice-start", "start token is ordinary input while live");
+		assert.equal(rig.guard()!.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"lost"')), 2000, "lost frame");
+		assert.equal(
+			rig.peer.writes.filter((w) => w.includes("editor-start")).length,
+			1,
+			"no NEW session started — only the original editor-start",
+			);
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("/voice-start idle: nothing stages without a live session (Pi's native command stays native)", async () => {
+	const rig = await makeTypedRig();
+	try {
+		typeInto(rig, "/voice-start");
+		assert.equal(rig.editor.getText(), "/voice-start", "plain typing with no session");
+		assert.equal(rig.guard(), null, "no guard ever pinned");
+		assert.equal(rig.peer.writes.length, 0, "zero socket traffic from idle typing");
+	} finally {
+		await rig.cleanup();
+	}
+});
 
 test("confirmed Stop chord: guard stays live, drains the in-flight final, splices + ACKs (no lost)", async () => {
 	const rig = await makeKeyboardRig();

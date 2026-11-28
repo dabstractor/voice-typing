@@ -5,7 +5,7 @@
   "description": "Pi adapter foundation for voice-typing: mounted editor wrapper + public runtime seam (PRD §4.8.1 D, P1.M2.T1.S1).",
   "type": "module",
   "scripts": {
-    "test": "node --test test/wrapper.test.ts test/smoke.test.ts test/protocol.test.ts test/client.test.ts test/net-transport.test.ts test/target.test.ts test/guard.test.ts test/splice.test.ts test/ui-indicator.test.ts test/ui-mappings.test.ts test/ui-tripwire.test.ts",
+    "test": "node --test test/wrapper.test.ts test/smoke.test.ts test/protocol.test.ts test/client.test.ts test/net-transport.test.ts test/target.test.ts test/guard.test.ts test/splice.test.ts test/ui-indicator.test.ts test/ui-mappings.test.ts test/command-stage.test.ts test/ui-tripwire.test.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "peerDependencies": {

@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Dictation correctness and editor recovery bugfix release",
-      "status": "Planned",
+      "status": "Researching",
       "description": "Resolve BUG-001 through BUG-010 against the shipped Python daemon/CLI, Pi TypeScript integration and Neovim Lua integration. Preserve protocol v1 live-frame limits, recovery retention, local-only delivery and system-wide immediate Stop defaults. Ship only with behavioral regressions covered and documentation in sync.",
       "milestones": [
         {
@@ -157,7 +157,7 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Make native editor dictation usable and safe to stop",
-          "status": "Planned",
+          "status": "Researching",
           "description": "Deliver verified editor Stop and loss behavior, wire Neovim's public actions, and remove Pi keyboard and privacy regressions; end with the user-facing overview sync.",
           "tasks": [
             {
@@ -255,7 +255,7 @@
               "type": "Task",
               "id": "P1.M3.T3",
               "title": "Correct Pi input routing, socket lifecycle, and recovery notices",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Keep draft-safe keyboard actions from self-revoking, preserve invalidation for real user work, and remove stale smoke traffic and misleading claims.",
               "subtasks": [
                 {
@@ -300,7 +300,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T3.S3",
                   "title": "Route typed Pi Stop/Cancel commands without editing the pinned draft (BUG-005)",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T3.S2"
@@ -318,7 +318,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T3.S4",
                   "title": "Make Pi loss recovery hints conditional and truthful (BUG-009)",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 0.5,
                   "dependencies": [
                     "P1.M3.T3.S3"
@@ -339,14 +339,14 @@
               "type": "Task",
               "id": "P1.M3.T4",
               "title": "Sync changeset-level documentation",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Reconcile the canonical end-user overview with the behavior actually delivered across streaming, recovery, configuration and both editors.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T4.S1",
                   "title": "Sync README.md and document output.stream_chunks (BUG-010)",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",

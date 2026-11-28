@@ -93,6 +93,41 @@ contract):
   modifier-ordered, e.g. `Ctrl+Alt+S` → `ctrl+alt+s`); keys without a
   modifier are rejected at registration (they would swallow normal typing).
 
+### Typed slash commands (empty prompt, live session) (P1.M3.T3.S3; BUG-005)
+
+While a dictation session is LIVE and the prompt is GENUINELY EMPTY (no text,
+cursor at 0,0, no autocomplete, no selection), typing one of the eligible
+tokens — `/voice-stop`, `/voice-cancel`, or a registered alias command name
+(`mappings: [{ action: "stop", command: "vs" }]`) — is STAGED by the mounted
+editor, OFF the pinned draft: the characters never reach the draft, the guard,
+or any observer. The staged token is shown right-aligned in the top border
+(`/voice-st▏`). Pressing Enter while the buffer EXACTLY equals a token runs
+the SAME adapter action as the border control (Stop drains: the in-flight
+final is spliced and ACKed on the same client; Cancel discards the pending
+utterance — no edit, no ACK). The two built-in tokens are ON by default; no
+config, no env var, no daemon setting. Aliases ride the opt-in `mappings`
+option above (command names, never shadowing a built-in).
+
+Everything else keeps today's fail-closed behavior:
+
+- a strict prefix (`/voice-s` + Enter) or 2 s of typing idle REPLAYS the held
+  keys, in order, through the ordinary observe-before-delegate path on the
+  SAME mount — the session is lost exactly as before (`user_input`, recovery
+  hint) and the typed characters land in the draft as ordinary text;
+- paste, movement keys, Ctrl chords, other slash commands (`/help`), and any
+  key with a NONEMPTY draft are never staged — with text in the draft use the
+  `[stop]`/`[cancel]` border controls or a registered shortcut (both
+  draft-safe, S2);
+- `/voice-start` is NEVER staged: from idle it stays Pi's own native command,
+  and during a live session it is ordinary input (loss);
+- a replaced/unmounted editor during staging DROPS the held keys — nothing is
+  ever replayed into a replacement or a new session (the draft stays empty);
+- replay never recounts keystrokes, and the idle timer NEVER confirms — it
+  only replays (or drops on a gone mount).
+
+This route only intercepts printable `/`-prefixed input that would otherwise
+be a guaranteed `user_input` loss, so it cannot collide with host keybindings.
+
 ### State indicator (P1.M2.T1.S6)
 
 While dictation is active the prompt's top border is tinted and carries a
@@ -314,7 +349,15 @@ slice, truncated on a code-point boundary by `protocol.truncateUtf8`).
   actually dispatches our handler (the confirmed-dispatch contract above);
   a chord Pi resolves to another extension, a restricted built-in, or anything
   consumed without dispatch keeps the ordinary-input loss — collisions fail
-  shut, never silently no-op and never double-fire.
+  shut, never silently no-op and never double-fire. ONE further exception
+  (P1.M3.T3.S3): typing `/` in a GENUINELY EMPTY prompt while a session is
+  live opens bounded command staging (see "Typed slash commands" above) — the
+  staged characters never reach the draft, and Enter on an exact token routes
+  the action without any observer seeing the keys; every deviation (prefix
+  break, non-printable key, timeout, lost liveness) replays the held keys
+  through the ordinary loss path on the SAME mount. With a nonempty draft,
+  use the `[stop]`/`[cancel]` border controls or a registered shortcut (both
+  draft-safe).
 
 Modules: `src/target.ts` (checkpoint contract, `pinTarget`, `readContextSeed`,
 `isCheckpointLive`, pure `eligibilityOf`), `src/guard.ts` (`TargetGuard`:

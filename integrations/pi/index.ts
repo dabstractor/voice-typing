@@ -21,6 +21,7 @@ import { VoiceEditor, type VoiceAction } from "./editor.ts";
 import { createIndicator, type IndicatorTimers } from "./src/ui/indicator.ts";
 import { onSessionState, resetSessionStateForTest, type SessionUiState } from "./src/ui/session-state.ts";
 import {
+	currentTargetGuard,
 	currentVoiceClient,
 	ensureVoiceClient,
 	releaseVoiceClient,
@@ -32,6 +33,7 @@ import {
 } from "./session.ts";
 import { TargetGuard } from "./src/guard.ts";
 import { registerMappings, type Mapping, type MappingHost } from "./src/ui/mappings.ts";
+import type { CommandToken } from "./src/ui/command_stage.ts";
 import {
 	createShortcutArbiter,
 	type ConfirmedAction,
@@ -66,6 +68,18 @@ const state = {
 // resolves inside one synchronous handleInput call.
 let shortcutArbiter: ShortcutArbiter | null = null;
 
+// P1.M3.T3.S3 (BUG-005): the eligible TYPED-command tokens — the two built-ins
+// are ON by default (they are only ever recognized in a live session's genuinely
+// empty prompt, input that today is a guaranteed user_input loss, so they cannot
+// collide with host keybindings). Registered stop/cancel alias command names join
+// at factory time; /voice-start is NEVER staged (Critical #6). The mount feeds
+// this set to the editor's command stage (editor.commandStage.setTokens).
+const BUILTIN_TOKENS = [
+	{ action: "stop", name: "voice-stop" },
+	{ action: "cancel", name: "voice-cancel" },
+] as const satisfies readonly CommandToken[];
+let commandTokens: readonly CommandToken[] = [...BUILTIN_TOKENS];
+
 /** Test-only timer seam for the indicator (undefined ⇒ the global timers). Injected
  * BEFORE the session_start wave that mounts the editor (the factory reads it). */
 let indicatorTimers: IndicatorTimers | undefined;
@@ -92,12 +106,13 @@ export function resetStateForTest(): void {
 	state.unsubscribe?.();
 	state.unsubscribe = null;
 	shortcutArbiter = null; // P1.M3.T3.S2: the arbiter must not leak across tests
+	commandTokens = [...BUILTIN_TOKENS]; // P1.M3.T3.S3: staged tokens reset to the built-ins
 	resetSessionStateForTest();
 }
 
 function invokeAction(
 	action: VoiceAction,
-	source: "pointer" | "command",
+	source: "pointer" | "typed" | "command",
 ): { notify: string; sent: boolean } {
 	// P1.M2.T1.S2: the stub is GONE — the editor-local route drives the SAME native v1
 	// session as the commands (runVoiceAction; failures surface via the client callbacks).
@@ -115,6 +130,17 @@ function mountEditor(ctx: ExtensionContext): void {
 			base: base as Editor | undefined,
 		});
 		state.mounted = editor;
+		// P1.M3.T3.S3 (BUG-005): the typed-command stage rides the mount — mount
+		// identity + guard liveness are evaluated at FEED time (a replaced/unmounted
+		// slot reads "gone": held keys are dropped, never replayed into a
+		// replacement), and the token set is the module's current built-ins+aliases.
+		editor.voiceTarget = () =>
+			state.mounted !== editor
+				? "gone"
+				: currentTargetGuard()?.live === true
+					? "live"
+					: "inactive";
+		editor.commandStage.setTokens(commandTokens);
 		// P1.M3.T3.S2 (BUG-005): the arbiter rides the mount — it was created at
 		// extension-init so opt-in setKeys lands BEFORE any wave mounts the editor.
 		editor.shortcutArbiter = shortcutArbiter;
@@ -194,6 +220,10 @@ export function createVoiceTypingExtension(
 	shortcutArbiter = createShortcutArbiter({
 		matches: matchesKey as (data: string, key: string) => boolean,
 	});
+	// P1.M3.T3.S3: this factory instance stages exactly the built-ins plus any
+	// stop/cancel alias commands registered below (a second factory call in one
+	// process starts from the built-ins again; resetStateForTest resets too).
+	commandTokens = [...BUILTIN_TOKENS];
 	pi.on("session_start", (_event, ctx) => {
 		try {
 			// Fail closed outside the TUI (print/rpc/json never build the editor factory).
@@ -296,6 +326,15 @@ export function createVoiceTypingExtension(
 				(k): k is { action: ConfirmedAction; key: string } => k.action !== "start",
 			),
 		);
+		// P1.M3.T3.S3 (BUG-005): the registered alias COMMAND names join the typed
+		// staging set (start commands excluded — Critical #6: native Start stays
+		// native; a typed start during a live session stays ordinary input).
+		commandTokens = [
+			...BUILTIN_TOKENS,
+			...registration.commands.filter(
+				(c): c is typeof c & { action: "stop" | "cancel" } => c.action !== "start",
+			),
+		];
 	}
 }
 

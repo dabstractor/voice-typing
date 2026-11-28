@@ -192,6 +192,12 @@ export interface MappingRegistration {
 	 * registered (canonical key ids; skipped entries and command-only mappings are
 	 * absent). The mount feeds these to the shortcut arbiter as candidates. */
 	keys: Array<{ action: MappingAction; key: string }>;
+	/** P1.M3.T3.S3 (BUG-005): the PARSED + REGISTERED command names, verbatim as
+	 * registered (skipped entries and shortcut-only mappings are absent). The
+	 * mount feeds the stop/cancel ones to the typed-command stage as tokens;
+	 * "start" commands stay native-only (never staged). Additive: `keys` and
+	 * every existing field are unchanged. */
+	commands: Array<{ action: MappingAction; name: string }>;
 }
 
 /** Register exactly the given mappings (never called by default — S5's opt-in
@@ -207,6 +213,7 @@ export function registerMappings(
 		registered: { shortcuts: 0, commands: 0 },
 		skipped: [],
 		keys: [],
+		commands: [],
 	};
 	for (const raw of mappings) {
 		const parsed = parseMapping(raw);
@@ -229,6 +236,7 @@ export function registerMappings(
 				handler: () => run(mapping.action),
 			});
 			result.registered.commands += 1;
+			result.commands.push({ action: mapping.action, name: mapping.command });
 		}
 	}
 	return result;

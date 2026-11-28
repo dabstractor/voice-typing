@@ -208,3 +208,35 @@ test("keys is empty when nothing registers (empty list)", () => {
 	const res = registerMappings(pi, [], () => {});
 	assert.deepEqual(res.keys, []);
 });
+
+test("commands lists every parsed + registered command name (S3 staged tokens)", () => {
+	const pi = fakePi();
+	const res = registerMappings(
+		pi,
+		[
+			{ action: "stop", command: "vs" },
+			{ action: "cancel", shortcut: "alt+c", command: "vc" },
+		],
+		() => {},
+	);
+	assert.deepEqual(res.commands, [
+		{ action: "stop", name: "vs" },
+		{ action: "cancel", name: "vc" },
+	]);
+	assert.deepEqual(res.registered, { shortcuts: 1, commands: 2 });
+});
+
+test("commands is empty for skipped entries and shortcut-only mappings", () => {
+	const pi = fakePi();
+	const skipped = registerMappings(
+		pi,
+		[{ action: "stop", command: "voice-stop" } as Mapping], // built-in shadow → skipped
+		() => {},
+	);
+	assert.deepEqual(skipped.commands, []);
+	assert.equal(skipped.skipped.length, 1);
+
+	const shortcutOnly = registerMappings(pi, [{ action: "cancel", shortcut: "alt+c" }], () => {});
+	assert.deepEqual(shortcutOnly.commands, []);
+	assert.deepEqual(shortcutOnly.keys, [{ action: "cancel", key: "alt+c" }]);
+});

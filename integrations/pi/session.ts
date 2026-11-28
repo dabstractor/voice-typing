@@ -317,11 +317,13 @@ export function wireVoiceActions(
 		handler: handlerFor("start"),
 	});
 	pi.registerCommand("voice-stop", {
-		description: "voice-typing: stop dictation (drain + end the native session)",
+		description:
+			"voice-typing: stop dictation (drain + end the native session). Typed /voice-stop works from an EMPTY prompt while a session is live; with text in the draft use [stop] or a shortcut",
 		handler: handlerFor("stop"),
 	});
 	pi.registerCommand("voice-cancel", {
-		description: "voice-typing: cancel dictation (discard the pending utterance)",
+		description:
+			"voice-typing: cancel dictation (discard the pending utterance). Typed /voice-cancel works from an EMPTY prompt while a session is live; with text in the draft use [cancel] or a shortcut",
 		handler: handlerFor("cancel"),
 	});
 }
