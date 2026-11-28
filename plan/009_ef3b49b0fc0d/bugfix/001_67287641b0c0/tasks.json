@@ -59,7 +59,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "Lock the native owner route to the first physical frame (BUG-006)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/core.md identifies ControlServer._handle's per-iteration peek.\nINPUT: voice_typing/daemon.py ControlServer._handle, _dispatch and _native_handshake; voice_typing/editor_protocol.py FrameReader and its unread buffer.\nLOGIC: Freeze the route on physical frame one, including malformed/blank, bad UTF-8 and rejected oversized frames. Hand off only a parsed first-frame editor-start, preserving unread coalesced frames and existing handshake refusal behavior. A later editor-start gets one generic error and no reservation; subsequent generic commands still get replies. Preserve per-request command inspection independently of this decision, including editor-recover later in a generic connection. Prove normal first-frame start, pipelining, error/resync and status-after-denied-start on private sockets.\nMOCKING: tests/test_native_socket.py _build_env and tests/test_control_socket.py socket pattern with a fake host/daemon and tripwire desktop backend; no system daemon.\nOUTPUT: The generic route and its per-request command classification remain available for P1.M2.T1.S2; the verified first-frame native handshake is consumed by P1.M3.T1.S1.\nDOCS: [Mode A] Update ControlServer._handle/_dispatch protocol docstrings to describe route lock and later-start rejection; native client bytes and public invocations are unchanged.",

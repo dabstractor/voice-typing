@@ -809,3 +809,126 @@ def test_busy_reply_carries_no_native_content(env, caplog):
     }, ended
     assert c.recv() is None
     _assert_privacy(env, caplog, c.frames, final_texts=(FINAL_A,))
+
+
+# === 15. BUG-006: route lock — the FIRST PHYSICAL frame alone routes the connection ======
+#
+# BUG-006: _handle peeked cmd == 'editor-start' on EVERY loop iteration, so a generic
+# lockstep connection that LATER sent editor-start was silently converted into a native
+# owner session (mic reserved; its subsequent generic frames parsed as native requests ->
+# delivery_failed). The contract (PRD §4.8.1 B "first frame" + core.md): only a parsed
+# FIRST-frame editor-start hands off — and eligibility is consumed by the first PHYSICAL
+# frame (blank/malformed/invalid-UTF-8/oversized all burn it), while per-request command
+# classification (editor-recover's bounded reply) stays available on generic connections.
+# Hermetic: private socket via _build_env; tripwire backend; NO system daemon, no arm.
+
+
+def _generic_conn(env) -> Client:
+    c = Client(env.path)
+    c.send({"cmd": "status"})
+    assert c.recv()["ok"] is True
+    return c
+
+
+def test_later_editor_start_on_generic_connection_is_rejected_and_stays_generic(env):
+    """BUG-006 repro: status first, then a well-formed editor-start on the SAME generic
+    connection — exactly ONE generic unknown-command reply, NO reservation, no native end
+    recorded, and the connection keeps serving generic requests."""
+    c = _generic_conn(env)
+    c.send({"cmd": "editor-start", "version": 1, "id": SID, "context": ""})
+    reply = c.recv()
+    assert reply.get("ok") is False, reply
+    assert "editor-start" in reply.get("error", ""), reply
+    assert _until(lambda: len(env.sessions) == 0, timeout=2.0)
+    assert env.d.native_last_end() is None  # an owner session never even started...
+    c.send({"cmd": "status"})
+    assert c.recv()["ok"] is True  # ...so the connection stays generic and serving
+    c.close()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"\n",                                  # blank first frame (BUG-005 reply path)
+        b"not json\n",                          # malformed JSON
+        b"\xff\xfe\n",                          # invalid UTF-8 (strict decode)
+        b"x" * (32 * 1024 + 8) + b"\n",         # oversized -> reply + reader resync
+    ],
+    ids=["blank", "malformed", "bad-utf8", "oversized"],
+)
+def test_first_physical_frame_consumes_eligibility(env, raw):
+    """Eligibility is consumed by the first PHYSICAL frame — not the first valid JSON.
+    A client cannot burn blank/malformed/bad-UTF-8/oversized frames to keep a later
+    editor-start eligible: each variant replies (its documented error) and the follow-up
+    well-formed editor-start gets the generic unknown-command reply, never a reservation."""
+    c = Client(env.path)
+    c.send_raw(raw)
+    first = c.recv()  # every consumed physical frame gets its ONE documented reply
+    assert first.get("ok") is False, first
+    c.send({"cmd": "editor-start", "version": 1, "id": SID, "context": ""})
+    reply = c.recv()
+    assert reply.get("ok") is False and "editor-start" in reply.get("error", ""), reply
+    assert _until(lambda: len(env.sessions) == 0, timeout=2.0)
+    assert env.d.native_last_end() is None
+    c.close()
+
+
+def test_first_frame_start_hands_off_with_coalesced_bytes(tmp_path, monkeypatch):
+    """PRESERVATION: a FIRST-frame editor-start still hands off — and bytes coalesced past
+    its newline (a pipelined stop) survive via reader.unread and are consumed by the owner
+    pump (ended{stopped}, the section-11 STARTING semantics — deterministic under a gated
+    host). The handoff seam this bugfix must not disturb."""
+    gate = threading.Event()
+    e = _build_env(tmp_path, monkeypatch, host_cls=lambda *a, **k: _GatedHost(*a, gate=gate, **k))
+    try:
+        c = Client(e.path)
+        start = {"cmd": "editor-start", "version": 1, "id": SID, "context": ""}
+        stop = {"cmd": "stop", "id": SID}
+        c.send_raw((json.dumps(start) + "\n" + json.dumps(stop) + "\n").encode("utf-8"))
+        assert c.recv() == {"event": "starting", "id": SID}
+        ended = c.expect()  # the pipelined stop, consumed from reader.unread by the pump
+        assert ended == {
+            "event": "ended",
+            "id": SID,
+            "reason": "stopped",
+            "recoverable": False,
+        }, ended
+        assert c.recv() is None  # EOF after ended
+        state = e.d.native_last_end()
+        assert state is not None and state.cause == "stop-during-start", state
+        gate.set()  # release the worker: its revalidate must lose quietly
+        assert _until(lambda: len(e.sessions) == 0, timeout=5.0)
+    finally:
+        gate.set()
+        e.srv.stop()
+        _until(lambda: len(e.sessions) == 0)
+
+
+def test_editor_recover_after_denied_start_uses_generic_bounded_path(env):
+    """Per-request classification is independent of the route lock: editor-recover on a
+    generic connection — including one that just had a later start denied — takes the
+    generic bounded reply path (not_found on the empty fake store), never an owner takeover."""
+    c = _generic_conn(env)
+    c.send({"cmd": "editor-start", "version": 1, "id": SID, "context": ""})
+    assert c.recv().get("ok") is False  # the denied later start (BUG-006 fix)
+    c.send({"cmd": "editor-recover", "id": SID})
+    reply = c.recv()
+    assert reply.get("ok") is False and reply.get("error") == "not_found", reply
+    assert _until(lambda: len(env.sessions) == 0, timeout=2.0)
+    c.close()
+
+
+def test_no_arm_or_desktop_side_effect_in_generic_cases(env):
+    """Tripwire: none of the generic-route cases (later start denied / eligibility burned /
+    recover) may arm the mic, load the recorder host, or touch the typing backend."""
+    c = _generic_conn(env)
+    c.send({"cmd": "editor-start", "version": 1, "id": SID, "context": ""})
+    c.recv()
+    c.send_raw(b"not json\n")
+    c.recv()
+    c.send({"cmd": "editor-recover", "id": SID})
+    c.recv()
+    assert env.be.typed == []  # tripwire typing backend: zero calls
+    assert env.d._host is None  # the recorder host was never even loaded (no spawn)
+    assert env.d.is_listening() is False
+    c.close()

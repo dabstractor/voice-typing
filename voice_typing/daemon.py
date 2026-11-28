@@ -4985,6 +4985,14 @@ class ControlServer:
         EOF and returns here only to close. Every other first frame — including native cmds
         like stop/ping from a voicectl-style client — keeps the generic behaviour verbatim.
 
+        BUG-006 route lock: "first frame" means the first PHYSICAL frame — a blank, malformed,
+        invalid-UTF-8, or oversized-and-resynced first frame CONSUMES the routing eligibility
+        (one documented error reply each, loop continues). A LATER editor-start on a generic
+        connection is NEVER converted: it falls to _dispatch and gets exactly ONE generic
+        unknown-command error reply, no reservation, and the connection keeps serving. The
+        per-request peek below stays per-iteration regardless (editor-recover's bounded reply
+        classification is independent of the route lock).
+
         EVERY request line — including empty/whitespace-only ones (BUG-005) — gets exactly one
         response line: an empty line is just malformed JSON, and silence would hang a client
         forever on this timeout-less socket (the exact AGENTS.md wedge-hazard class).
@@ -5006,6 +5014,7 @@ class ControlServer:
         wfile = None
         try:
             wfile = conn.makefile("wb")  # binary: encode_line() emits BYTES (one JSON line each)
+            first_frame = True  # BUG-006: route eligibility — consumed by the FIRST PHYSICAL frame
             while True:
                 try:
                     raw = reader.read_frame_bytes()
@@ -5016,6 +5025,9 @@ class ControlServer:
                             wfile.flush()
                         break  # clean EOF: client closed — done
                     if fe.reason == "frame-too-large":
+                        first_frame = False  # the runaway frame is a CONSUMED physical frame:
+                        # eligibility is spent on it too (a client cannot burn oversized frames
+                        # to keep a later editor-start eligible — same route-lock rule).
                         text = f"frame too large (max {MAX_FRAME_BYTES} bytes)"
                     else:  # "io": recv failed — nothing more to read
                         break
@@ -5025,12 +5037,20 @@ class ControlServer:
                 try:
                     line = raw.decode("utf-8")  # strict; never errors="replace"
                 except UnicodeDecodeError:
+                    first_frame = False  # undecodable bytes still consume eligibility (BUG-006)
                     wfile.write(encode_line({"ok": False, "error": "invalid UTF-8 frame"}))
                     wfile.flush()
                     continue
                 # No empty-line special case (BUG-005): "" falls through to _dispatch,
                 # where json.loads("") raises ValueError -> the standard malformed-JSON
                 # error reply. One response line per request line, no exceptions.
+                is_first = first_frame  # THIS iteration's route eligibility...
+                first_frame = False  # ...consumed by this physical frame (blank/malformed
+                # included — BUG-006: eligibility is spent on the first PHYSICAL frame, not
+                # the first valid JSON). ONLY a first-frame editor-start routes to the owner
+                # path; any LATER editor-start falls to _dispatch below and gets the ONE
+                # generic unknown-command reply with no reservation — the connection stays
+                # generic and keeps serving (status etc. still answer).
                 stripped = line.strip()
                 # P1.M1.T4.S7 NATIVE HANDOFF: the FIRST frame alone decides the route.
                 # ONLY a first frame whose parsed object has cmd == 'editor-start' turns
@@ -5045,7 +5065,7 @@ class ControlServer:
                     peek = json.loads(stripped)
                 except ValueError:
                     peek = None
-                if (isinstance(peek, dict) and peek.get("cmd") == "editor-start"
+                if (is_first and isinstance(peek, dict) and peek.get("cmd") == "editor-start"
                         and callable(getattr(self._daemon, "reserve_native", None))):
                     if wfile is not None:  # release the makefile dup BEFORE the pump dups conn
                         try:
@@ -5144,8 +5164,10 @@ class ControlServer:
     def _dispatch(self, line: str) -> dict:
         """Parse one request line -> dispatch cmd -> response dict. Never raises (robustness).
 
-        P1.M1.T4.S7: unchanged for ordinary clients — editor-start NEVER reaches here (the
-        _handle first-frame detection routes it to the native owner path first), and the
+        P1.M1.T4.S7: unchanged for ordinary clients. Since BUG-006's route lock, a NON-FIRST
+        editor-start DOES reach here (the _handle first-physical-frame rule routes only a
+        first-frame start to the native owner path) and lands on the unknown-command reply
+        below — one generic error, no reservation, the connection stays generic. The
         start/toggle/cancel busy branches (P1.M1.T3.S4) are what a second client sees while
         a native owner holds the mic."""
         try:
