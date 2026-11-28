@@ -42,6 +42,9 @@ timeout 120 "$NVIM" --headless -u NONE -i NONE -n -S tests/splice_test.lua || st
 echo "== Level 2d: UI tripwire suite (P1.M2.T2.S5) =="
 timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/ui_test.lua || status=1
 
+echo "== Level 2e: actions controller suite (P1.M3.T2.S1) =="
+timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/actions_test.lua || status=1
+
 echo "== Level 3: real pipe suite =="
 SOCK="$PWD/tests/.pipe_test.sock"
 rm -f "$SOCK"

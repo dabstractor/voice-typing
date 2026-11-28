@@ -209,14 +209,14 @@
               "type": "Task",
               "id": "P1.M3.T2",
               "title": "Ship the Neovim native action and setup surface",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Compose existing Lua building blocks into a usable, independently installable adapter with one verified undoable edit per offer and no default key ownership.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T2.S1",
                   "title": "Compose Neovim actions with target pinning, verified splice and teardown (BUG-004)",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S2"
@@ -234,7 +234,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T2.S2",
                   "title": "Expose Neovim setup, Lua actions, command and opt-in plugs (BUG-004)",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T2.S1"
@@ -262,7 +262,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T3.S1",
                   "title": "Remove Pi production smoke telemetry and idle socket traffic (BUG-008)",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "RESEARCH NOTE: plan/009_ef3b49b0fc0d/bugfix/001_67287641b0c0/architecture/adapters.md; tests/pi_wrapper_smoke.py currently requires the unwanted key/change frames and startup/reload connection.\nINPUT: integrations/pi/index.ts mount/session_start/session_shutdown hooks, session.ts lazy native client, runtime.ts SocketPeerRuntime and xdgControlSocketPath, test/wrapper.test.ts and test/mock-peer.mjs.\nLOGIC: Remove production runtime state, exists/connect/write/close paths and telemetry observer assignments; leave TargetGuard's real hooks, native lazy dial and indicator/mount/reload behavior intact. Keep reusable smoke doubles test-only. Migrate PTY smoke and mounted-wrapper checks to prove normal typing is preserved, no connection/frames on start/reload or ordinary input, and exactly one native connection on an eligible Start with shutdown cleanup. Do not merely delete the tests that depended on telemetry.\nMOCKING: Counting AF_UNIX fake peer on isolated XDG path and controlled Pi session; no live daemon, keyboard or desktop.\nOUTPUT: Telemetry-free editor mount and lifecycle with active guard hooks and lazy native Start, the input wiring base for P1.M3.T3.S2.\nDOCS: [Mode A] Update integrations/pi/README.md mounted wrapper lifecycle/runtime and smoke sections to distinguish test-only runtime from the one production native connection.",

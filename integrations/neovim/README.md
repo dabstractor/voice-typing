@@ -184,6 +184,23 @@ its own verified edit (the own edit advanced the tick).
 + 1 guarded real-runtime case) alongside S1's suites; Level 1's loadfile glob covers the
 new modules automatically.
 
+**Controller wiring (`actions.lua`, P1.M3.T2.S1).** `actions.new(deps)` composes the libraries into
+one generation at a time: `start()` pins FIRST via `target.pin_target` (eligibility + the context
+seed unless `send_context=false`) and refuses with the exact reason BEFORE any network I/O — no
+client exists on a refusal; on a successful pin a FRESH `client` + `TargetGuard` are created for that
+generation on `init.socket_path()`'s canonical socket and `client:start(seed)` is called. The guard's
+`deps.client` closure resolves only its own generation. `stop` is `client:stop()` alone — the target
+stays pinned so the daemon's drain offer still verifies + ACKs; `cancel` marks the generation
+closing, detaches the guard FIRST, then writes ONE cancel; `lost` is `guard:revoke("user")` (the
+guard's own observers take the same path) — one terminal frame per generation, and `cancel` after a
+guard-initiated revoke is a no-op. Release is `guard:detach()` (never `revoke`, which writes a lost
+frame), exactly once on `ended` / loss / error / `close()`. Statusline callbacks, the controller's
+handlers and user `callbacks` (`on_start`/`on_end`/`on_loss`/`on_error`/`on_refused`) are fanned out
+explicitly per callback — never `tbl_extend`ed. Warnings are conditional (a `voicectl recover <id>`
+hint only when an offer was seen; never the transcript). No fallback, retry or resume: a second
+`start()` on a live generation refuses. The public `setup()`/`:VoiceTyping`/`<Plug>` surface is the
+next task (P1.M3.T2.S2) — `actions.new()` is internal until then.
+
 ## Splice verification — one byte-exact, undoable final (P1.M2.T2.S3)
 
 Every final offer is delivered by `lua/voice_typing/splice.lua:apply(guard, client,
@@ -250,6 +267,13 @@ world, including the call ORDER (undo boundary → set_text → caret inside the
 own-mutation bracket; read-back → advance → ack after it) and the failure matrix.
 Honest scope note: the PTY proof is MECHANISM evidence for the Undo law; the
 editor qualification is T10c's (P1.M2.T3.S3).
+
+**Splice ownership.** `splice.apply` has exactly ONE production caller: the `on_offer` callback
+built by `actions.lua` for each generation. It runs in the client's scheduled turn, re-checks its own
+generation (`cur == rec`, state `active`) and the guard's liveness, then delegates — `apply` alone
+verifies (text / caret / changedtick inside the own-mutation bracket) and ACKs, exactly once, last.
+The controller never edits, pads or acknowledges on its own; a stale closure retained across a
+restart never splices against the next client.
 
 ## UI pieces adapted from whisper.nvim (P1.M2.T2.S5) [Mode A]
 
