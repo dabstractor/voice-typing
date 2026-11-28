@@ -38,6 +38,28 @@ Verified on this machine (2026-11, isolated-PTY smoke `tests/pi_wrapper_smoke.py
 
 ## Mounted wrapper API
 
+### State indicator (P1.M2.T1.S6)
+
+While dictation is active the prompt's top border is tinted and carries a
+right-aligned state label (render-only decoration — no keys are consumed, the
+draft is never read or written by the indicator; the mechanics are Adapted from
+pi-voice-stt — see Attribution):
+
+| Session event | Border | Label |
+|---|---|---|
+| Start sent | accent tint | `•  Starting…` spinner (120 ms/frame) |
+| daemon `listening` | red tint | `● Listening` / `○ Listening` blink (480 ms) |
+| Stop sent / daemon `finishing` | orange tint | `•  Finishing` spinner |
+| Cancel sent | cleared immediately (before the cancel frame is written) | none |
+| ended / target lost / rejected | cleared | none |
+| session shutdown | cleared, timer disposed | none |
+
+Cancel acknowledges with ONE transcript-free info line (or one info line when
+nothing is running — never an error); end/loss notices warn exactly when the
+user must act (target lost, disconnect, timeout, delivery/load failure,
+shutdown) and stay info for clean endings. Recognition text never appears in
+any notice.
+
 **Composition contract** (docs/extensions.md:3165-3173; the orphan-editor rule):
 
 ```ts
@@ -178,7 +200,7 @@ never resends.
 
 ```bash
 cd integrations/pi
-timeout 180 npm test            # shared vectors + client laws + S1 wrapper/smoke + real-socket smoke + S3 target/guard
+timeout 180 npm test            # shared vectors + client laws + S1 wrapper/smoke + real-socket smoke + S3 target/guard + S4 splice + S6 UI (indicator/mappings/tripwire)
 timeout 120 npx tsc --noEmit -p .   # the type gate
 ```
 
@@ -268,4 +290,33 @@ whole-buffer setter throws), `test/splice.test.ts` (the full contract
 matrix). session.ts's `onOffer` routes through `applySplice` with the live
 guard, the bound client ack, `ctx.ui.notify` warnings and the mounted
 editor's `tui.requestRender()`; Start/Stop/cancel paths are untouched.
+
+## Attribution (P1.M2.T1.S6)
+
+The prompt-border indicator, the validated shortcut/command mapping pattern and
+the cancel-feedback shape are adapted from the MIT-licensed reference
+[pi-voice-stt](https://github.com/cgarrot/pi-voice-stt) (commit `1e134b9`,
+v0.11.0). The full notice, the borrowed-vs-adapted-vs-not-adopted table and the
+deliberate do-not-adopt list live in
+[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md); every adapted source file
+carries the header notice. The reference checkout is a development reference
+only — it is not required at install or runtime, and no code path reads it.
+
+Borrowed nearly verbatim: the border-tint state colors (accent/red/orange), the
+4-frame spinner, the blinking listening dot, the 120 ms animation tick, the
+registerShortcut/registerCommand shapes, and the cancel-then-confirm feedback
+pattern. Adapted: our three PRD states, the render-only decorator seam on the
+existing border row (the reference re-renders the whole first line), validated
+keybinds against pi 1.7.0's documented grammar, strictly opt-in registration
+(nothing registered by default), and the transcript-free wording law.
+Deliberately not adopted: audio capture, transcription providers, Enter-to-send
+/ Escape-to-cancel key interception, live-partial rendering, i18n/profiles, and
+any timer-driven insertion.
+
+S5 may adopt `src/ui/mappings.ts` `registerMappings` for its opt-in mapping
+seam (validated `{action, shortcut?, command?, description?}` descriptors; the
+slash-command hazard is baked into every command description). The mapping
+validator accepts exactly pi 1.7.0's documented key syntax (see
+pi-voice-stt's `src/utils/keybind.ts` for the reference this replaces, and
+`docs/keybindings.md` for the grammar).
 

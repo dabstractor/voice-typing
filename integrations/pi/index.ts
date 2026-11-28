@@ -19,6 +19,8 @@ import type {
 import type { Editor, EditorComponent, EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { VoiceEditor, type VoiceAction } from "./editor.ts";
 import { SocketPeerRuntime, xdgControlSocketPath, type EditorRuntime } from "./runtime.ts";
+import { createIndicator, type IndicatorTimers } from "./src/ui/indicator.ts";
+import { onSessionState, resetSessionStateForTest, type SessionUiState } from "./src/ui/session-state.ts";
 import {
 	currentVoiceClient,
 	ensureVoiceClient,
@@ -47,7 +49,23 @@ const state = {
 	runtime: null as EditorRuntime | null,
 	factory: null as EditorFactory | null,
 	notifiedMounted: false,
+	// P1.M2.T1.S6: ONE indicator + state subscription per mount wave (disposed in
+	// session_shutdown; the module-level state survives the wave swap).
+	indicator: null as ReturnType<typeof createIndicator> | null,
+	unsubscribe: null as (() => void) | null,
 };
+
+/** Test-only timer seam for the indicator (undefined ⇒ the global timers). Injected
+ * BEFORE the session_start wave that mounts the editor (the factory reads it). */
+let indicatorTimers: IndicatorTimers | undefined;
+export function setIndicatorTimersForTest(timers: IndicatorTimers | undefined): void {
+	indicatorTimers = timers;
+}
+
+/** True when the UI state maps onto an indicator phase (ended/idle clear it). */
+function isIndicatorPhase(s: SessionUiState): s is "starting" | "listening" | "finishing" {
+	return s === "starting" || s === "listening" || s === "finishing";
+}
 
 /** Test-only: reset module ownership state (hermetic unit tests import this module fresh
  * per process, so this only matters for multi-scenario runs). */
@@ -59,6 +77,12 @@ export function resetStateForTest(): void {
 	state.factory = null;
 	state.notifiedMounted = false;
 	releaseVoiceClient(); // P1.M2.T1.S2: the module-level client must not leak across tests
+	// P1.M2.T1.S6: the indicator + state registry must not leak across tests either.
+	state.indicator?.dispose();
+	state.indicator = null;
+	state.unsubscribe?.();
+	state.unsubscribe = null;
+	resetSessionStateForTest();
 }
 
 function invokeAction(
@@ -81,6 +105,24 @@ function mountEditor(ctx: ExtensionContext): void {
 			base: base as Editor | undefined,
 		});
 		state.mounted = editor;
+		// P1.M2.T1.S6: the state indicator lives HERE (the factory is where the TUI +
+		// app theme are reachable) — created once per mount wave, subscribed to the
+		// session-state registry, disposed in session_shutdown. The label/tint render
+		// with the APP's Theme (ctx.ui.theme — pi-tui's EditorTheme has no fg); the
+		// timer only requestRender()s (tripwire-enforced).
+		const uiTheme = ctx.ui.theme;
+		const indicator = createIndicator({
+			requestRender: () => tui.requestRender(),
+			timers: indicatorTimers,
+		});
+		editor.voiceDecorator = {
+			label: () => indicator.label(uiTheme),
+			borderColor: (fallback) => indicator.borderColor(uiTheme, fallback),
+		};
+		state.indicator = indicator;
+		state.unsubscribe = onSessionState((s) =>
+			indicator.setPhase(isIndicatorPhase(s) ? s : null),
+		);
 		// P1.M2.T1.S4: the verified splice's render refresh — the factory closure
 		// is where the TUI instance lives (ctx invalidate() is a no-op after
 		// programmatic edits; tui.requestRender() is the proven surface).
@@ -180,7 +222,13 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 		const rt = state.runtime;
 		state.runtime = null;
 		rt?.close();
-		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (revokes the pinned target: shutdown)
+		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (revokes the pinned target: shutdown; P1.M2.T1.S6: state → idle)
+		// P1.M2.T1.S6: this wave's indicator is disposed — timer stopped, no further
+		// requestRender, no lingering tint; the state subscription is cancelled.
+		state.indicator?.dispose();
+		state.indicator = null;
+		state.unsubscribe?.();
+		state.unsubscribe = null;
 		state.mounted = null;
 		setTargetGuardFactory(null); // P1.M2.T1.S3: this wave's target factory is gone
 		setSpliceRender(null); // P1.M2.T1.S4: this wave's render surface is gone
@@ -196,4 +244,6 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 	wireVoiceActions(pi);
 	// No registerShortcut mappings by default: shortcuts are opt-in and user-chosen (S5
 	// ships the installer choices). Adding one here would claim keys other extensions use.
+	// P1.M2.T1.S6: the validated opt-in helper is src/ui/mappings.ts registerMappings
+	// (parseKeybind/parseMapping + the slash-command hazard) — still NOT called here.
 }

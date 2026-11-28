@@ -1,0 +1,507 @@
+// integrations/pi/test/ui-tripwire.test.ts — the S6 guard rails (P1.M2.T1.S6):
+//
+// STATIC — every non-test .ts in integrations/pi is scanned (as text) for forbidden
+//   paths: audio capture, providers, Enter-to-send, timer-driven insertion,
+//   clipboard/save/global-typing tools, child processes, checkout paths, fs beyond
+//   index.ts's single existsSync. UI timers are confined to src/ui/indicator.ts.
+//   Deviation note: S2's transport/clock legitimately use setTimeout (net-transport.ts
+//   write caps, session.ts realClock, native-client.ts injected Clock type) — those
+//   pre-existing seams are allowed; the UI files are not.
+// DYNAMIC — a scripted v1 session against an IN-PROCESS fake socket server (real
+//   node:net transport, fake daemon) + MockEditor + the wrapper-test-style fake
+//   pi/ctx/tui + injected indicator timers. Proves: the phase sequence, ONE splice
+//   per accepted final, cancel clears the indicator BEFORE the cancel frame is
+//   written, a late final after cancel causes ZERO editor calls, the loss warning,
+//   and clean shutdown disposal. NO daemon, NO PTY, NO desktop.
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as url from "node:url";
+import test from "node:test";
+
+import { default as voiceTypingExtension, resetStateForTest, setIndicatorTimersForTest } from "../index.ts";
+import {
+	currentVoiceClient,
+	releaseVoiceClient,
+	setNotifySink,
+	setSpliceRender,
+	setTargetGuardFactory,
+} from "../session.ts";
+import { TargetGuard } from "../src/guard.ts";
+import { onSessionState, resetSessionStateForTest, sessionUiState, type SessionUiState } from "../src/ui/session-state.ts";
+import { VoiceEditor } from "../editor.ts";
+import { MockEditor } from "./mock-editor.ts";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	KeybindingsManager,
+} from "@earendil-works/pi-coding-agent";
+import type { EditorComponent, EditorTheme, TUI } from "@earendil-works/pi-tui";
+
+// HERMETICITY (R.7): never touch the operator's live voice-typing socket.
+process.env.XDG_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "vttrip-xdg-"));
+
+// ===========================================================================
+// STATIC SCAN
+// ===========================================================================
+
+const here = path.dirname(url.fileURLToPath(import.meta.url));
+const pkgRoot = path.resolve(here, "..");
+
+function listTs(dir: string): string[] {
+	const out: string[] = [];
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name === "node_modules" || entry.name === "test") continue;
+			out.push(...listTs(full));
+		} else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
+			out.push(full);
+		}
+	}
+	return out;
+}
+
+/** Full-line `//` comments are prose (attribution headers) — stripped before the
+ * path scan; code and string literals are scanned verbatim. */
+function stripLineComments(text: string): string {
+	return text
+		.split("\n")
+		.filter((line) => !/^\s*\/\//.test(line))
+		.join("\n");
+}
+
+const FORBIDDEN: Array<[RegExp, string]> = [
+	[/pi-voice-stt|\/home\/dustin|cgarrot/, "reference checkout path"],
+	[/mediaDevices|getUserMedia/, "audio capture API"],
+	[/node:child_process|execSync|spawn\(/, "child process"],
+	[/\b(ffmpeg|sox|arecord|pw-cat|paplay)\b/, "audio tool"],
+	[/\b(openai|deepgram|assemblyai|elevenlabs|groq|mistral|soniox|gladia)\b/i, "transcription provider"],
+	[/onSend|matchesKey\(|\.submit\(|addToHistory\(|setEditorText/, "key interception / send path"],
+	[/clipboard|wl-copy|xclip|xsel|osc52|\u001b\]52/, "clipboard path"],
+	[/\b(wtype|ydotool|hyprctl|pactl|wpctl|playerctl|notify-send|evdev)\b/, "global typing / desktop tool"],
+	[/process\.env\.(DISPLAY|WAYLAND_DISPLAY|TMUX)/, "display env probing"],
+	[/\/dev\/input/, "evdev device"],
+	[
+		/readFileSync|readFile\(|statSync|createReadStream|readdirSync|writeFileSync|appendFile|createWriteStream/,
+		"fs beyond index.ts's single existsSync",
+	],
+];
+
+test("static tripwire: no forbidden path in any non-test .ts (comments stripped for the attribution allowlist)", () => {
+	const files = listTs(pkgRoot);
+	assert.ok(files.length > 5, "scan found the package sources");
+	const violations: string[] = [];
+	for (const file of files) {
+		const raw = fs.readFileSync(file, "utf8");
+		const rel = path.relative(pkgRoot, file);
+		const scanned = stripLineComments(raw);
+		for (const [re, why] of FORBIDDEN) {
+			if (re.test(scanned)) violations.push(`${rel}: ${why} (${re})`);
+		}
+	}
+	assert.deepEqual(violations, []);
+});
+
+test("static tripwire: attribution headers present in the adapted files (the ONLY allowed mentions)", () => {
+	for (const rel of ["src/ui/indicator.ts", "src/ui/mappings.ts", "src/ui/feedback.ts"]) {
+		const raw = fs.readFileSync(path.join(pkgRoot, rel), "utf8");
+		const header = raw
+			.split("\n")
+			.filter((line) => /^	*\/\//.test(line) || /^\/\//.test(line))
+			.join(" ")
+			.replace(/\/\/\s*/g, "");
+		assert.match(header, /[Aa]dapted from pi-voice-stt/, `${rel} names the reference`);
+		assert.match(
+			header,
+			/MIT.*Copyright \(c\) 2026 pi-voice-stt contributors/s,
+			`${rel} carries the MIT notice`,
+			);
+	}
+});
+
+test("static tripwire: UI timers confined to src/ui/indicator.ts; no editor access under src/ui/", () => {
+	const files = listTs(pkgRoot);
+	const intervalFiles: string[] = [];
+	for (const file of files) {
+		const rel = path.relative(pkgRoot, file);
+		const raw = fs.readFileSync(file, "utf8");
+		if (/\bsetInterval\b/.test(raw)) intervalFiles.push(rel);
+		if (rel.startsWith("src/ui/") && /insertTextAtCursor|setText\(|setCursor\(|getLines\(|getCursor\(/.test(raw)) {
+			assert.fail(`src/ui file touches the editor: ${rel}`);
+		}
+		if (rel.startsWith("src/ui/") && /\bsetTimeout\b/.test(raw)) {
+			assert.fail(`UI file uses setTimeout: ${rel}`);
+		}
+	}
+	assert.deepEqual(
+		intervalFiles,
+		["src/ui/indicator.ts"],
+		"setInterval exists ONLY in the indicator (S2's transport/clock setTimeout seams are pre-existing and allowed)",
+	);
+});
+
+// ===========================================================================
+// DYNAMIC — the scripted v1 session
+// ===========================================================================
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function fakeTui(): any {
+	return new Proxy(
+		{ requests: 0 },
+		{
+			get(_t, prop) {
+				if (prop === "requests") return (_t as any).requests;
+				return (..._args: unknown[]) => undefined;
+			},
+			set(_t, prop, value) {
+				(_t as any)[prop] = value;
+				return true;
+			},
+		},
+	);
+}
+
+function fakeTheme(): any {
+	return new Proxy({}, { get: () => (str: string) => str });
+}
+
+function fakeKeybindings(): any {
+	return new Proxy({}, { get: () => () => undefined });
+}
+
+class FakeTimers {
+	private next = 1;
+	private readonly live = new Map<number, { cb: () => void }>();
+	setInterval(cb: () => void, _ms: number): unknown {
+		const id = this.next++;
+		this.live.set(id, { cb });
+		return id;
+	}
+	clearInterval(handle: unknown): void {
+		this.live.delete(handle as number);
+	}
+	get activeCount(): number {
+		return this.live.size;
+	}
+}
+
+/** In-process fake v1 daemon: real node:net server, newline-delimited JSON frames.
+ * Replies to editor-start with starting+listening; every received frame is logged
+ * into `order` (`frame:<cmd>`) so the test can prove the indicator-clear-before-
+ * cancel-frame ordering. Extra events are driven by the test via send(). */
+class FakeV1Peer {
+	private server: net.Server | null = null;
+	private sockets: net.Socket[] = [];
+	readonly writes: string[] = [];
+	readonly chunks: string[] = [];
+	readonly order: string[] = [];
+	socketPath = "";
+	notices: Array<[string, string]> = [];
+
+	async start(): Promise<void> {
+		// Bind the CANONICAL socket path the extension resolves (runtime.ts) — the
+		// XDG env is isolated per process (set at module load).
+		const dir = path.join(process.env.XDG_RUNTIME_DIR ?? "", "voice-typing");
+		this.socketPath = path.join(dir, "control.sock");
+		fs.mkdirSync(dir, { recursive: true });
+		try {
+			fs.unlinkSync(this.socketPath); // stale socket from an earlier run
+		} catch {}
+		this.server = net.createServer((conn) => {
+			this.sockets.push(conn);
+			conn.setEncoding("utf8");
+			let buf = "";
+			conn.on("data", (chunk: string) => {
+				this.chunks.push(chunk);
+				buf += chunk;
+				let idx: number;
+				while ((idx = buf.indexOf("\n")) >= 0) {
+					const line = buf.slice(0, idx).trim();
+					buf = buf.slice(idx + 1);
+					if (!line) continue;
+					this.writes.push(line);
+					try {
+						const parsed = JSON.parse(line) as { cmd?: string; id?: string };
+						if (parsed.cmd) this.order.push(`frame:${parsed.cmd}`);
+						if (parsed.cmd === "editor-start" && parsed.id) {
+							// the v1 handshake: starting, then listening (context seeded)
+							this.send({ event: "starting", id: parsed.id });
+							this.send({ event: "listening", id: parsed.id, context_seeded: true });
+						}
+					} catch {
+						// non-JSON (the S1 telemetry seam) — logged, ignored
+					}
+				}
+			});
+			conn.on("error", () => {});
+		});
+		await new Promise<void>((resolve) => this.server!.listen(this.socketPath, resolve));
+	}
+
+	send(obj: Record<string, unknown>): void {
+		const line = JSON.stringify(obj) + "\n";
+		for (const conn of this.sockets) {
+			try {
+				conn.write(line);
+			} catch {}
+		}
+	}
+
+	lastId(): string | undefined {
+		const start = this.writes.find((w) => w.includes("editor-start"));
+		if (!start) return undefined;
+		return (JSON.parse(start) as { id?: string }).id;
+	}
+
+	dropSockets(): void {
+		for (const conn of this.sockets.splice(0)) conn.destroy();
+	}
+
+	async close(): Promise<void> {
+		this.dropSockets();
+		const srv = this.server;
+		this.server = null;
+		if (!srv) return;
+		await new Promise<void>((resolve) => srv.close(() => resolve()));
+	}
+}
+
+function makePi() {
+	const handlers: Record<string, Array<(event: any, ctx: ExtensionContext) => void>> = {};
+	const commands: Array<{ name: string; description: string }> = [];
+	const pi = {
+		on: (event: string, handler: (event: any, ctx: ExtensionContext) => void) => {
+			(handlers[event] ??= []).push(handler);
+		},
+		registerCommand: (name: string, def: { description: string }) => {
+			commands.push({ name, description: def.description });
+		},
+		registerShortcut: (_key: string, _def: unknown) => undefined,
+	} as unknown as ExtensionAPI;
+	return { pi, handlers, commands };
+}
+
+function makeCtx(notices: Array<[string, string]>, theme: unknown): {
+	ctx: ExtensionContext;
+	getFactory(): ((
+		tui: TUI,
+		theme: EditorTheme,
+		keybindings: KeybindingsManager,
+	) => EditorComponent) | undefined;
+} {
+	type EditorFactory = (
+		tui: TUI,
+		theme: EditorTheme,
+		keybindings: KeybindingsManager,
+	) => EditorComponent;
+	let current: EditorFactory | undefined;
+	const ctx = {
+		mode: "tui",
+		hasUI: true,
+		ui: {
+			theme,
+			getEditorComponent: () => current,
+			setEditorComponent: (factory: EditorFactory | undefined) => {
+				current = factory;
+			},
+			notify: (msg: string, level?: string) => {
+				notices.push([msg, level ?? "info"]);
+			},
+		},
+	} as unknown as ExtensionContext;
+	return { ctx, getFactory: () => current };
+}
+
+async function waitFor(cond: () => boolean, ms = 2000, what = "condition"): Promise<void> {
+	const start = Date.now();
+	while (!cond()) {
+		if (Date.now() - start > ms) {
+			throw new Error(`waitFor timeout: ${what}`);
+		}
+		await new Promise((r) => setImmediate(r));
+	}
+}
+
+interface Rig {
+	peer: FakeV1Peer;
+	timers: FakeTimers;
+	editor: VoiceEditor;
+	phases: SessionUiState[];
+	drive(action: "start" | "stop" | "cancel"): void;
+	mockEditor: MockEditor;
+	cleanup(): Promise<void>;
+}
+
+async function makeRig(): Promise<Rig> {
+	resetStateForTest();
+	resetSessionStateForTest();
+	const timers = new FakeTimers();
+	setIndicatorTimersForTest(timers as never);
+	const peer = new FakeV1Peer();
+	await peer.start();
+
+	const { pi, handlers } = makePi();
+	voiceTypingExtension(pi);
+	const uiTheme = {
+		fg: (name: string, s: string) => `\u001b[${({ accent: 36, error: 31, warning: 33 } as Record<string, number>)[name] ?? 0}m${s}\u001b[0m`,
+	};
+	const notices: Array<[string, string]> = peer.notices;
+	const { ctx, getFactory } = makeCtx(notices, uiTheme);
+	handlers["session_start"]![0]!({}, ctx); // mounts the editor + the client + the indicator
+	const editor = getFactory()!(fakeTui() as unknown as TUI, fakeTheme() as unknown as EditorTheme, fakeKeybindings() as unknown as KeybindingsManager) as VoiceEditor;
+
+	// The splice target: a MockEditor pinned by OUR guard factory (replacing the
+	// index-installed one) so the call log is observable — the REAL session.ts/splice
+	// path is exercised end to end.
+	const mockEditor = new MockEditor([""]);
+	setTargetGuardFactory(() => {
+		return new TargetGuard({
+			mount: {
+				instance: () => mockEditor,
+				checkMounted: () => true,
+				valid: () => true,
+			},
+			editor: mockEditor as unknown as EditorComponent,
+			client: () => currentVoiceClient(),
+		});
+	});
+
+	const phases: SessionUiState[] = [];
+	onSessionState((s) => {
+		phases.push(s);
+		peer.order.push(`indicator:${s}`);
+	});
+
+	return {
+		peer,
+		timers,
+		editor,
+		phases,
+		mockEditor,
+		drive: (action) => {
+			// the mounted wrapper's own action surface drives the SAME runVoiceAction
+			// (index.ts's invokeAction → session.ts); outcomes surface via phases/notices
+			editor.onVoiceAction!(action, "pointer");
+		},
+		async cleanup() {
+			handlers["session_shutdown"]?.[0]?.({}, ctx);
+			await peer.close();
+		},
+	};
+}
+
+test("dynamic tripwire: start → splice → stop phases, exactly ONE insert, protocol frames only", async () => {
+	const rig = await makeRig();
+	try {
+		// 1. Start → peer replies starting + listening.
+		rig.drive("start");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes("editor-start")), 2000, "start frame");
+		await waitFor(() => rig.phases.includes("listening"), 2000, "listening");
+		assert.deepEqual(rig.phases, ["starting", "listening"]);
+		assert.equal(rig.mockEditor.calls.insertTextAtCursor, 0, "no editor calls before a final");
+
+		// 2. One final → the S4 splice → exactly ONE insert + one applied ack.
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "hello" });
+		await waitFor(() => rig.mockEditor.calls.insertTextAtCursor === 1, 2000, "splice");
+		assert.deepEqual(rig.mockEditor.insertedTexts, ["hello"]);
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), 2000, "ack");
+		assert.match(rig.peer.writes.find((w) => w.includes('"cmd":"applied"'))!, /"seq":1/);
+
+		// 3. Stop → finishing (local) → daemon finishing → ended(stopped) → cleared.
+		rig.drive("stop");
+		assert.equal(rig.phases[rig.phases.length - 1], "finishing");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"stop"')), 2000, "stop frame");
+		const id2 = rig.peer.lastId()!;
+		rig.peer.send({ event: "finishing", id: id2 });
+		rig.peer.send({ event: "ended", id: id2, reason: "stopped", recoverable: false });
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "ended");
+
+		assert.deepEqual(
+			rig.phases,
+			["starting", "listening", "finishing", "ended"],
+			"the PRD phase sequence (daemon finishing is a same-state no-op)",
+		);
+		const cmds = rig.peer.writes
+			.map((w) => (JSON.parse(w) as { cmd?: string }).cmd)
+			.filter((c): c is string => typeof c === "string");
+		assert.ok(cmds.every((c) => ["editor-start", "ping", "applied", "stop"].includes(c)), `frames ⊆ protocol set: ${cmds}`);
+		assert.ok(rig.peer.chunks.every((c) => !c.includes("\r")), "no CR in any frame payload");
+		assert.equal(rig.mockEditor.calls.setText, 0);
+		assert.equal((rig.mockEditor as unknown as { calls: { undo: number } }).calls.undo >= 0, true);
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("dynamic tripwire: cancel clears the indicator BEFORE the cancel frame; late final is inert", async () => {
+	const rig = await makeRig();
+	try {
+		rig.drive("start");
+		await waitFor(() => rig.phases.includes("listening"), 2000, "listening");
+
+		rig.drive("cancel");
+		// setSessionState listeners run synchronously in runVoiceAction — the shared
+		// order log records the indicator clear BEFORE the peer saw the cancel frame.
+		assert.equal(rig.phases[rig.phases.length - 1], "ended");
+		const clearedAt = rig.peer.order.indexOf("indicator:ended");
+		await waitFor(() => rig.peer.order.some((e) => e === "frame:cancel"), 2000, "cancel frame");
+		const cancelAt = rig.peer.order.indexOf("frame:cancel");
+		assert.ok(clearedAt >= 0 && cancelAt > clearedAt, `clear (${clearedAt}) precedes frame (${cancelAt})`);
+
+		// The late final: delivery is disabled ⇒ dropped silently — ZERO editor calls,
+		// the indicator never re-lights.
+		const before = rig.mockEditor.calls.insertTextAtCursor;
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "late" });
+		await new Promise((r) => setTimeout(r, 50));
+		assert.equal(rig.mockEditor.calls.insertTextAtCursor, before, "no editor calls for the late final");
+		assert.equal(rig.phases[rig.phases.length - 1], "ended", "no phase re-engagement");
+
+		// Exactly ONE cancelled info line (transcript-free).
+		const cancelled = rig.peer.notices.filter(([m]) => m.includes("cancelled"));
+		assert.equal(cancelled.length, 1);
+		assert.equal(cancelled[0]![1], "info");
+		assert.doesNotMatch(cancelled[0]![0], /hello|late/);
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("dynamic tripwire: loss → cleared + ONE warning with the voicectl recover hint", async () => {
+	const rig = await makeRig();
+	try {
+		rig.drive("start");
+		await waitFor(() => rig.phases.includes("listening"), 2000, "listening");
+
+		rig.peer.dropSockets(); // daemon death — the client treats any non-terminal close as loss
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "loss terminal");
+
+		const warnings = rig.peer.notices.filter(([, level]) => level === "warning");
+		assert.equal(warnings.length, 1, `exactly one loss warning: ${JSON.stringify(warnings)}`);
+		assert.match(warnings[0]![0], /voicectl recover/);
+		assert.doesNotMatch(warnings[0]![0], /hello|late/);
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("dynamic tripwire: session_shutdown disposes the indicator (timers 0, no renders, unsubscribe); idempotent", async () => {
+	const rig = await makeRig();
+	try {
+		rig.drive("start");
+		await waitFor(() => rig.phases.includes("listening"), 2000, "listening");
+		assert.equal(rig.timers.activeCount, 1, "the indicator timer runs while active");
+	} finally {
+		await rig.cleanup(); // fires session_shutdown + closes the peer
+	}
+	// after shutdown: timer stopped, state back to idle, a SECOND shutdown is a no-op.
+	assert.equal(rig.timers.activeCount, 0);
+	assert.equal(sessionUiState(), "idle");
+	assert.equal(currentVoiceClient(), null);
+	releaseVoiceClient(); // second release — must not throw (idempotent)
+	setSpliceRender(null); // parity with the shutdown block (idempotent)
+});

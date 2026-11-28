@@ -19,6 +19,10 @@ import type { EndReason } from "./protocol.ts";
 import type { TargetGuard } from "./src/guard.ts";
 import { describeRefusal } from "./src/target.ts";
 import { applySplice, type SpliceEditor } from "./src/splice.ts";
+// P1.M2.T1.S6: the UI state feed + transcript-free cancel wording/levels. Emission
+// ONLY — this module stays free of editor access (the indicator reads the registry).
+import { setSessionState } from "./src/ui/session-state.ts";
+import { cancelFeedback, endFeedbackLevel } from "./src/ui/feedback.ts";
 
 /** Structural command host (S1's ExtensionAPI surface this module touches). The handler
  * returns Promise<void> — the real RegisteredCommand shape (public type). */
@@ -148,6 +152,8 @@ export function ensureVoiceClient(): NativeSessionClient | null {
 	}
 	const callbacks: ClientCallbacks = {
 		onListening: (info) => {
+			// P1.M2.T1.S6: the arm committed — the indicator turns red (listening).
+			setSessionState("listening", { reason: info.contextReason });
 			notifyUser(
 				info.contextSeeded
 					? "voice-typing: listening — context seeded from the editor"
@@ -176,18 +182,28 @@ export function ensureVoiceClient(): NativeSessionClient | null {
 			});
 		},
 		onFinishing: () => {
+			// P1.M2.T1.S6: the drain started — the indicator shows Finishing (orange).
+			setSessionState("finishing");
 			notifyUser("voice-typing: finishing…");
 		},
 		onEnded: (end) => {
 			// P1.M2.T1.S3: the pinned target dies with the session (sticky).
 			currentTargetGuard()?.revoke("client_lost");
-			notifyUser(endMessage(end, client?.id ?? ""), "info");
+			// P1.M2.T1.S6: the indicator clears; the notice LEVEL follows the reason
+			// (warning only when the user must act — the TEXT stays S2's endMessage).
+			setSessionState("ended", { reason: end.reason, recoverable: end.recoverable });
+			notifyUser(endMessage(end, client?.id ?? ""), endFeedbackLevel(end.reason));
 		},
 		onLoss: (reason) => {
 			currentTargetGuard()?.revoke("client_lost");
+			// P1.M2.T1.S6: a loss is a warning-level terminal (indicator cleared).
+			setSessionState("ended", { reason });
 			notifyUser(lossMessage(reason, client?.id ?? ""), "warning");
 		},
 		onRejected: (code) => {
+			// P1.M2.T1.S6: a rejected start is a terminal too — the starting indicator
+			// clears and the reason records (S2's reject wording stays the only text).
+			setSessionState("ended", { reason: code });
 			notifyUser(rejectMessage(code), "warning");
 		},
 		onWarn: (msg) => {
@@ -210,6 +226,9 @@ export function releaseVoiceClient(): void {
 	currentTargetGuard()?.revoke("shutdown");
 	if (client !== null) client.close();
 	client = null;
+	// P1.M2.T1.S6: shutdown is terminal for the UI too — the indicator clears and
+	// the state returns to idle (a later Start re-emits from scratch).
+	setSessionState("idle");
 }
 
 /** Drive ONE voice action (the shared surface behind the commands AND S1's editor-local
@@ -258,14 +277,27 @@ export function runVoiceAction(
 		}
 		currentTarget = guard; // adopted ONLY once actually pinned (loss routes hit the live target)
 		void c.start({ context: pinned.context }); // failures surface via onLoss/onRejected
+		// P1.M2.T1.S6: the border shows Starting… until the daemon commits (listening).
+		setSessionState("starting");
 		return { notify: "voice-typing: starting dictation…", sent: true };
 	}
 	if (c.state === "idle") {
-		return { notify: "voice-typing: not dictating", sent: false };
+		// P1.M2.T1.S6: cancelling an idle session is a normal no-op (info, never an error).
+		return { notify: cancelFeedback(false).message, sent: false };
 	}
-	if (action === "stop") c.stop();
-	else c.cancel();
-	return { notify: action === "stop" ? "voice-typing: stopping…" : "voice-typing: cancelled", sent: true };
+	if (action === "stop") {
+		c.stop();
+		// P1.M2.T1.S6: locally-driven drain — the indicator shows Finishing until the
+		// daemon's ended lands.
+		setSessionState("finishing", { local: true });
+		return { notify: "voice-typing: stopping…", sent: true };
+	}
+	// Cancel: S3's local revoke already preceded this frame write; the indicator
+	// clears SYNCHRONOUSLY here (setSessionState listeners run inline) — BEFORE the
+	// cancel frame reaches the socket (tripwire-asserted ordering).
+	c.cancel();
+	setSessionState("ended", { reason: "cancelled", local: true });
+	return { notify: cancelFeedback(true).message, sent: true };
 }
 
 /** Register the voice-start/stop/cancel commands driving the native session (replaces

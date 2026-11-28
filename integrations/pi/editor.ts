@@ -21,6 +21,7 @@
 // PUBLIC-ONLY imports (no private internals, no checkout-relative paths).
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import type { CustomEditorOptions, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "./src/ui/indicator.ts";
 import type {
 	Editor,
 	EditorComponent,
@@ -58,6 +59,24 @@ export const VOICE_BORDER_ZONES: ReadonlyArray<{
 
 const BORDER_MIN_WIDTH = 32;
 
+/** The visible prefix width of the control label row: 2 spaces + "[start]" (7)
+ * + 1 + "[stop]" (6) + 1 + "[cancel]" (8) = 25 columns — the pointer-zone columns
+ * (VOICE_BORDER_ZONES) must stay byte-identical. */
+const BORDER_PREFIX_VISIBLE_WIDTH = 25;
+
+/** Render-only decoration seam (P1.M2.T1.S6): the session indicator supplies the
+ * top-border label + border tint while a dictation phase is active. Read-only at
+ * render time — the decorator can never touch draft text, cursor, or hooks. The
+ * THEME is the decorator's own concern (index.ts closes over the app's
+ * ctx.ui.theme — pi-tui's EditorTheme carries no fg); the fallback is the app's
+ * own border colorizer, returned UNCHANGED when idle. */
+export interface VoiceBorderDecorator {
+	/** The right-aligned state label, or undefined when idle (no label rendered). */
+	label(): string | undefined;
+	/** The border colorizer while a phase is active; the fallback when idle. */
+	borderColor(fallback: (s: string) => string): (s: string) => string;
+}
+
 export class VoiceEditor extends CustomEditor {
 	/** The base created inside the factory (composition with the previous editor, if any).
 	 * Genuine `Editor` bases (the default editor / another CustomEditor) keep their hook
@@ -85,7 +104,12 @@ export class VoiceEditor extends CustomEditor {
 	revision = 0;
 	/** Keystrokes handled through this wrapper (diagnostics + smoke no-orphan proof). */
 	keyStrokeCount = 0;
+	/** The render-only state decoration (P1.M2.T1.S6). Null ⇒ the stock border.
+	 * Assigned by index.ts INSIDE the app-invoked factory (where the TUI/theme live). */
+	voiceDecorator: VoiceBorderDecorator | null = null;
 
+	private readonly editorTheme: EditorTheme;
+	private _appBorderColor: ((s: string) => string) | undefined;
 	private _appOnChange: ChangeHandler | undefined;
 	private _appOnSubmit: SubmitHandler | undefined;
 	private _ownMutation = false;
@@ -99,6 +123,7 @@ export class VoiceEditor extends CustomEditor {
 		super(tui, theme, keybindings, options);
 		this.base = options.base;
 		this.voiceKeybindings = keybindings;
+		this.editorTheme = theme; // structural ThemeLike — the label site may substitute ctx.ui.theme
 		const self = this;
 		// CRITICAL: the app reassigns these AFTER the factory returns — intercept the property
 		// so assignments chain (ours first, then the app's/previous handler), never clobber.
@@ -123,6 +148,26 @@ export class VoiceEditor extends CustomEditor {
 			},
 			set: (fn: SubmitHandler | undefined) => {
 				self._appOnSubmit = fn;
+			},
+		});
+		// P1.M2.T1.S6: the SAME interception pattern for the border color — the app
+		// (and the base constructor) assign borderColor; capture whatever existed
+		// BEFORE redefining, store later assignments, and serve the decorator's tint
+		// while a phase is active (idle ⇒ the app's function, returned UNCHANGED).
+		this._appBorderColor = this.borderColor;
+		Object.defineProperty(this, "borderColor", {
+			configurable: true,
+			enumerable: true,
+			get: () => {
+				const dec = self.voiceDecorator;
+				if (dec !== null && dec.label() !== undefined) {
+					const app = self._appBorderColor ?? self.editorTheme.borderColor ?? ((s: string) => s);
+					return dec.borderColor(app);
+				}
+				return self._appBorderColor ?? self.editorTheme.borderColor ?? ((s: string) => s);
+			},
+			set: (fn: ((s: string) => string) | undefined) => {
+				self._appBorderColor = fn;
 			},
 		});
 	}
@@ -196,16 +241,24 @@ export class VoiceEditor extends CustomEditor {
 		return { ok: true };
 	}
 
-	/** Top border with the visible voice control (fixed columns — see VOICE_BORDER_ZONES).
-	 * Falls back to the stock border when the terminal is too narrow. */
+	/** Top border with the visible voice control (fixed columns — see VOICE_BORDER_ZONES)
+	 * plus, while a dictation phase is active, the state label right-aligned inside the
+	 * fill (P1.M2.T1.S6). Falls back to the stock border when the terminal is too narrow
+	 * (label omitted there too). The fill math is ANSI-ESCAPE-AWARE (visibleWidth), unlike
+	 * the old `out.length` byte count which overcounted tinted borders. */
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
 		if (width < BORDER_MIN_WIDTH) {
 			return super.renderTopBorder(width, hiddenLineCount);
 		}
 		const color = this.borderColor;
 		let out = "  " + color("[start]") + " " + color("[stop]") + " " + color("[cancel]");
-		const used = out.length; // ASCII-only label → length == visible width
-		if (used < width) out += color("\u2500".repeat(width - used));
+		const label = this.voiceDecorator?.label();
+		const reserve = label !== undefined ? visibleWidth(label) + 1 : 0; // label + gap column
+		// escape-aware prefix width: ANSI tint adds ZERO visible columns (the old
+		// out.length byte count overcounted); the zone columns stay 2/10/17
+		const fill = width - visibleWidth(out) - reserve;
+		if (fill > 0) out += color("\u2500".repeat(fill));
+		if (label !== undefined && fill > 0) out += " " + label;
 		return out;
 	}
 }
