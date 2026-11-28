@@ -601,14 +601,14 @@
           "id": "P1.M2",
           "title": "Native editors and verification",
           "status": "Planned",
-          "description": "Ship independent opt-in editor clients and verify them with fake ASR and isolated real editors; report any unrun hardware checks honestly.",
+          "description": "Ship independent opt-in editor clients, adapting small self-contained UI pieces from the §4.8.1 E reference projects (pi-voice-stt for Pi, whisper.nvim for Neovim) as development references only and under their do-not-adopt limits, and verify them with fake ASR and isolated real editors; report any unrun hardware checks honestly.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Ship the Pi and stock Pi-Bolt adapter",
               "status": "Planned",
-              "description": "Use public mounted-editor APIs, sticky lifecycle invalidation and verified native undoable insertion from the same local v1 socket.",
+              "description": "Use public mounted-editor APIs, sticky lifecycle invalidation and verified native undoable insertion from the same local v1 socket. Per §4.8.1 E, adapt pi-voice-stt's prompt-border indicator, configurable shortcut/command patterns and cancel feedback (development reference only, license notices preserved) without adopting its audio capture, transcription providers or Enter-to-send behavior.",
               "subtasks": [
                 {
                   "type": "Subtask",
@@ -619,7 +619,7 @@
                   "dependencies": [
                     "P1.M1.T4.S7"
                   ],
-                  "context_scope": "1. RESEARCH NOTE: architecture/editor_apis.md records Pi v1.7.0 APIs, stock Bolt caveats, actual factory composition and lab ghost-editor hazard.\n2. INPUT: Public Pi getEditorComponent/setEditorComponent, CustomEditor and TUI facilities, v1 XDG path/activation from P1.M1.T4.S7.\n3. LOGIC: Establish wrapper under integrations/pi with one base in the actual mounted factory; preserve default/previous factory behavior and hooked callbacks. Bounded isolated PTY smoke upstream and stock non-JIT Bolt for mounting, public socket runtime and an editor-local invocation surface that acts on a nonempty draft without changing it (e.g. public fullscreen mouse controls if qualified). No forced slot takeover, private APIs or JIT as substitute. Mock socket peer and extension/provider services; document a blocker if no compatible public path.\n4. OUTPUT: Verified wrapper/runtime and invocation seams for P1.M2.T1.S2, P1.M2.T1.S3 and P1.M2.T1.S5.\n5. DOCS: [Mode A] Start integrations/pi/README.md compatibility/prerequisite section with verified facts/limits only; document mounted wrapper API.",
+                  "context_scope": "1. RESEARCH NOTE: architecture/editor_apis.md records Pi v1.7.0 APIs, stock Bolt caveats, actual factory composition and lab ghost-editor hazard. §4.8.1 E names pi-voice-stt (/home/dustin/src/pi-voice-stt, github.com/cgarrot/pi-voice-stt) as a development-only UI reference: borrow the prompt-border indicator, configurable shortcut and command patterns, and cancel feedback; never its audio capture, transcription providers or Enter-to-send behavior; the checkout is never a runtime, install or PATH dependency.\n2. INPUT: Public Pi getEditorComponent/setEditorComponent, CustomEditor and TUI facilities, v1 XDG path/activation from P1.M1.T4.S7.\n3. LOGIC: Establish wrapper under integrations/pi with one base in the actual mounted factory; preserve default/previous factory behavior and hooked callbacks. While qualifying the editor-local invocation surface, read pi-voice-stt's configurable shortcut/command registration as a pattern to adapt for explicit Start / Stop / Cancel only; import nothing from it and adopt none of its audio capture, transcription providers or Enter-to-send behavior. Bounded isolated PTY smoke upstream and stock non-JIT Bolt for mounting, public socket runtime and an editor-local invocation surface that acts on a nonempty draft without changing it (e.g. public fullscreen mouse controls if qualified). No forced slot takeover, private APIs or JIT as substitute. Mock socket peer and extension/provider services; document a blocker if no compatible public path.\n4. OUTPUT: Verified wrapper/runtime and invocation seams for P1.M2.T1.S2, P1.M2.T1.S3, P1.M2.T1.S5 and P1.M2.T1.S6.\n5. DOCS: [Mode A] Start integrations/pi/README.md compatibility/prerequisite section with verified facts/limits only; document mounted wrapper API.",
                   "prd_selectors": [
                     "h2.3",
                     "h3.0",
@@ -628,6 +628,7 @@
                     "h5.1",
                     "h5.2",
                     "h5.3",
+                    "h5.4",
                     "h3.14",
                     "h2.4",
                     "h2.5",
@@ -717,9 +718,10 @@
                   "dependencies": [
                     "P1.M1.T5.S2",
                     "P1.M2.T1.S1",
-                    "P1.M2.T1.S4"
+                    "P1.M2.T1.S4",
+                    "P1.M2.T1.S6"
                   ],
-                  "context_scope": "1. RESEARCH NOTE: architecture/editor_apis.md describes how a typed slash command can invalidate a live draft; use a qualified public editor-local action path, not slash submission alone.\n2. INPUT: Invocation surface from P1.M2.T1.S1, native client/checkpoint/splice wired by P1.M2.T1.S4 and recovery CLI from P1.M1.T5.S2.\n3. LOGIC: Ship Start/Stop/Cancel callable on the actual editor, without requiring a draft rewrite or shortcut; optional mappings are user-owned. Show Starting/Listening/Finishing and actionable sanitized loss/recovery hints; Stop permits valid finishing, Cancel revokes locally, fresh explicit Start after loss. Package for independent install/uninstall without fixed paths, compositor, tmux or systemd. Mock client/harness actions, no shell injection or persistent drafts.\n4. OUTPUT: Installable integrations/pi adapter for P1.M2.T3.S2.\n5. DOCS: [Mode A] Complete integrations/pi/README.md install/uninstall, candidate/verified versions, non-shortcut actions, optional mappings, privacy, warnings/recovery and separate prerequisites.",
+                  "context_scope": "1. RESEARCH NOTE: architecture/editor_apis.md describes how a typed slash command can invalidate a live draft; use a qualified public editor-local action path, not slash submission alone. §4.8.1 E prefers adapting pi-voice-stt's small self-contained UI pieces over rewriting them, with applicable license notices preserved and the checkout never required.\n2. INPUT: Invocation surface from P1.M2.T1.S1, native client/checkpoint/splice wired by P1.M2.T1.S4, adapted indicator/shortcut-pattern/cancel-feedback components with attribution from P1.M2.T1.S6 and recovery CLI from P1.M1.T5.S2.\n3. LOGIC: Ship Start/Stop/Cancel callable on the actual editor, without requiring a draft rewrite or shortcut; optional mappings are user-owned. Show Starting/Listening/Finishing and actionable sanitized loss/recovery hints on the §4.8.1 E components adapted in P1.M2.T1.S6 (prompt-border indicator, optional user-owned shortcut/command patterns, cancel feedback); Stop permits valid finishing, Cancel revokes locally, fresh explicit Start after loss. Package for independent install/uninstall without fixed paths, compositor, tmux or systemd; ship the applicable license notices for any copied reference code and require no pi-voice-stt checkout, import or path at install or runtime. Mock client/harness actions, no shell injection or persistent drafts.\n4. OUTPUT: Installable integrations/pi adapter for P1.M2.T3.S2.\n5. DOCS: [Mode A] Complete integrations/pi/README.md install/uninstall, candidate/verified versions, non-shortcut actions, optional mappings, privacy, warnings/recovery and separate prerequisites. Record attribution/license notices, which UI pieces were borrowed vs adapted from pi-voice-stt, and that the reference checkout is not required.",
                   "prd_selectors": [
                     "h2.3",
                     "h3.12",
@@ -728,8 +730,32 @@
                     "h5.1",
                     "h5.2",
                     "h5.3",
+                    "h5.4",
                     "h3.14",
                     "h2.4",
+                    "h2.5",
+                    "h2.6"
+                  ]
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T1.S6",
+                  "title": "Adapt pi-voice-stt reference UI pieces",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": [
+                    "P1.M2.T1.S1",
+                    "P1.M2.T1.S2"
+                  ],
+                  "context_scope": "1. RESEARCH NOTE: §4.8.1 E names pi-voice-stt (/home/dustin/src/pi-voice-stt, github.com/cgarrot/pi-voice-stt) as a development-only reference: borrow the prompt-border indicator, configurable shortcut and command patterns, and cancel feedback; do not adopt its audio capture, transcription providers or Enter-to-send behavior. architecture/editor_apis.md records the Pi v1.7.0 UI APIs and the typed-slash-command draft hazard that the adapted action patterns must avoid.\n2. INPUT: Invocation surface from P1.M2.T1.S1 and the local v1 client's lifecycle, loss and cancel callbacks from P1.M2.T1.S2; the reference checkout is read for patterns only and is never executed, imported or installed.\n3. LOGIC: Lift only small, self-contained UI pieces, adapt them to our Starting / Listening / Finishing states and explicit Start / Stop / Cancel actions, and record the applicable license notice beside any copied code before it lands. Drive indicator and cancel feedback solely from v1 session events so reused UI cannot move pinned targets, break one native undoable edit per accepted final, or submit, save or touch the clipboard. Tripwire-assert with a mocked editor/socket that no audio capture, provider, Enter-to-send or timer-driven insertion path is referenced and that no reference checkout path is read at runtime; system-wide dictation stays untouched.\n4. OUTPUT: Adapted indicator, shortcut/command-pattern and cancel-feedback components with attribution for P1.M2.T1.S5 and T10c qualification.\n5. DOCS: [Mode A] Record attribution, borrowed-vs-adapted pieces and do-not-adopt limits in integrations/pi/README.md.",
+                  "prd_selectors": [
+                    "h2.3",
+                    "h3.12",
+                    "h4.0",
+                    "h5.2",
+                    "h5.3",
+                    "h5.4",
+                    "h3.14",
                     "h2.5",
                     "h2.6"
                   ]
@@ -741,7 +767,7 @@
               "id": "P1.M2.T2",
               "title": "Ship the Neovim adapter",
               "status": "Planned",
-              "description": "Keep an Insert-mode buffer/window pinned and insert each verified final via native byte-indexed buffer APIs, including on the live unsaved Pi external buffer.",
+              "description": "Keep an Insert-mode buffer/window pinned and insert each verified final via native byte-indexed buffer APIs, including on the live unsaved Pi external buffer. Per §4.8.1 E, adapt whisper.nvim's recording-toggle mapping pattern and lualine/statusline presentation (development reference only, license notices preserved) without its default bindings, whisper-stream process, model downloads or timer-driven insertion.",
               "subtasks": [
                 {
                   "type": "Subtask",
@@ -821,9 +847,10 @@
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T5.S2",
-                    "P1.M2.T2.S3"
+                    "P1.M2.T2.S3",
+                    "P1.M2.T2.S5"
                   ],
-                  "context_scope": "1. RESEARCH NOTE: architecture/editor_apis.md notes that ordinary mode-changing command entry can invalidate a pinned Insert target.\n2. INPUT: Insert-safe splice/target/client from P1.M2.T2.S3 and recovery help from P1.M1.T5.S2.\n3. LOGIC: Ship editor-local Start/Stop/Cancel entry points usable without integration mappings and opt-in mappings only; preserve Insert mode and normal input. Show Starting/Listening/Finishing and actionable loss/recovery, with opposite Stop/Cancel semantics; support the live unsaved Pi external-editor buffer without touching its file. Package without desktop, tmux, systemd or fixed paths. Mock transport/editor lifecycle; don't touch user config.\n4. OUTPUT: Installable integrations/neovim adapter for P1.M2.T3.S3.\n5. DOCS: [Mode A] Complete integrations/neovim/README.md install/uninstall, verified versions, invocation without shortcuts, optional mappings, context/privacy, warnings/recovery and separate prerequisites.",
+                  "context_scope": "1. RESEARCH NOTE: architecture/editor_apis.md notes that ordinary mode-changing command entry can invalidate a pinned Insert target. §4.8.1 E prefers adapting whisper.nvim's small self-contained UI pieces over rewriting them, with applicable license notices preserved and the checkout never required.\n2. INPUT: Insert-safe splice/target/client from P1.M2.T2.S3, adapted mapping-pattern/statusline components with attribution from P1.M2.T2.S5 and recovery help from P1.M1.T5.S2.\n3. LOGIC: Ship editor-local Start/Stop/Cancel entry points usable without integration mappings and opt-in mappings only; preserve Insert mode and normal input. Show Starting/Listening/Finishing and actionable loss/recovery, with opposite Stop/Cancel semantics, on the §4.8.1 E components adapted in P1.M2.T2.S5 (optional recording-toggle mapping pattern, lualine/statusline presentation); support the live unsaved Pi external-editor buffer without touching its file. Package without desktop, tmux, systemd or fixed paths; ship the applicable license notices for any copied reference code, install no default bindings, and require no whisper.nvim checkout, whisper-stream process, model download or timer-driven insertion. Mock transport/editor lifecycle; don't touch user config.\n4. OUTPUT: Installable integrations/neovim adapter for P1.M2.T3.S3.\n5. DOCS: [Mode A] Complete integrations/neovim/README.md install/uninstall, verified versions, invocation without shortcuts, optional mappings, context/privacy, warnings/recovery and separate prerequisites. Record attribution/license notices, which UI pieces were borrowed vs adapted from whisper.nvim, and that the reference checkout is not required.",
                   "prd_selectors": [
                     "h2.3",
                     "h3.12",
@@ -832,8 +859,31 @@
                     "h5.1",
                     "h5.2",
                     "h5.3",
+                    "h5.4",
                     "h3.14",
                     "h2.4",
+                    "h2.5",
+                    "h2.6"
+                  ]
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T2.S5",
+                  "title": "Adapt whisper.nvim reference UI pieces",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [
+                    "P1.M2.T2.S1"
+                  ],
+                  "context_scope": "1. RESEARCH NOTE: §4.8.1 E names whisper.nvim (/home/dustin/src/whisper.nvim, github.com/Avi-D-coder/whisper.nvim) as a development-only reference: borrow the recording toggle as an optional mapping pattern and the lualine/statusline presentation; do not adopt its default bindings, whisper-stream process, model downloads or timer-driven insertion. architecture/editor_apis.md verifies the vim.uv/vim.schedule constraints the statusline updates must respect.\n2. INPUT: Scheduled transport, session/loss state and Stop/Cancel commands from P1.M2.T2.S1; the reference checkout is read for patterns only and is never executed, sourced or installed.\n3. LOGIC: Lift only small, self-contained pieces, adapt them to our Starting / Listening / Finishing states and explicit Start / Stop / Cancel actions, and record the applicable license notice beside any copied code before it lands. Keep every mapping opt-in with no default binding, drive the statusline solely from v1 session events (no timer ever inserts text), and spawn no process or download. Tripwire-assert with a mocked pipe/scheduler that nothing from the do-not-adopt list is referenced and no reference checkout path is read at runtime; reused UI must not move the pinned target, break one native undoable edit per accepted final, or submit, save or touch the clipboard.\n4. OUTPUT: Adapted mapping-pattern and statusline components with attribution for P1.M2.T2.S4 and T10c qualification.\n5. DOCS: [Mode A] Record attribution, borrowed-vs-adapted pieces and do-not-adopt limits in integrations/neovim/README.md.",
+                  "prd_selectors": [
+                    "h2.3",
+                    "h3.12",
+                    "h4.0",
+                    "h5.2",
+                    "h5.3",
+                    "h5.4",
+                    "h3.14",
                     "h2.5",
                     "h2.6"
                   ]
@@ -845,7 +895,7 @@
               "id": "P1.M2.T3",
               "title": "Qualify T10 and record outstanding checks",
               "status": "Planned",
-              "description": "Run bounded hermetic daemon and real-editor qualification, record exact versions and no-regression evidence, and separate opt-in T10d from automated claims.",
+              "description": "Run bounded hermetic daemon and real-editor qualification, including the §4.8.1 E reference-reuse limits (borrowed UI only, no adopted audio/process/timer/default-binding behavior, no required reference checkout), record exact versions and no-regression evidence, and separate opt-in T10d from automated claims.",
               "subtasks": [
                 {
                   "type": "Subtask",
@@ -883,9 +933,10 @@
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S5",
+                    "P1.M2.T1.S6",
                     "P1.M2.T3.S1"
                   ],
-                  "context_scope": "1. RESEARCH NOTE: architecture/verification.md distinguishes the prior tmux lab from product acceptance; architecture/editor_apis.md lists version candidates only.\n2. INPUT: P1.M2.T1.S5 packaged client, shared vectors and accepted daemon gate from P1.M2.T3.S1.\n3. LOGIC: Qualify production adapter under isolated upstream/stock non-JIT binaries with a bounded private PTY runner and fake ASR/socket peer. No DISPLAY, tmux, desktop tools, models or real service. Use non-default XDG; prove nonempty draft actions, exact text/caret/one Undo, Stop vs Cancel, edit-and-return sticky loss, remapped external-editor revoke-before-launch via fake child command, version/provenance. Tear down all timed processes.\n4. OUTPUT: Pi/Bolt T10c results and reusable isolated runner setup for P1.M2.T3.S3.\n5. DOCS: [Mode A] Record commands/results/versions in tests/ACCEPTANCE.md and synchronize verified version entries in integrations/pi/README.md.",
+                  "context_scope": "1. RESEARCH NOTE: architecture/verification.md distinguishes the prior tmux lab from product acceptance; architecture/editor_apis.md lists version candidates only. §4.8.1 E fixes what may be borrowed from pi-voice-stt (prompt-border indicator, shortcut/command patterns, cancel feedback) and forbids adopting its audio capture, transcription providers or Enter-to-send.\n2. INPUT: P1.M2.T1.S5 packaged client including the adapted components from P1.M2.T1.S6, shared vectors and accepted daemon gate from P1.M2.T3.S1.\n3. LOGIC: Qualify production adapter under isolated upstream/stock non-JIT binaries with a bounded private PTY runner and fake ASR/socket peer. No DISPLAY, tmux, desktop tools, models or real service. Use non-default XDG; prove nonempty draft actions, exact text/caret/one Undo, Stop vs Cancel, edit-and-return sticky loss, remapped external-editor revoke-before-launch via fake child command, version/provenance. Verify the §4.8.1 E limits on the shipped adapter: indicator, optional mappings and cancel feedback render from session events only; no Enter-to-send, audio capture or provider code is present (static scan); the adapter loads and passes with the pi-voice-stt checkout absent and attribution notices present for copied code; system-wide dictation is untouched. Tear down all timed processes.\n4. OUTPUT: Pi/Bolt T10c results and reusable isolated runner setup for P1.M2.T3.S3.\n5. DOCS: [Mode A] Record commands/results/versions in tests/ACCEPTANCE.md and synchronize verified version entries in integrations/pi/README.md.",
                   "prd_selectors": [
                     "h2.3",
                     "h3.12",
@@ -894,6 +945,7 @@
                     "h5.1",
                     "h5.2",
                     "h5.3",
+                    "h5.4",
                     "h3.14",
                     "h2.4",
                     "h2.5",
@@ -909,9 +961,10 @@
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T2.S4",
+                    "P1.M2.T2.S5",
                     "P1.M2.T3.S2"
                   ],
-                  "context_scope": "1. RESEARCH NOTE: architecture/verification.md identifies isolated Neovim/PTY setup and real undo/mode behavior to prove.\n2. INPUT: P1.M2.T2.S4 packaged adapter and private fixture/evidence setup from P1.M2.T3.S2.\n3. LOGIC: Qualify real Neovim on non-default XDG without display/desktop tools, mic, clipboard or live service. With fake ASR/peer prove Insert start/stop/cancel, exact byte caret and Unicode padding, two finals individually undone next to user edits, sticky move/edit/lifecycle invalidation, unsaved external-editor-role buffer and target/window isolation. Bound subprocesses and exit without writing editor drafts or user state.\n4. OUTPUT: Combined T10c evidence with Neovim version and failures/passes for P1.M2.T3.S4.\n5. DOCS: [Mode A] Add Neovim results/version to tests/ACCEPTANCE.md and integrations/neovim/README.md.",
+                  "context_scope": "1. RESEARCH NOTE: architecture/verification.md identifies isolated Neovim/PTY setup and real undo/mode behavior to prove. §4.8.1 E fixes what may be borrowed from whisper.nvim (recording-toggle mapping pattern, lualine/statusline presentation) and forbids its default bindings, whisper-stream process, model downloads and timer-driven insertion.\n2. INPUT: P1.M2.T2.S4 packaged adapter including the adapted components from P1.M2.T2.S5 and private fixture/evidence setup from P1.M2.T3.S2.\n3. LOGIC: Qualify real Neovim on non-default XDG without display/desktop tools, mic, clipboard or live service. With fake ASR/peer prove Insert start/stop/cancel, exact byte caret and Unicode padding, two finals individually undone next to user edits, sticky move/edit/lifecycle invalidation, unsaved external-editor-role buffer and target/window isolation. Verify the §4.8.1 E limits on the shipped adapter: no default bindings, no whisper-stream child process, no model download and no timer-driven insertion (statusline driven by session events only); it loads and passes with the whisper.nvim checkout absent and attribution notices present for copied code. Bound subprocesses and exit without writing editor drafts or user state.\n4. OUTPUT: Combined T10c evidence with Neovim version and failures/passes for P1.M2.T3.S4.\n5. DOCS: [Mode A] Add Neovim results/version to tests/ACCEPTANCE.md and integrations/neovim/README.md.",
                   "prd_selectors": [
                     "h2.3",
                     "h3.12",
@@ -920,6 +973,7 @@
                     "h5.1",
                     "h5.2",
                     "h5.3",
+                    "h5.4",
                     "h3.14",
                     "h2.4",
                     "h2.5",
@@ -998,16 +1052,18 @@
                     "P1.M2.T1.S3",
                     "P1.M2.T1.S4",
                     "P1.M2.T1.S5",
+                    "P1.M2.T1.S6",
                     "P1.M2.T2.S1",
                     "P1.M2.T2.S2",
                     "P1.M2.T2.S3",
                     "P1.M2.T2.S4",
+                    "P1.M2.T2.S5",
                     "P1.M2.T3.S1",
                     "P1.M2.T3.S2",
                     "P1.M2.T3.S3",
                     "P1.M2.T3.S4"
                   ],
-                  "context_scope": "1. RESEARCH NOTE: architecture/verification.md identifies existing README bulk/how-to/troubleshooting sections; no other tracked cross-cutting overview found.\n2. INPUT: All implementing subtasks in dependencies, integration READMEs and acceptance status from P1.M2.T3.S4.\n3. LOGIC: Reconcile README requirements/install/commands/config/troubleshooting/tests. Distinguish generic stream/block, context-only starts, pinned editors, native recover and ordinary session --copy; replace bulk instructions with migration and archived lab link. Describe distro-neutral prerequisites, optional CUDA/CPU fallback, independent adapters, optional systemd stop and user-owned mappings. Distinguish verified behavior from pending hardware checks; no config/service/binding mutation. No external services; use static doc/link/CLI checks.\n4. OUTPUT: One consistent top-level README.md for the release.\n5. DOCS: [Mode B] README.md only; never update PRD/spec files.",
+                  "context_scope": "1. RESEARCH NOTE: architecture/verification.md identifies existing README bulk/how-to/troubleshooting sections; no other tracked cross-cutting overview found.\n2. INPUT: All implementing subtasks in dependencies, integration READMEs and acceptance status from P1.M2.T3.S4.\n3. LOGIC: Reconcile README requirements/install/commands/config/troubleshooting/tests. Distinguish generic stream/block, context-only starts, pinned editors, native recover and ordinary session --copy; replace bulk instructions with migration and archived lab link. Describe distro-neutral prerequisites, optional CUDA/CPU fallback, independent adapters, optional systemd stop and user-owned mappings. State that the adapters reuse adapted UI pieces from pi-voice-stt and whisper.nvim as development references only (license/attribution notices preserved, no reference checkout required at install or runtime) and that system-wide dictation stays separate from them. Distinguish verified behavior from pending hardware checks; no config/service/binding mutation. No external services; use static doc/link/CLI checks.\n4. OUTPUT: One consistent top-level README.md for the release.\n5. DOCS: [Mode B] README.md only; never update PRD/spec files.",
                   "prd_selectors": [
                     "h2.0",
                     "h2.3",
@@ -1023,6 +1079,7 @@
                     "h5.1",
                     "h5.2",
                     "h5.3",
+                    "h5.4",
                     "h3.13",
                     "h3.14",
                     "h2.4",
