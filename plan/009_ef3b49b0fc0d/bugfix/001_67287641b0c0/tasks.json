@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Dictation correctness and editor recovery bugfix release",
-      "status": "Researching",
+      "status": "Complete",
       "description": "Resolve BUG-001 through BUG-010 against the shipped Python daemon/CLI, Pi TypeScript integration and Neovim Lua integration. Preserve protocol v1 live-frame limits, recovery retention, local-only delivery and system-wide immediate Stop defaults. Ship only with behavioral regressions covered and documentation in sync.",
       "milestones": [
         {
@@ -157,7 +157,7 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Make native editor dictation usable and safe to stop",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Deliver verified editor Stop and loss behavior, wire Neovim's public actions, and remove Pi keyboard and privacy regressions; end with the user-facing overview sync.",
           "tasks": [
             {
@@ -339,14 +339,14 @@
               "type": "Task",
               "id": "P1.M3.T4",
               "title": "Sync changeset-level documentation",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Reconcile the canonical end-user overview with the behavior actually delivered across streaming, recovery, configuration and both editors.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T4.S1",
                   "title": "Sync README.md and document output.stream_chunks (BUG-010)",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",

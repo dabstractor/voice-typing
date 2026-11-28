@@ -111,13 +111,34 @@ the daemon seeds the session with the text before your caret, splices every acce
 at the live caret with a per-final undo boundary, and — if a splice cannot be VERIFIED —
 refuses to write and keeps the words recoverable via `voicectl recover`.
 
+In a native editor session the Stop semantics differ from the generic route above:
+**Stop** always drains — the daemon emits `finishing`, offers the in-flight final, and
+the adapter splices + ACKs it (one native undoable edit) before the session ends
+normally — regardless of `asr.graceful_stop`. **Cancel** and **target loss** apply
+nothing: the unconfirmed words stay recoverable with `voicectl recover <id>`, and loss
+notices are conditional on what the session actually inserted ("if the daemon still
+holds unconfirmed words…"), keyed to the session id.
+
 - **`integrations/pi`** — the [Pi](https://github.com/earendil-works/pi) coding agent:
-  a mounted editor wrapper (verified on upstream Pi and Pi-Bolt) with `[start]`/`[stop]`/
-  `[cancel]` border controls and `voice-start`/`voice-stop`/`voice-cancel` commands. See
-  `integrations/pi/README.md`.
-- **`integrations/neovim`** — a Neovim Lua client (`:VoiceTyping` surface) speaking the
-  same wire contract, with splice/undo verified against a real libuv pipe and PTY. See
-  `integrations/neovim/README.md`.
+  an opt-in extension loaded with `pi -e integrations/pi/index.ts` (or `pi-bolt`;
+  `install.sh` does not install it). Verified on upstream Pi and Pi-Bolt. Surface:
+  `voice-start`/`voice-stop`/`voice-cancel` commands, `[start]`/`[stop]`/`[cancel]`
+  border controls, opt-in shortcuts via the mappings API (a registered Stop/Cancel
+  shortcut dispatches without revoking the pinned target), and typed commands — in a
+  genuinely empty prompt `/voice-stop` or `/voice-cancel` + Enter stages in the border
+  for up to 2 s, then dispatches without touching the draft (a mistype or timeout
+  mid-token is ordinary input, ending the session like any keystroke; with a non-empty
+  draft `/` is ordinary input). Loss notices are conditional — what the session actually
+  inserted, the `recover` hint keyed to the session id. See `integrations/pi/README.md`.
+- **`integrations/neovim`** — a Neovim Lua client speaking the same wire contract, with
+  splice/undo verified against a real libuv (`vim.uv`) pipe.
+  `require("voice_typing").setup(opts)` registers the `:VoiceTyping` user command, the
+  four opt-in `<Plug>` hooks `VoiceTypingStart`/`VoiceTypingStop`/`VoiceTypingCancel`/
+  `VoiceTypingToggle` (Toggle in both normal and insert mode), the Lua actions
+  `start()`/`stop()`/`cancel()`, and a statusline feed — options `command`, `plugs`,
+  `statusline` all default `true`, and NO keymaps are created: map the `<Plug>` hooks
+  yourself. Install = put `integrations/neovim` on your `runtimepath` (any plugin
+  manager works; `install.sh` does not install it). See `integrations/neovim/README.md`.
 
 Both adapters are opt-in — install nothing and dictation keeps working system-wide.
 
@@ -168,11 +189,18 @@ While you speak:
 - **Continuations read coherently.** Every decode is conditioned on the rolling committed
   context (`asr.context_prompt`, back to the last sentence boundary, ~200-token cap), so
   a mid-paragraph fragment doesn't start capitalized or gain a spurious trailing period.
+  The guards key on the committed text alone at commit time, so an utterance that ends a
+  sentence keeps its terminal `.`/`!`/`?` and the next sentence starts capitalized; only a
+  fragment that continues the current sentence is lower-cased and stripped of a spurious
+  period.
 - **A pause never ends the session.** Only `voicectl stop` (or toggle off) disarms the
   mic — and while disarmed, nothing is ever typed: stale partials are gated exactly like
   finals. Stop is IMMEDIATE by default (`asr.graceful_stop = false`, Rev 3): the mic drops
   now and the racing final is discarded — the tail stays exactly as typed. Opt into the
   old drain (`asr.graceful_stop = true`) to wait for the in-flight commit to land first.
+  This key governs only the system-wide `voicectl stop`/`toggle` route; in a native editor
+  session (below) Stop always finishes the in-flight utterance regardless of
+  `asr.graceful_stop`.
 
 Safety rails:
 
@@ -292,8 +320,8 @@ native editor protocol: see
 `voicectl session` prints the most recent COMPLETED dictation
 session exactly as delivered; `voicectl session --copy` stages it to the Wayland clipboard
 with no added newline and prints `copied N chars`. Any retained snapshot within the store
-cap prints/copies in full (BUG-001: the reply is read at the daemon's session reply class —
-the same 7 MiB bound as `recover` — and must arrive complete; an over-cap or truncated wire
+cap prints/copies in full (BUG-001: the reply travels over the same bounded 7 MiB write as
+`voicectl recover` and must arrive complete; an over-cap or truncated wire
 reply fails cleanly with exit 1, a fixed-words stderr line, empty stdout, and the clipboard
 untouched — nothing partial is ever printed or copied). Exit codes: `0` on success; `1` when no
 completed session exists (the clipboard is untouched); `64` when `--copy` is used with any
@@ -341,13 +369,14 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `asr.context_prompt` | `true` | condition every decode on the rolling committed context (back to the last sentence boundary, ~200-token cap) so continuations read coherently. `false` = decode each utterance blind. |
 | `asr.realtime_processing_pause` | `0.15` | cadence of the live partial previews. Lower is more responsive; higher uses less CPU. |
 | `asr.auto_stop_idle_seconds` | `30.0` | auto-disarm (stop listening) after this many seconds with no recognized speech — partials reset the clock while you talk, so it only fires when you truly go silent (a forgotten hot-mic guard, not a mid-thought cut). `0` disables. Fires the normal `Recording Stopped` toast + a journal line. |
-| `asr.auto_unload_idle_seconds` | `1800.0` | after this many seconds DISARMED (models loaded, not listening), tear down the recorder to free VRAM (~0). The clock starts on disarm (manual stop, toggle-off, or the 30s auto-stop) and resets on any arm; time listening doesn't count. `0` disables (models then stay resident until `quit`). The next arm reloads (~1-3s). See Model lifecycle. |
+| `asr.auto_unload_idle_seconds` | `1800.0` | after this many seconds DISARMED (models loaded, not listening), tear down the recorder to free VRAM (~0). The clock starts on disarm (manual stop, toggle-off, or the 30s auto-stop) and resets on any arm; time listening doesn't count. `0` disables (models then stay resident until `quit`). The next arm reloads (~1-3s). See [Model lifecycle & VRAM](#model-lifecycle--vram). |
 | `asr.device` | `"cuda"` | `"cuda"` or `"cpu"`. Auto-falls-back to `cpu` if no CUDA device is visible. |
 | `asr.compute_type` | `"float16"` | ctranslate2 compute type on the CUDA path. `"float16"` = Ampere+ native (~2x faster decode than float32 on large models). `"float32"` = for cards without usable fp16 (e.g. Maxwell 940MX). Always `"int8"` on the CPU path (config value ignored there). |
 | `asr.language` | `"en"` | ISO-639-1 code. |
 | `output.backend` | `"wtype"` | Legacy name for the system-wide keyboard injector: `"wtype"` (Wayland virtual keyboard), `"ydotool"` (uinput), or `"null"` (no typing). `wtype` can fall back to `ydotool`. Old `"tmux"` values load as `"ydotool"`; no tmux detection or paste. |
 | `output.append_space` | `true` | append one trailing space after each commit. |
 | `output.streaming` | `true` | type stabilized partials live + revise in place as the utterance grows. `false` = append-only finals (rollback hatch to the pre-Rev-2 typing behavior). |
+| `output.stream_chunks` | `"char"` | Live-stream flush granularity, ONLY while `output.streaming = true`: `"char"` types each stabilized partial's delta letter-by-letter; `"word"` holds the delta until the next non-word character and then types the whole word-chunk at once (steadier reading, slightly later text). Any other value is rejected at config load with `ValueError` (`[output] stream_chunks must be "char" or "word"`). Ignored when `streaming = false`. |
 | `asr.graceful_stop` | `false` | stop = IMMEDIATE disarm (mic off now; the racing final is dropped, the tail stays typed as-is). `true` = the old drain: wait up to ~5 s for the in-flight final to land before disarming (opt-in, Rev 3: "all the way, no exceptions"). |
 | `output.delivery` | `"stream-edit"` | RETIRED — any other value (`"bulk-text"`, the Rev-4 lab experiment) is rejected at config load with a migration `ValueError`; the daemon refuses to start until the key is removed. See [Bulk text delivery](#bulk-text-delivery-retired-lab-archive). |
 | `cancel.on_backspace` | `true` | enable the physical-Backspace cancel gesture while a fragment is pending (the fragment is erased and the utterance's audio dropped; see [Backspace-cancel](#backspace-cancel-erase-the-in-flight-fragment)). |
@@ -383,7 +412,13 @@ feature at runtime. Bare integers are accepted for numeric fields; a `true`/`fal
 bool is not. A value outside a field's allowed set is rejected the same way — for
 example `output.backend = "wtyp"` or `asr.device = "gpu"` raises `ValueError` at
 load (the type is valid, the value is not), so a typo fails fast at startup instead
-of crash-looping later.
+of crash-looping later. Every boolean key requires a real unquoted `true`/`false` too —
+the quoted string `"false"` raises `TypeError` (e.g. `[asr] graceful_stop expects bool,
+got str`); the guarded keys include `asr.graceful_stop`, `output.append_space`,
+`feedback.hypr_notify`, and `feedback.notify_on_final` (the four that used to load
+silently). Numeric ranges are validated as well: `asr.post_speech_silence_duration` /
+`asr.lite_post_speech_silence_duration` must be finite and ≥ 0, and `audio.duck_volume_pct`
+must be an integer percentage 0..100.
 
 ## CPU-only mode
 
@@ -479,7 +514,8 @@ record). Two notes that still matter on a live desktop:
 - **The input-method seat:** the shipped daemon never spawns an input-method child and
   never fights your IME (fcitx5/ibus keep working; the archived IME manager documented
   spawning against the user's fcitx5 as forbidden).
-- **The clipboard:** dictation never writes the clipboard. The archived clipboard fallback
+- **The clipboard:** dictation never writes the clipboard on its own; only `voicectl
+  session --copy` stages text (via `wl-copy`) when you ask it to. The archived clipboard fallback
   contract (refuse while a history watcher runs; preserve formats byte-exactly; never
   touch PRIMARY) remains the reference for any future clipboard work.
 ## Logs, status, stopping
@@ -531,10 +567,11 @@ substituted model (`tiny.en`). `context-prompt:` is `on`, or one of:
 `off (degraded — context-free decoding)` (the rolling-context arm failed; decoding
 continues without it), or `unknown` (an older daemon without the field).
 If the mic is unavailable, the mic line reads `mic: unavailable (<reason>)`
-instead. In bulk mode (`output.delivery = "bulk-text"`) the same line reads
-`delivery: bulk-text (active)` — or `(unsupported)`/`(fault)` — and `delivery reason:` /
-`delivery op:` lines appear when non-empty (see
-[Bulk text delivery](#bulk-text-delivery-opt-in-experimental)).
+instead. `delivery:` always reads `stream-edit` — the Rev-4 `bulk-text` value is
+rejected at config load (see
+[Bulk text delivery](#bulk-text-delivery-retired-lab-archive));
+`delivery_state`/`delivery_reason`/`last_confirmed_op` in `state.json` are inert
+retired-lab bookkeeping.
 
 ### Model lifecycle & VRAM
 
