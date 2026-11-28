@@ -607,7 +607,7 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Ship the Pi and stock Pi-Bolt adapter",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Use public mounted-editor APIs, sticky lifecycle invalidation and verified native undoable insertion from the same local v1 socket. Per §4.8.1 E, adapt pi-voice-stt's prompt-border indicator, configurable shortcut/command patterns and cancel feedback (development reference only, license notices preserved) without adopting its audio capture, transcription providers or Enter-to-send behavior.",
               "subtasks": [
                 {
@@ -741,7 +741,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S6",
                   "title": "Adapt pi-voice-stt reference UI pieces",
-                  "status": "Planned",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S1",
@@ -773,7 +773,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Implement scheduled libuv v1 transport",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T3.S2",
@@ -796,7 +796,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T2.S2",
                   "title": "Pin Neovim Insert-mode target and track invalidation",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T2.S1"
