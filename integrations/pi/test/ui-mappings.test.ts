@@ -165,3 +165,46 @@ test("registerMappings: empty list registers nothing; invalid entries are skippe
 	assert.ok(res.skipped.every((s) => s.reason.length > 0));
 	assert.deepEqual(res.skipped.map((s) => s.name), ["start", "stop"]);
 });
+
+// ---------------------------------------------------------------------------
+// P1.M3.T3.S2 (BUG-005): MappingRegistration.keys — the parsed + REGISTERED
+// shortcut keys (canonical key ids), consumed by the shortcut arbiter. Skipped
+// entries and command-only mappings are absent; order follows registration.
+// ---------------------------------------------------------------------------
+
+test("keys lists exactly the parsed+registered shortcut keys, in registration order", () => {
+	const pi = fakePi();
+	const res = registerMappings(
+		pi,
+		[
+			{ action: "stop", shortcut: "Ctrl+Alt+S" }, // canonicalized → ctrl+alt+s
+			{ action: "cancel", shortcut: "alt+c", command: "dictate-cancel" },
+		],
+		() => {},
+	);
+	assert.deepEqual(res.keys, [
+		{ action: "stop", key: "ctrl+alt+s" },
+		{ action: "cancel", key: "alt+c" },
+	]);
+});
+
+test("keys is empty for skipped and command-only mappings", () => {
+	const pi = fakePi();
+	const res = registerMappings(
+		pi,
+		[
+			{ action: "stop", shortcut: "ctrl+s+ctrl" } as Mapping, // duplicate modifier → skipped
+			{ action: "cancel", command: "dictate-cancel" }, // command-only → no key
+			{ action: "start", shortcut: "ctrl+shift+v" },
+		],
+		() => {},
+	);
+	assert.equal(res.skipped.length, 1);
+	assert.deepEqual(res.keys, [{ action: "start", key: "ctrl+shift+v" }]);
+});
+
+test("keys is empty when nothing registers (empty list)", () => {
+	const pi = fakePi();
+	const res = registerMappings(pi, [], () => {});
+	assert.deepEqual(res.keys, []);
+});

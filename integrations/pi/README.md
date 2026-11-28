@@ -49,6 +49,50 @@ the INVOKE leg at the native v1 wire):
 
 ## Mounted wrapper API
 
+### Shortcuts (opt-in, confirmed dispatch) (P1.M3.T3.S2; BUG-005)
+
+By default the extension registers **zero** shortcuts — no key claims, no env
+var, no daemon setting (adding one by default would collide with other
+extensions' keys). To bind Stop/Cancel to keys, write a tiny wrapper extension
+that imports the NAMED factory and passes mappings:
+
+```ts
+// ~/.pi/agent/extensions/my-voice-keys.ts
+import { createVoiceTypingExtension } from "<path-to-voice-typing>/integrations/pi/index.ts";
+export default function (pi) {
+	createVoiceTypingExtension(pi, {
+		mappings: [
+			{ action: "stop", shortcut: "ctrl+alt+s", description: "stop dictation (drain)" },
+			{ action: "cancel", shortcut: "alt+c", description: "cancel dictation" },
+		],
+	});
+}
+```
+
+How a registered key behaves while dictation is live (the confirmed-dispatch
+contract):
+
+- Pi dispatches extension shortcuts INSIDE the editor's input handling
+  (1.7.0: the public `onExtensionShortcut` seam is checked first; the handler
+  runs synchronously). A key that exactly matches one of YOUR registered
+  stop/cancel chords opens a one-turn confirmation window around the host
+  dispatch. If OUR registered handler actually ran in that window, the key is
+  NOT treated as user input: Stop drains (the in-flight final is spliced and
+  ACKed — same as the border control), Cancel discards the pending utterance.
+- If Pi gives the chord to ANOTHER extension (collision resolution), a
+  restricted built-in conflict swallows it, or anything consumes it without
+  calling our handler — the chord stays ORDINARY INPUT and the session is lost
+  exactly as before (`user_input` target-loss, fail shut). Configured keys are
+  never proof of ownership; the synchronous dispatch is the only proof.
+- A "shortcut" whose handler also edits or submits the draft still revokes
+  through the normal edit/submit observers.
+- Start shortcuts are idle-only by design (there is no live target to protect
+  while idle); a Start chord pressed mid-session revokes as ordinary input.
+- Registered keys are matched with pi-tui's own chord normalization against
+  the canonical key ids produced by the validated parser (case-insensitive,
+  modifier-ordered, e.g. `Ctrl+Alt+S` → `ctrl+alt+s`); keys without a
+  modifier are rejected at registration (they would swallow normal typing).
+
 ### State indicator (P1.M2.T1.S6)
 
 While dictation is active the prompt's top border is tinted and carries a
@@ -109,7 +153,12 @@ ctx.ui.setEditorComponent((tui, theme, keybindings) => {
 ## Install (S5 will polish)
 
 - Try without installing: `pi -e integrations/pi/index.ts` (from the repo root), or
-  `pi-bolt -e ...` for the Bolt build.
+  `pi-bolt -e ...` for the Bolt build. This is the DEFAULT extension: it registers zero
+  shortcuts (no-default policy).
+- Want Stop/Cancel on keys? Install a wrapper extension instead — it imports the named
+  `createVoiceTypingExtension(pi, { mappings })` factory and passes your chords (see
+  "Shortcuts (opt-in, confirmed dispatch)" above for the recipe and the collision
+  behavior).
 - Install: copy/symlink this directory into `~/.pi/agent/extensions/` (global) or
   `<project>/.pi/extensions/` (project-local, trust-gated). The `package.json` next to
   `index.ts` pins the verified minimums as `peerDependencies`
@@ -260,6 +309,12 @@ slice, truncated on a code-point boundary by `protocol.truncateUtf8`).
   (S4's verified splice) is exempt; only a re-pin after a verified edit
   advances the checkpoint, once. Revocation never un-revokes — a new explicit
   Start builds a fresh guard; on a guard that lost its target, `pin()` refuses.
+  ONE key exception (P1.M3.T3.S2): a key whose chord exactly matches an
+  adapter-REGISTERED stop/cancel shortcut is not ordinary input once the host
+  actually dispatches our handler (the confirmed-dispatch contract above);
+  a chord Pi resolves to another extension, a restricted built-in, or anything
+  consumed without dispatch keeps the ordinary-input loss — collisions fail
+  shut, never silently no-op and never double-fire.
 
 Modules: `src/target.ts` (checkpoint contract, `pinTarget`, `readContextSeed`,
 `isCheckpointLive`, pure `eligibilityOf`), `src/guard.ts` (`TargetGuard`:

@@ -16,6 +16,7 @@ import type {
 	KeybindingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Editor, EditorComponent, EditorTheme, TUI } from "@earendil-works/pi-tui";
+import { matchesKey, type KeyId } from "@earendil-works/pi-tui";
 import { VoiceEditor, type VoiceAction } from "./editor.ts";
 import { createIndicator, type IndicatorTimers } from "./src/ui/indicator.ts";
 import { onSessionState, resetSessionStateForTest, type SessionUiState } from "./src/ui/session-state.ts";
@@ -30,6 +31,12 @@ import {
 	wireVoiceActions,
 } from "./session.ts";
 import { TargetGuard } from "./src/guard.ts";
+import { registerMappings, type Mapping, type MappingHost } from "./src/ui/mappings.ts";
+import {
+	createShortcutArbiter,
+	type ConfirmedAction,
+	type ShortcutArbiter,
+} from "./src/ui/shortcut_confirm.ts";
 
 /** Mirrors the app's internal EditorFactory (not re-exported at the package root):
  * (tui, theme, keybindings) => EditorComponent (docs/extensions.md:3165-3173). */
@@ -51,6 +58,13 @@ const state = {
 	indicator: null as ReturnType<typeof createIndicator> | null,
 	unsubscribe: null as (() => void) | null,
 };
+
+// P1.M3.T3.S2 (BUG-005): the confirmed-shortcut arbiter for THIS extension instance —
+// created per createVoiceTypingExtension call (a reload re-imports the module, so a
+// reload starts fresh), assigned onto the mounted editor at factory time, and reset in
+// resetStateForTest. It holds no cross-turn state: the candidate window opens and
+// resolves inside one synchronous handleInput call.
+let shortcutArbiter: ShortcutArbiter | null = null;
 
 /** Test-only timer seam for the indicator (undefined ⇒ the global timers). Injected
  * BEFORE the session_start wave that mounts the editor (the factory reads it). */
@@ -77,6 +91,7 @@ export function resetStateForTest(): void {
 	state.indicator = null;
 	state.unsubscribe?.();
 	state.unsubscribe = null;
+	shortcutArbiter = null; // P1.M3.T3.S2: the arbiter must not leak across tests
 	resetSessionStateForTest();
 }
 
@@ -100,6 +115,9 @@ function mountEditor(ctx: ExtensionContext): void {
 			base: base as Editor | undefined,
 		});
 		state.mounted = editor;
+		// P1.M3.T3.S2 (BUG-005): the arbiter rides the mount — it was created at
+		// extension-init so opt-in setKeys lands BEFORE any wave mounts the editor.
+		editor.shortcutArbiter = shortcutArbiter;
 		// P1.M2.T1.S6: the state indicator lives HERE (the factory is where the TUI +
 		// app theme are reachable) — created once per mount wave, subscribed to the
 		// session-state registry, disposed in session_shutdown. The label/tint render
@@ -147,7 +165,35 @@ function mountEditor(ctx: ExtensionContext): void {
 	ctx.ui.setEditorComponent(factory);
 }
 
-export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
+export interface VoiceTypingExtensionOptions {
+	/** P1.M3.T3.S2 (BUG-005): STRICTLY opt-in shortcut/command mappings (the same
+	 * shape as registerMappings). Empty/absent ⇒ NOTHING is registered (the
+	 * no-default policy: no env var, no daemon setting, no key claims). Stop/cancel
+	 * shortcuts dispatch through the confirming wrapper — the host must synchronously
+	 * run OUR registered handler inside the edited key's window, or the chord stays
+	 * ordinary input (fail shut). Start shortcuts work only from idle (no live guard
+	 * exists mid-session, so a Start chord during dictation revokes as ordinary input). */
+	mappings?: Mapping[];
+}
+
+/** Named factory — the opt-in route (P1.M3.T3.S2): a tiny wrapper extension imports
+ * this and passes options.mappings; behavior is otherwise identical to the default
+ * extension (mount + lifecycle + commands). Holds the ENTIRE extension body so the
+ * opt-in mappings register through the SAME session_start wiring. */
+export function createVoiceTypingExtension(
+	pi: ExtensionAPI,
+	options: VoiceTypingExtensionOptions = {},
+): void {
+	// P1.M3.T3.S2 (BUG-005): the arbiter exists before any mount wave (the opt-in
+	// setKeys below runs at init; the factory only assigns it onto the editor). The
+	// matcher is the HOST's own chord normalization (pi-tui matchesKey — the same
+	// matcher that dispatches extension shortcuts, so candidate recognition is exactly
+	// consistent with host dispatch). It is REFERENCED, never called, here: the host
+	// dispatches; we only recognize. The cast widens matchesKey's KeyId parameter for
+	// the arbiter's injected seam.
+	shortcutArbiter = createShortcutArbiter({
+		matches: matchesKey as (data: string, key: string) => boolean,
+	});
 	pi.on("session_start", (_event, ctx) => {
 		try {
 			// Fail closed outside the TUI (print/rpc/json never build the editor factory).
@@ -211,8 +257,50 @@ export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
 	// P1.M2.T1.S2: the S1 stub bodies are REPLACED — the commands drive the native v1
 	// session client (same names, same surface; S1's wrapper test pins the names).
 	wireVoiceActions(pi);
-	// No registerShortcut mappings by default: shortcuts are opt-in and user-chosen (S5
-	// ships the installer choices). Adding one here would claim keys other extensions use.
-	// P1.M2.T1.S6: the validated opt-in helper is src/ui/mappings.ts registerMappings
-	// (parseKeybind/parseMapping + the slash-command hazard) — still NOT called here.
+	// P1.M3.T3.S2 (BUG-005): opt-in shortcut registration — registerMappings (the
+	// validated helper, src/ui/mappings.ts) is STILL the only registration path, and
+	// ONLY an explicit options.mappings reaches it. The default extension (empty
+	// options) registers NOTHING: no env var, no daemon setting, no default chords —
+	// claiming keys by default would collide with other extensions (the old policy,
+	// kept). Opted-in shortcut handlers run through the CONFIRMING wrapper:
+	// markDispatched FIRST (proof the host dispatched us synchronously inside
+	// super.handleInput), THEN the action — so even a throwing action counts as
+	// dispatched and the chord is never re-processed as ordinary input. Only
+	// stop/cancel keys become arbiter candidates (start has no live guard while
+	// idle — a Start chord mid-session revokes as ordinary input, fail shut). A
+	// chord Pi resolves to another extension, a restricted built-in conflict, or a
+	// consumed-without-dispatch stays ordinary input and revokes exactly as before
+	// (guard.ts is untouched — the fail-shut path IS the ordinary-loss path).
+	if (options.mappings?.length && shortcutArbiter !== null) {
+		// registerMappings consumes a structural MappingHost; adapt pi's real API
+		// (async command handlers, KeyId shortcut keys) onto it — forwarding only,
+		// no behavior change (the parse-validated canonical key id IS a KeyId).
+		const mappingHost: MappingHost = {
+			registerShortcut: (key, def) =>
+				pi.registerShortcut(key as KeyId, {
+					description: def.description,
+					handler: () => def.handler(),
+				}),
+			registerCommand: (name, def) =>
+				pi.registerCommand(name, {
+					description: def.description,
+					handler: async () => def.handler(),
+				}),
+		};
+		const registration = registerMappings(mappingHost, options.mappings, (action) => {
+			if (action !== "start") shortcutArbiter?.markDispatched(action);
+			return runVoiceAction(action);
+		});
+		shortcutArbiter.setKeys(
+			registration.keys.filter(
+				(k): k is { action: ConfirmedAction; key: string } => k.action !== "start",
+			),
+		);
+	}
+}
+
+/** The DEFAULT extension: empty options — ZERO shortcuts registered, ZERO arbiter
+ * keys (the no-default policy; the mounted wrapper + commands are unchanged). */
+export default function voiceTypingPiExtension(pi: ExtensionAPI): void {
+	createVoiceTypingExtension(pi);
 }

@@ -22,6 +22,7 @@
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import type { CustomEditorOptions, KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "./src/ui/indicator.ts";
+import type { ShortcutArbiter } from "./src/ui/shortcut_confirm.ts";
 import type {
 	Editor,
 	EditorComponent,
@@ -90,6 +91,13 @@ export class VoiceEditor extends CustomEditor {
 	/** Fires for every keystroke the editor handles (smoke: a typed key reaches THE mounted
 	 * editor — a second connection/frame source would mean an orphan). */
 	onKeyObserved: ((data: string) => void) | null = null;
+	/** The confirmed-shortcut arbiter (P1.M3.T3.S2; BUG-005) — assigned by index.ts when
+	 * the extension instance registered opt-in stop/cancel mappings; null otherwise. A
+	 * key that EXACTLY matches a registered shortcut opens a synchronous candidate
+	 * window around super.handleInput; the pre-delegation key observation is skipped
+	 * ONLY if the host dispatched OUR registered handler inside that window (proof of
+	 * dispatch). Null ⇒ the legacy observe → delegate → settle path, byte-identical. */
+	shortcutArbiter: ShortcutArbiter | null = null;
 	/** Fires for text changes NOT made by our own mutations (S3: revoke-before-mutation). */
 	onTextChanged: ((text: string) => void) | null = null;
 	/** Fires for editor-local invocation surface activations (pointer control). */
@@ -172,14 +180,32 @@ export class VoiceEditor extends CustomEditor {
 		});
 	}
 
-	/** Pure pass-through — we consume ZERO keys (app keybindings + text editing stay native;
-	 * editor_apis.md + CustomEditor key points). Only observes: pre-input (onKeyObserved),
-	 * then delegate, then settle (onInputSettled) — S3's revoke-before-delegation lives in
-	 * that first observation. */
+	/** Observe → delegate → settle: we consume ZERO keys (app keybindings + text editing
+	 * stay native; editor_apis.md + CustomEditor key points). Pi 1.7.0 dispatches extension
+	 * shortcuts INSIDE super.handleInput (its public onExtensionShortcut is checked first,
+	 * synchronously) — so a REGISTERED stop/cancel chord would otherwise revoke the session
+	 * as user_input before our handler ran (BUG-005). For an exact candidate match the key
+	 * observation is DEFERRED: it is skipped only when the arbiter confirms OUR registered
+	 * handler actually dispatched inside the window (markDispatched — collision/built-in
+	 * resolution by the host means the chord stays ordinary input). Anything else keeps
+	 * today's fail-shut loss; change/submit/settled observers stay armed so a "shortcut"
+	 * that edits or submits still revokes. Slash commands are S3's; lossMessage is S4's. */
 	override handleInput(data: string): void {
 		this.keyStrokeCount++;
-		this.onKeyObserved?.(data);
-		super.handleInput(data);
+		const candidate = this.shortcutArbiter?.isCandidate(data) ?? null;
+		if (candidate === null) {
+			this.onKeyObserved?.(data);
+			super.handleInput(data);
+			this.onInputSettled?.();
+			return;
+		}
+		this.shortcutArbiter!.begin(candidate); // opens the ONLY window; no action is called here
+		try {
+			super.handleInput(data); // the host may synchronously dispatch our registered handler
+		} finally {
+			const resolution = this.shortcutArbiter!.resolve(); // ALWAYS clears the window
+			if (!resolution?.confirmed) this.onKeyObserved?.(data); // FAIL SHUT: ordinary loss
+		}
 		this.onInputSettled?.();
 	}
 

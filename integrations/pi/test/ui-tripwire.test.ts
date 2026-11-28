@@ -21,7 +21,7 @@ import * as path from "node:path";
 import * as url from "node:url";
 import test from "node:test";
 
-import { default as voiceTypingExtension, resetStateForTest, setIndicatorTimersForTest } from "../index.ts";
+import { default as voiceTypingExtension, createVoiceTypingExtension, resetStateForTest, setIndicatorTimersForTest } from "../index.ts";
 import {
 	currentVoiceClient,
 	releaseVoiceClient,
@@ -32,6 +32,7 @@ import {
 import { TargetGuard } from "../src/guard.ts";
 import { onSessionState, resetSessionStateForTest, sessionUiState, type SessionUiState } from "../src/ui/session-state.ts";
 import { VoiceEditor } from "../editor.ts";
+import { matchesKey, type KeyId } from "@earendil-works/pi-tui";
 import { MockEditor } from "./mock-editor.ts";
 import type {
 	ExtensionAPI,
@@ -272,6 +273,7 @@ class FakeV1Peer {
 function makePi() {
 	const handlers: Record<string, Array<(event: any, ctx: ExtensionContext) => void>> = {};
 	const commands: Array<{ name: string; description: string }> = [];
+	const shortcuts = new Map<string, () => void>(); // P1.M3.T3.S2: captured registered handlers
 	const pi = {
 		on: (event: string, handler: (event: any, ctx: ExtensionContext) => void) => {
 			(handlers[event] ??= []).push(handler);
@@ -279,9 +281,11 @@ function makePi() {
 		registerCommand: (name: string, def: { description: string }) => {
 			commands.push({ name, description: def.description });
 		},
-		registerShortcut: (_key: string, _def: unknown) => undefined,
+		registerShortcut: (key: string, def: { handler?: () => void }) => {
+			shortcuts.set(key, def.handler ?? (() => {}));
+		},
 	} as unknown as ExtensionAPI;
-	return { pi, handlers, commands };
+	return { pi, handlers, commands, shortcuts };
 }
 
 function makeCtx(notices: Array<[string, string]>, theme: unknown): {
@@ -504,4 +508,320 @@ test("dynamic tripwire: session_shutdown disposes the indicator (timers 0, no re
 	assert.equal(currentVoiceClient(), null);
 	releaseVoiceClient(); // second release — must not throw (idempotent)
 	setSpliceRender(null); // parity with the shutdown block (idempotent)
+});
+
+// ===========================================================================
+// P1.M3.T3.S2 (BUG-005) — confirmed shortcut dispatch through a FAKE EFFECTIVE
+// HOST. Pi 1.7.0 checks CustomEditor's public onExtensionShortcut FIRST inside
+// handleInput and runs the registered handler SYNCHRONOUSLY (verified in the
+// installed dist). The fake host mirrors that contract with conflict variants:
+//   dispatch             — find our registered handler for the chord, call it, true
+//   consumed-no-callback — true WITHOUT calling us (Pi resolved a collision away)
+//   unconsumed           — false (restricted built-in conflict / nobody handled it)
+//   dispatch-then-edit   — dispatch, then the "handler" also edits the draft
+// The guard is pinned over the REAL mounted editor (the production shape) so the
+// fail-shut legs genuinely revoke, and the confirmed-Stop drain final is spliced
+// into the real draft + ACKed (P1.M3.T1.S1 contract, same client).
+// ===========================================================================
+
+const STOP_CHORD_ID = "ctrl+alt+s"; // registered shortcut (canonical key id)
+const STOP_CHORD_RAW = "\x1b\x13"; // legacy terminal encoding matchesKey recognizes
+const CANCEL_CHORD_ID = "alt+c";
+const CANCEL_CHORD_RAW = "\x1bc";
+
+type HostVariant = "dispatch" | "consumed-no-callback" | "unconsumed" | "dispatch-then-edit";
+
+interface KeyboardRig {
+	peer: FakeV1Peer;
+	timers: FakeTimers;
+	editor: VoiceEditor;
+	phases: SessionUiState[];
+	notices: Array<[string, string]>;
+	guard: () => TargetGuard | null;
+	guardFactoryCalls: () => number;
+	setVariant(v: HostVariant): void;
+	press(data: string): void;
+	startSession(): Promise<void>;
+	cleanup(): Promise<void>;
+}
+
+async function makeKeyboardRig(opts: { guardMatcher?: { isExternal(data: string): boolean } } = {}): Promise<KeyboardRig> {
+	resetStateForTest();
+	resetSessionStateForTest();
+	const timers = new FakeTimers();
+	setIndicatorTimersForTest(timers as never);
+	const peer = new FakeV1Peer();
+	await peer.start();
+
+	const { pi, handlers, shortcuts } = makePi();
+	const mappings = [
+		{ action: "stop", shortcut: STOP_CHORD_ID },
+		{ action: "cancel", shortcut: CANCEL_CHORD_ID },
+	] as const;
+	createVoiceTypingExtension(pi, { mappings: [...mappings] });
+	assert.equal(shortcuts.size, 2, "the opt-in factory registered exactly our two shortcuts");
+
+	const uiTheme = {
+		fg: (name: string, s: string) => `\u001b[${({ accent: 36, error: 31, warning: 33 } as Record<string, number>)[name] ?? 0}m${s}\u001b[0m`,
+	};
+	const notices: Array<[string, string]> = peer.notices;
+	const { ctx, getFactory } = makeCtx(notices, uiTheme);
+	handlers["session_start"]![0]!({}, ctx); // mounts the editor + the client + the indicator
+	const editor = getFactory()!(fakeTui() as unknown as TUI, fakeTheme() as unknown as EditorTheme, fakeKeybindings() as unknown as KeybindingsManager) as VoiceEditor;
+
+	// The guard over the REAL mounted editor (production shape): the fail-shut legs
+	// revoke through the REAL handleInput observation chain, and the splice target
+	// (cp.editor) is the real draft. The factory invocation count pins "no re-pin".
+	let liveGuard: TargetGuard | null = null;
+	let guardFactoryCalls = 0;
+	setTargetGuardFactory(() => {
+		guardFactoryCalls += 1;
+		liveGuard = new TargetGuard({
+			mount: {
+				instance: () => editor,
+				checkMounted: () => true,
+				valid: () => true,
+			},
+			editor,
+			client: () => currentVoiceClient(),
+			matcher: opts.guardMatcher,
+		});
+		return liveGuard;
+	});
+
+	const phases: SessionUiState[] = [];
+	onSessionState((s) => phases.push(s));
+
+	// The FAKE EFFECTIVE HOST (the host's seam — assigned in TESTS only).
+	let variant: HostVariant = "dispatch";
+	const dispatch = (data: string): boolean => {
+		for (const [key, handler] of shortcuts) {
+			if (matchesKey(data, key as KeyId)) {
+				handler();
+				return true;
+			}
+		}
+		return false;
+	};
+	editor.onExtensionShortcut = (data: string): boolean => {
+		switch (variant) {
+			case "dispatch":
+				return dispatch(data);
+			case "consumed-no-callback":
+				// Pi consumed the chord (collision resolved to another extension) — our
+				// handler NEVER ran:
+				return true;
+			case "unconsumed":
+				// restricted built-in conflict: the chord fell through to the editor:
+				return false;
+			case "dispatch-then-edit": {
+				const handled = dispatch(data);
+				if (handled) {
+					// the "shortcut" handler ALSO edited the draft — the REAL mutation path
+					// (insertTextAtCursor fires onChange → the intercepted accessor →
+					// revision bump + onTextChanged → guard.observeChange)
+					editor.insertTextAtCursor("x");
+				}
+				return handled;
+			}
+		}
+	};
+
+	return {
+		peer,
+		timers,
+		editor,
+		phases,
+		notices,
+		guard: () => liveGuard,
+		guardFactoryCalls: () => guardFactoryCalls,
+		setVariant: (v) => {
+			variant = v;
+		},
+		press: (data) => editor.handleInput(data),
+		async startSession() {
+			editor.onVoiceAction!("start", "pointer");
+			await waitFor(() => peer.writes.some((w) => w.includes("editor-start")), 2000, "start frame");
+			await waitFor(() => phases.includes("listening"), 2000, "listening");
+		},
+		async cleanup() {
+			handlers["session_shutdown"]?.[0]?.({}, ctx);
+			await peer.close();
+		},
+	};
+}
+
+test("confirmed Stop chord: guard stays live, drains the in-flight final, splices + ACKs (no lost)", async () => {
+	const rig = await makeKeyboardRig();
+	try {
+		await rig.startSession();
+		const guardAtStart = rig.guard();
+		assert.ok(guardAtStart, "Start pinned a live guard");
+		assert.equal(guardAtStart!.live, true);
+
+		// THE BUG-005 FIX: the registered Stop chord reaches the adapter instead of
+		// self-revoking. Draft/revision untouched BY THE KEY (the drain final edits
+		// later, by the splice contract); no second guard is built (no re-pin).
+		const revisionBefore = rig.editor.revision;
+		rig.press(STOP_CHORD_RAW);
+		assert.equal(rig.editor.revision, revisionBefore, "the confirmed key itself never edits the draft");
+		assert.equal(rig.guardFactoryCalls(), 1, "no re-pin");
+		assert.equal(rig.guard()!.live, true, "the guard is NOT revoked by the confirmed chord");
+		assert.equal(rig.phases[rig.phases.length - 1], "finishing", "stop drained locally");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"stop"')), 2000, "stop frame");
+
+		// The in-flight final lands AFTER stop (Stop drains): spliced into the pinned
+		// editor + ACKed on the SAME client (P1.M3.T1.S1) — no lost anywhere.
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "drained words" });
+		await waitFor(() => rig.editor.getText().includes("drained words"), 2000, "drain splice");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), 2000, "ack");
+		assert.match(rig.peer.writes.find((w) => w.includes('"cmd":"applied"'))!, /"seq":1/);
+		assert.ok(
+			!rig.peer.writes.some((w) => w.includes("lost")),
+			"no lost frame — the session was never revoked",
+		);
+		assert.ok(rig.notices.every(([m]) => !m.includes("lost target")), "no loss warning");
+
+		// daemon finishing → ended(stopped): the normal end, never target_lost.
+		rig.peer.send({ event: "finishing", id });
+		rig.peer.send({ event: "ended", id, reason: "stopped", recoverable: false });
+		await waitFor(() => rig.phases[rig.phases.length - 1] === "ended", 2000, "ended");
+		const warnings = rig.notices.filter(([, level]) => level === "warning");
+		assert.equal(warnings.length, 0, `no recovery hint: ${JSON.stringify(warnings)}`);
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("confirmed Cancel chord: guard released, ended(cancelled), zero splice, zero ACK", async () => {
+	const rig = await makeKeyboardRig();
+	try {
+		await rig.startSession();
+		rig.press(CANCEL_CHORD_RAW);
+		assert.equal(rig.phases[rig.phases.length - 1], "ended", "cancel ends synchronously");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes('"cmd":"cancel"')), 2000, "cancel frame");
+
+		// a late final is INERT (delivery disabled by cancel): no editor calls, no ACK.
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "late" });
+		await new Promise((r) => setTimeout(r, 50));
+		assert.ok(!rig.editor.getText().includes("late"), "no splice");
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), "no ACK");
+	} finally {
+		rig.cleanup();
+	}
+});
+
+// (the cancelled info line is the POINTER route's surface — runVoiceAction's notify
+// return is consumed by editor.onVoiceAction's ctx.ui.notify there; the shortcut
+// wrapper's contract is the indicator state + inert delivery, which are asserted above.)
+
+test("consumed-without-dispatch (collision): fail shut — user_input loss exactly as today", async () => {
+	const rig = await makeKeyboardRig();
+	try {
+		await rig.startSession();
+		rig.setVariant("consumed-no-callback");
+		const revisionBefore = rig.editor.revision;
+		rig.press(STOP_CHORD_RAW);
+		const guard = rig.guard()!;
+		assert.equal(guard.live, false, "the guard revoked");
+		assert.equal(guard.revocationReason, "user_input", "the chord stayed ordinary input");
+		assert.equal(rig.editor.revision, revisionBefore, "no draft change");
+
+		// delivery is dead: a late final causes ZERO editor calls and ZERO acks.
+		const id = rig.peer.lastId()!;
+		rig.peer.send({ event: "final", id, seq: 1, text: "late" });
+		await new Promise((r) => setTimeout(r, 50));
+		assert.ok(!rig.editor.getText().includes("late"));
+		assert.ok(!rig.peer.writes.some((w) => w.includes('"cmd":"applied"')), "no ACK after loss");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("unconsumed chord (restricted built-in conflict): fail shut — user_input loss", async () => {
+	const rig = await makeKeyboardRig();
+	try {
+		await rig.startSession();
+		rig.setVariant("unconsumed");
+		rig.press(STOP_CHORD_RAW);
+		const guard = rig.guard()!;
+		assert.equal(guard.live, false);
+		assert.equal(guard.revocationReason, "user_input");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("dispatch-then-edit: the observers stay armed — a shortcut that edits still revokes via edit", async () => {
+	const rig = await makeKeyboardRig();
+	try {
+		await rig.startSession();
+		rig.setVariant("dispatch-then-edit");
+		rig.press(STOP_CHORD_RAW);
+		const guard = rig.guard()!;
+		assert.equal(guard.live, false);
+		assert.equal(guard.revocationReason, "edit", "the edit revoked, NOT the key observation");
+		assert.ok(rig.editor.getText().includes("x"), "the edit landed in the draft");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("ordinary key unchanged: user_input loss on the legacy path (client lost)", async () => {
+	const rig = await makeKeyboardRig();
+	try {
+		await rig.startSession();
+		const guard0 = rig.guard()!;
+
+		rig.press("x"); // ordinary typing — NOT a registered chord
+		assert.equal(guard0.live, false);
+		assert.equal(guard0.revocationReason, "user_input");
+		await waitFor(() => rig.peer.writes.some((w) => w.includes("lost")), 2000, "lost frame");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("external chord unchanged: external_action loss (the remap-aware matcher class)", async () => {
+	const rig = await makeKeyboardRig({
+		guardMatcher: { isExternal: (data) => matchesKey(data, "alt+e") },
+	});
+	try {
+		await rig.startSession();
+		const guard0 = rig.guard()!;
+		rig.press("\x1be"); // alt+e — the fake external-editor chord
+		assert.equal(guard0.live, false);
+		assert.equal(guard0.revocationReason, "external_action", "external chord class unchanged");
+		assert.ok(!rig.editor.getText().includes("x"), "no draft change");
+	} finally {
+		await rig.cleanup();
+	}
+});
+
+test("DEFAULT extension: zero shortcuts registered, zero arbiter keys — every chord is ordinary input", async () => {
+	resetStateForTest();
+	resetSessionStateForTest();
+	const timers = new FakeTimers();
+	setIndicatorTimersForTest(timers as never);
+	const peer = new FakeV1Peer();
+	await peer.start();
+	try {
+		const { pi, handlers, shortcuts } = makePi();
+		voiceTypingExtension(pi); // the default export — EMPTY options
+		const uiTheme = { fg: (_n: string, s: string) => s };
+		const notices: Array<[string, string]> = peer.notices;
+		const { ctx, getFactory } = makeCtx(notices, uiTheme);
+		handlers["session_start"]![0]!({}, ctx);
+		const editor = getFactory()!(fakeTui() as unknown as TUI, fakeTheme() as unknown as EditorTheme, fakeKeybindings() as unknown as KeybindingsManager) as VoiceEditor;
+
+		assert.equal(shortcuts.size, 0, "registerShortcut never called by the default extension");
+		assert.ok(editor.shortcutArbiter, "the arbiter rides the mount");
+		for (const chord of [STOP_CHORD_RAW, CANCEL_CHORD_RAW, STOP_CHORD_ID, CANCEL_CHORD_ID, "x"]) {
+			assert.equal(editor.shortcutArbiter!.isCandidate(chord), null, `zero keys: ${JSON.stringify(chord)} is ordinary input`);
+		}
+	} finally {
+		await peer.close();
+	}
 });

@@ -188,6 +188,10 @@ function describe(mapping: Mapping): string {
 export interface MappingRegistration {
 	registered: { shortcuts: number; commands: number };
 	skipped: Array<{ name: string; reason: string }>;
+	/** P1.M3.T3.S2 (BUG-005): the PARSED + REGISTERED shortcut keys, verbatim as
+	 * registered (canonical key ids; skipped entries and command-only mappings are
+	 * absent). The mount feeds these to the shortcut arbiter as candidates. */
+	keys: Array<{ action: MappingAction; key: string }>;
 }
 
 /** Register exactly the given mappings (never called by default — S5's opt-in
@@ -199,7 +203,11 @@ export function registerMappings(
 	mappings: Mapping[],
 	run: (action: MappingAction) => void,
 ): MappingRegistration {
-	const result: MappingRegistration = { registered: { shortcuts: 0, commands: 0 }, skipped: [] };
+	const result: MappingRegistration = {
+		registered: { shortcuts: 0, commands: 0 },
+		skipped: [],
+		keys: [],
+	};
 	for (const raw of mappings) {
 		const parsed = parseMapping(raw);
 		if (!parsed.ok) {
@@ -213,6 +221,7 @@ export function registerMappings(
 				handler: () => run(mapping.action),
 			});
 			result.registered.shortcuts += 1;
+			result.keys.push({ action: mapping.action, key: mapping.shortcut });
 		}
 		if (mapping.command !== undefined) {
 			pi.registerCommand(mapping.command, {
