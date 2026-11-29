@@ -17,7 +17,8 @@ the INVOKE leg at the native v1 wire):
 | Fact | Value |
 |---|---|
 | Upstream Pi | **1.7.0** (`@earendil-works/pi-coding-agent`) — mount (marker once) / preserved keys with **ZERO socket traffic** (startup, `/reload`, ordinary input: no connection opened, no frames sent) / **pointer `[start]` on a nonempty draft opens EXACTLY ONE native v1 connection whose `editor-start` carries the draft prefix as `context`, draft byte-identical** / the connection is **released at shutdown** (peer-close observed) and a `/reload` remount does NOT reconnect: **PASS** |
-| Pi-Bolt | **1.7.0 (Pi-Bolt 1.3.2, linux-x64, JIT off)** — same matrix: **PASS** (no patch, no JIT switch, no terminal-key simulation) |
+| Pi-Bolt | **1.7.0 (Pi-Bolt 1.4.0, linux-x64, JIT off)** — same matrix: **PASS** (no patch, no JIT switch, no terminal-key simulation). Version recorded from the binary 2026-11-28 (T10c) — the binary moved past the 1.3.2 candidate pin; stock ELF provenance re-verified |
+| T10c qualification (2026-11-28, `tests/pi_t10c_pty.py`, `PI_T10C=1`) | **PASS on BOTH binaries — 8/8 scenarios each, no blockers**: nonempty-draft pointer Start/Stop/Cancel (draft byte-identical; context = pre-caret draft); exact text/caret + ONE undo per final (applied ACKs = byte-exact read-backs; undo peels exactly one §C-padded splice, incl. the shared Unicode pad vector `"wörld 😀"` — REAL-EDITOR UNDO QUALIFIED); Stop vs Cancel (`ended{stopped}` vs `ended{cancelled}`, no post-cancel write); edit-and-return sticky loss (`lost` + one target-loss warning; later finals never written); REMAPPED external-editor chord (`keybindings.json` → `ctrl+e`) revokes BEFORE the fake child launches (timestamp order); no-daemon Start fails closed with NOTHING typed (PATH-shim tripwire empty all run) |
 | Unit suites (same day) | `npm run typecheck` clean; `npm test` 192 passed / 0 failed (2 env-gated/deferred skips) |
 | Session journey (same day) | `validate.sh` Phase 5's embedded real-Pi + fake-v1-daemon journey passed on BOTH binaries: seeded `editor-start` from a mid-draft caret → `starting`/`listening` → two finals spliced in place → `applied` ACKs → stop → `ended` → one undo per final |
 | Node | v24.22.0 (older nodes untested — Pi itself runs the extension via jiti, so the Node requirement is only for the repo's own unit tests) |
@@ -32,9 +33,12 @@ the INVOKE leg at the native v1 wire):
   a left click on `[start]` with a nonempty draft sends the native v1 `editor-start`
   (context = the pre-caret draft) and leaves the draft byte-identical. The `[stop]`/`[cancel]`
   clicks share the same fixed-zone mechanism (`editor.ts` `VOICE_BORDER_ZONES`, unit-pinned)
-  but are NOT PTY-asserted by the smoke. What is NOT yet proven: mouse-mode enablement across
+  and are NOW PTY-asserted by T10c (`tests/pi_t10c_pty.py`, 2026-11-28: `[stop]`/`[cancel]`
+  clicks drive `stop`/`cancel` frames → `ended{stopped}`/`ended{cancelled}` on BOTH
+  binaries). What is STILL not proven: mouse-mode enablement across
   OTHER terminals/multiplexers (the smoke used tmux with default mouse off; the app's own
-  mouse handling relayed our clicks), and touch/trackpad gesture variance. Slash commands
+  mouse handling relayed our clicks; T10c ran raw PTYs under xterm-256color), and
+  touch/trackpad gesture variance. Slash commands
   (`/voice-start` etc.) exist as a convenience route but are NOT the native surface: typing
   them into a NONEMPTY draft changes/submits the draft (editor_apis.md caveat) — the pointer
   control is the draft-safe route; a `registerShortcut` mapping (opt-in) is the next route.
@@ -561,7 +565,10 @@ once.
   undo step, the user's words around it are untouched, and `undo()` restores
   the exact pre-splice text and caret. Whole-buffer setters, simulated paste
   and caret re-placement are forbidden on this path (the test fixture makes
-  them throw). Real-editor Undo qualification is T10c (P1.M2.T3.S2); the
+  them throw). Real-editor Undo QUALIFIED by T10c (P1.M2.T3.S2, 2026-11-28: one undo per
+  final on BOTH binaries, incl. the shared Unicode pad vector; each splice peels as exactly
+  one undo step, verified via the next session's context length against the shared
+  `splice_padding` oracle); the
   unit fixture models pi-tui's semantics by contract, not by source.
 - **Refusals before mutation.** Payloads the primitive cannot insert
   byte-exactly are refused with ZERO editor calls and the offer is

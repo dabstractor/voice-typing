@@ -44,7 +44,7 @@ and spuriously fail the "no finals" assertion).
 | 12 | **Cancel fallback:** with evdev unavailable, `voicectl cancel` performs the same rewind over the socket (T8e) and the daemon logs the listener failure once at arm | **PASS with 3 NEW daemon-level reds named in Evidence** (core cancel claims all green) | Same rewind over the socket: `tests/test_streaming.py::test_e_cancel` (cancel performs the identical rewind — `press_backspace(len(tail)−1)`, buffered audio dropped, `listening` stays on, a second cancel is a no-op) + socket surface `test_dispatch_cancel_routes_to_daemon_cancel_and_returns_shape` (`tests/test_control_socket.py:326`, green). Evdev-unavailable fallback: `voicectl cancel` armed no-op smoke — **REGENERATED shell evidence** (`[PASS] T7 cancel smoke` line + evidence block below; recorded run). Listener failure logged once at arm: `test_zero_keyboard_warning_fires_once_at_first_arm` (`tests/test_key_listener.py:459`, green). Re-said sentence after a cancel streams live (BUG-002): `test_cancel_then_next_utterance_streams_live_daemon_level` + `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel` (tests/test_daemon.py, mocked **LIVE** — they drive `daemon.cancel()`, the same path `voicectl cancel` routes to). Cancel-then-stop disarms immediately — no ~5 s drain (BUG-007): `test_stop_after_cancel_disarms_immediately` + `test_next_utterance_after_cancel_rearms_final_pending` (tests/test_daemon.py); re-measured 2026-11-23 @ `8778fb2`: `timeout 300 uv run pytest tests/test_daemon.py -q -k "cancel_then_next_utterance or cancel_suppression_drops or stop_after_cancel or next_utterance_after_cancel"` → **3 passed / 1 failed** — the 1 is `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel`, the NEW eager-separator-shaped red named in row 11. **D3 regression coverage (names verified at HEAD, re-measured)** — D3.2 auto-repeat compensation: `test_autorepeat_ignored` + `test_repeated_backspace_presses_route_one_cancel_each` (`tests/test_key_listener.py`, green); D3.3 suppression-window latch bound (the 4× incident sequence → drop-cap force-close + sentinel self-heal): `test_cancel_suppression_drop_cap_force_closes_window_and_processes_final`, `test_arm_clears_stale_cancel_suppression`, `test_fresh_arm_clears_suppress_since`, `test_cancel_suppression_repress_restamp_does_not_reset_drop_counter`, `test_cancel_suppression_drop_counter_resets_on_sentinel_close` (green); one re-run command: `timeout 300 uv run pytest tests/test_daemon.py tests/test_key_listener.py -q -k "autorepeat or suppression or sentinel or repeated_backspace" --tb=no` → **7 passed / 3 failed**; the 3 reds are **NEW failures, not in G1's table** (same eager-separator shape — the post-close/self-heal commit types the glued-separator payload instead of the eager standalone `' '` op), named + escalated, never reclassified: `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel` (row 11's NEW red) + `test_lost_sentinel_self_heals_after_timeout` (the self-heal itself fired — `suppression window open >5.0s … closing the window and processing this final` WARNING logged — the typed-list assert carries the separator expectation) + `test_sentinel_consume_clears_suppress_since` (same shape). Core claims re-verified unchanged: socket rewind identical (`tests/test_streaming.py::test_e_cancel` green), second cancel a no-op (green), listener failure logged once at arm (`test_zero_keyboard_warning_fires_once_at_first_arm`, `tests/test_key_listener.py:459` — whole file green in the 2026-11-23 re-run: key_listener + control_socket = **64 passed**). |
 | D1 | **Media ducking (§4.2quinquies — NOT a §7 row):** music playing → arm → pauses ≤~1 s and resumes at stop; `duck_mode="volume"` ducks to `duck_volume_pct` and restores exactly; user media/volume changes mid-dictation never overridden; `duck_mode="off"` byte-identical to pre-D1; flipped default engages with no `[audio]` key | **PASS** | Scripted-LIVE 2026-11-23 (HEAD `b9da1eb` at recording): `timeout 900 bash tests/d1_duck_evidence.sh` → exit 0, **12/12 scenario checks** — the five §4.2quinquies acceptance rows mapped to scripted checks incl. **107 ms** MPRIS pause after arm-return (resume at stop, also 107 ms) and the exact 40%→15%→40% volume cycle; sovereignty ×4 (user-resume honored, user-paused stays paused, mid-arm 60% kept); `off` = zero `ducking:` journal lines; default engages with `[audio]` omitted (post-flip default `mpris`). Evidence: `tests/D1_DUCK_EVIDENCE.md` (journal-line excerpts verbatim; re-runnable command above). Unit: mocked-backend `tests/test_ducking.py` + `test_ducking_mpris.py` + `test_ducking_volume.py` + `test_ducking_async.py` = **69 passed** (17.6s, re-measured @ `8778fb2`). |
 | 13 | **Bulk text (§4.2sexies):** with `delivery="bulk-text"` every recognition update is visible in the focused field with no character-typing fallback; corrections replace verified owned text in one visible edit; unchanged results emit zero edits; any takeover/refusal/unknown stops delivery without retries or post-stop writes; `voicectl session [--copy]` recovers the last nonempty session; graduation to default requires G3+G6 — until then opt-in with claims reported unverified | **PASS-as-specified: shipped OPT-IN, claims reported UNVERIFIED** (G6: STAY OPT-IN) | Mode live behind `output.delivery="bulk-text"` (default `"stream-edit"` unchanged — the G6 consequence executed). Evidence (recorded lab registers, read-only): G2 controller gate **13/13** fake-target traces (`plan/008_a47116bb2b79/architecture/g2_gate_record.md`); G3 field matrix with honest rows — GTK-class full, pi-prompt **not verified** (visibility instrumentation absent; `passed:true` still counts unverified per R.2), browser insert-only (correction **REFUSED** by the ownership guard), `edit-count-law` **FAILED** ("warm-up overcount") (`g3_field_matrix.md`, `pi_row_verdicts.jsonl` 24 rows, `editor_browser_row_verdicts.jsonl` 17 rows); G4 clipboard gate L1 unprovable → refuse, L2–L6 verified (`g4_clipboard_verdicts.jsonl`); G5 timing BOTH routes failing — im-gtk backlog sustained (20 inserts / 0 corrections < 100 floor), pi-ghostty speech→visible 12.6 s median (`tests/G5_TIMING_EVIDENCE.md`); **`G6 DECISION: STAY OPT-IN (unmet: A-g3-matrix, B-integrity, C-g5-timing, D-sessions)`** — 0 of ≥3 operator writing sessions (`tests/G6_WRITING_SESSIONS.md`; decision line verbatim from `tests/G6_GRADUATION.md`); re-derive: `timeout 60 .venv/bin/python tests/g6_assessment.py`. `voicectl session [--copy]`: unit-tested (`tests/test_voicectl.py` session block), prints the recovered text exactly (no added newline), exit 1 when no completed session exists, `--copy` stages the Wayland clipboard + prints `copied N chars` and is a usage error (64) with any non-session command. |
-| 14 | **Editor integrations (§4.8.1):** T10a–c must pass and T10d results reported before claiming completion — T10a priming/compatibility, T10b native v1 lifecycle/recovery on the control socket, T10c real-editor qualification, T10d operator opt-in checklist | **PARTIAL — T10a/b PASS (automated, hermetic); T10c/d pending** | T10a **311/311** + T10b **167/167** + generic-migration **125/127** + daemon CPU baseline **271 passed / 20 failed** with the FAILED-name set **identical** to the `tests/G1_BASELINE.md` CPU addendum inventory (zero NEW, zero GONE, zero skips) — all **LIVE** 2026-11-28 @ HEAD `8ab3fb3` under AGENTS.md dual timeouts (inner GNU `timeout` + bounded capture). Commands, FAILED-name classifications and the unresolved list: the `## T10a/b + generic regression gate (P1.M2.T3.S1, 2026-11-28 @ HEAD 8ab3fb3)` section below. T10c (real editors in PTYs) is P1.M2.T3.S2/S3 and T10d (operator checklist) is P1.M2.T3.S4 — deliberately NOT run here (no desktop, editor, device, service, or model touched; hermeticity tripwires in the T10b suites all green). Generic-migration caveat: 2 `test_systemd_unit.py` reds named + classified in the section below (stale landed test needles vs install.sh's correct 8-command usage line; product surface correct, escalated to the owning task — never edited to green here). |
+| 14 | **Editor integrations (§4.8.1):** T10a–c must pass and T10d results reported before claiming completion — T10a priming/compatibility, T10b native v1 lifecycle/recovery on the control socket, T10c real-editor qualification, T10d operator opt-in checklist | **PARTIAL — T10a/b PASS (automated, hermetic); T10c PASS for Pi + stock Pi-Bolt (P1.M2.T3.S2, isolated PTYs); T10c Neovim pending (S3); T10d pending (S4)** | T10a **311/311** + T10b **167/167** + generic-migration **125/127** + daemon CPU baseline **271 passed / 20 failed** with the FAILED-name set **identical** to the `tests/G1_BASELINE.md` CPU addendum inventory (zero NEW, zero GONE, zero skips) — all **LIVE** 2026-11-28 @ HEAD `8ab3fb3` under AGENTS.md dual timeouts (inner GNU `timeout` + bounded capture). Commands, FAILED-name classifications and the unresolved list: the `## T10a/b + generic regression gate (P1.M2.T3.S1, 2026-11-28 @ HEAD 8ab3fb3)` section below. T10c (real editors in PTYs) for Pi + stock Pi-Bolt is **PASS** — P1.M2.T3.S2, isolated PTYs, 8/8 scenarios per binary, blockers none (the `## T10c — Pi + stock Pi-Bolt (P1.M2.T3.S2, 2026-11-28 @ HEAD 48e339f)` section below); T10c Neovim remains P1.M2.T3.S3 (pending) and T10d (operator checklist) is P1.M2.T3.S4 — deliberately NOT run here (no desktop, editor, device, service, or model touched; hermeticity tripwires in the T10b suites all green). Generic-migration caveat: 2 `test_systemd_unit.py` reds named + classified in the section below (stale landed test needles vs install.sh's correct 8-command usage line; product surface correct, escalated to the owning task — never edited to green here). |
 
 ### Evidence block — criteria 5, 6, 8, 9, 10 (verbatim from a passing `./tests/test_idle_and_gpu.sh`)
 
@@ -391,4 +391,79 @@ timeout 500 .venv/bin/python -m pytest tests/test_daemon.py -q --tb=no -rf
 
 Raw bounded run captures: `plan/009_ef3b49b0fc0d/P1M2T3S1/research/` (`t10a_run…`,
 `t10b_run…`, `gen_run…`, `daemon_run…` `2026-11-28_head8ab3fb3.txt` + the two name lists).
+
+## T10c — Pi + stock Pi-Bolt (P1.M2.T3.S2, 2026-11-28 @ HEAD `48e339f`)
+
+**Scope.** PRD §6 T10c for the Pi adapter: the SHIPPED extension (`integrations/pi/index.ts`)
+qualified under the actual upstream Pi and the stock non-JIT Pi-Bolt, each in a bounded
+PRIVATE PTY (no tmux, no DISPLAY/WAYLAND_DISPLAY/DBUS, `PATH=<shim>:/usr/bin:/bin` — desktop
+systemd tools shimmed into a tripwire, isolated HOME/XDG/cwd, non-default XDG) against a
+scripted fake native-v1 daemon (`tests/pi_t10c_fake_daemon.mjs`). No live service, no model,
+no desktop tool ran (the PATH-shim tripwire recorded ZERO execs across every scenario). The
+tmux lab's verdict was NOT carried forward (verification.md); this is a new runner.
+
+**Commands (verbatim, AGENTS.md dual timeouts):**
+
+```
+timeout 120 .venv/bin/python -m pytest tests/test_pi_adapter_limits.py -q
+timeout 600 env PI_T10C=1 .venv/bin/python tests/pi_t10c_pty.py --bin "$HOME/.local/bin/pi"     --json <workdir>/pi.json
+timeout 600 env PI_T10C=1 .venv/bin/python tests/pi_t10c_pty.py --bin "$HOME/.local/bin/pi-bolt" --json <workdir>/bolt.json
+timeout 900 env PI_T10C=1 bash -c 'cd integrations/pi && node --test test/t10c.test.ts'
+(cd integrations/pi && timeout 180 npm test && timeout 120 npx tsc --noEmit -p .)
+```
+
+**Versions + provenance (recorded from the binaries run — not from any candidate list):**
+
+| Binary | Resolved | Version string | Provenance |
+|---|---|---|---|
+| `~/.local/bin/pi` | `~/.local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js` | `1.7.0` | upstream `@earendil-works/pi-coding-agent` (node bundle, non-ELF) |
+| `~/.local/bin/pi-bolt` | `~/.pi-bolt/pi-bolt-linux-x64/pi` (readlink -f) | `1.7.0 (Pi-Bolt 1.4.0, linux-x64, JIT off)` | ELF magic `\x7fELF` verified; stock, no patch, JIT off |
+
+NOTE (honest drift): the live Bolt binary reports **Pi-Bolt 1.4.0** — newer than the
+`editor_apis.md` candidate pin (1.3.2) and the pre-T10c README rows. Recorded as resolved
+per the item's law (versions are claims only when read off the binary that ran).
+
+**Scenario matrix — 8/8 PASS on BOTH binaries (no FAIL, no BLOCKED):**
+
+| # | Scenario | Evidence (adapter-contract, not screen scraping) |
+|---|---|---|
+| 1 | version_provenance | version strings + `readlink -f` + ELF magic above |
+| 2 | nonempty_draft_pointer_start | `[start]` SGR click on a typed 11-byte draft → ONE `editor-start` whose context is EXACTLY the draft (byte length 11 logged by the peer; text redacted) → `listening{context_seeded:true}`; no slash command typed |
+| 3 | finals_and_undo | finals ` alpha`/` beta` → `applied{1,2}` (each sent ONLY after a byte-exact full-text+UTF-16-caret read-back); ONE undo per final proven by re-Start context lengths 11 → 18 → 11 (expected lengths derived from the SHARED `voice_typing/editor_protocol.py:splice_padding` oracle — one undo peels exactly one §C-padded splice); each undo revokes (peer `lost` frame + visible `dictation ended (target_lost)` warning) |
+| 4 | stop_vs_cancel | stop leg: drain final applied → `[stop]` click → wire `stop` → `ended{reason:"stopped",recoverable:true}` with NO loss warning; cancel leg: `[cancel]` click → wire `cancel` → `ended{reason:"cancelled"}`; a ghost final queued after the cancel was NEVER delivered |
+| 5 | unicode_pad_vector | shared fixture `pad.unicode.text` (`"wörld 😀"`) spliced after `héllo` → `applied{1}` (padding-oracle read-back byte-exact incl. astral plane) → one undo peels exactly it (re-Start context 6) |
+| 6 | edit_and_return_sticky | type `X` then Backspace (net-zero) → `lost` frame + target-loss warning; a later daemon final never delivered; no `applied` after the loss; sticky (no re-pin) |
+| 7 | remap_revoke_before_launch | `app.editor.external` REMAPPED to `ctrl+e` via isolated-HOME `keybindings.json` (pinned v1.7.0 docs format); chord press → `lost` frame timestamp < fake-editor marker mtime (order asserted); fake child ran; no system editor (`EDITOR` pointed at the stub; `nano/vi/vim` shimmed) |
+| 8 | no_daemon_no_fallback | with the peer killed: `[start]` → visible connect-failure warning; NOTHING typed anywhere (draft intact); PATH-shim tripwire EMPTY for the whole run |
+
+**§4.8.1 E static scan** (`tests/test_pi_adapter_limits.py`, always-on): **19 passed** —
+forbidden tokens (audio capture / sox / arecord / ffmpeg / whisper / RealtimeSTT / provider
+SDKs) absent from all shipped sources; no import edge into a pi-voice-stt checkout;
+`pi.registerShortcut` present ONLY inside the explicit `options.mappings?.length` opt-in
+guard; `handleInput` stays `: void` (observe + delegate — never consumes Enter) with bare
+`\n` excluded from the staged-command matcher; the onSubmit hook only OBSERVES then chains
+to the app handler; adapted `src/ui/` files carry their attribution headers.
+
+**Adapter suites**: `npm test` all green (2 env-gated/deferred skips — unchanged);
+`tsc --noEmit -p .` clean. Both pass with the pi-voice-stt checkout ABSENT from this machine
+(the adapter loads without the reference).
+
+**Honest observations (recorded, not fixed — no adapter source was touched):**
+
+1. NAMED BLOCKER for P1.M2.T1.S6 (attribution owner): the notices table names `editor.ts`
+   among the adapted surfaces (the `renderTopBorder` label/borderColor borrow), but
+   `editor.ts` carries no in-file pi-voice-stt header (the attribution lives in
+   THIRD_PARTY_NOTICES.md only). The static scan pins the DOCUMENTED state; the header
+   belongs to the owning task.
+2. The visible notice for a target-loss revocation (user key / external chord / edit) is
+   `voice-typing: dictation ended (target_lost).` (warning level, session.ts endMessage) —
+   the guard's finer reason (`user_input`/`external_action`/`edit_and_return`) is internal;
+   the peer's `lost` frame is the per-loss authoritative count.
+3. Bolt version drift (1.3.2 → 1.4.0) is recorded above; `editor_apis.md`/older README rows
+   citing 1.3.2 are stale on this machine.
+
+Raw verdict JSONs: captured per run via `--json` (scenario statuses + evidence strings);
+re-derivable by re-running the commands above. Scratch teardown verified (`/tmp` carries no
+`vt-t10c.*`; no leftover children; the user's `~/.pi` untouched; the production unit was
+never started or stopped).
 

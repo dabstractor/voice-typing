@@ -894,7 +894,7 @@
               "type": "Task",
               "id": "P1.M2.T3",
               "title": "Qualify T10 and record outstanding checks",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Run bounded hermetic daemon and real-editor qualification, including the §4.8.1 E reference-reuse limits (borrowed UI only, no adopted audio/process/timer/default-binding behavior, no required reference checkout), record exact versions and no-regression evidence, and separate opt-in T10d from automated claims.",
               "subtasks": [
                 {
@@ -929,7 +929,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T3.S2",
                   "title": "Qualify Pi and stock Pi-Bolt in private PTYs",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S5",
@@ -957,7 +957,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T3.S3",
                   "title": "Qualify Neovim Insert behavior and isolation",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T2.S4",
@@ -985,7 +985,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T3.S4",
                   "title": "Publish the opt-in T10d checklist and results status",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M2.T3.S1",
