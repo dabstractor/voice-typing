@@ -481,6 +481,13 @@ def test_shutdown_expires_recovery_and_ends_without_drain():
     assert settle_handle in mt.cancelled  # the settle watchdog was retired
     assert d._native_recovery.recover(SID) is None  # store expired at exit
     assert d._native_recovery.counts() == (0, 0)
+    # BUG-003: the shutdown end NEVER advertises recovery (the store was just expired):
+    st = d.native_last_end()
+    assert st.recoverable is False and st.hint == NATIVE_HINT_NONE
+    assert st.frame() == build_ended_frame(SID, "shutdown", False)
+    assert td_cb.states[0].recoverable is False and td_cb.states[0].hint == NATIVE_HINT_NONE
+    nat = d.status_snapshot()["native"]
+    assert nat["recoverable"] is False and nat["hint"] == "none"
     assert len(ends.records) == 1 and len(td_cb.states) == 1
 
     d.shutdown()  # a second exit call is idempotent and keeps the store empty
@@ -504,6 +511,31 @@ def test_shutdown_method_alone_expires_recovery():
     assert d.native_last_end().reason == "shutdown"
     assert d._native_recovery.recover(SID) is None
     assert d._native_recovery.counts() == (0, 0)
+    # BUG-003: the DIRECT shutdown() entry agrees with request_shutdown (same funnel):
+    st = d.native_last_end()
+    assert st.recoverable is False and st.hint == NATIVE_HINT_NONE
+    assert st.frame() == build_ended_frame(SID, "shutdown", False)
+    nat = d.status_snapshot()["native"]
+    assert nat["recoverable"] is False and nat["hint"] == "none"
+
+
+def test_native_end_hint_shutdown_never_promises_recovery():
+    """BUG-003 (pure policy): EVERY shutdown end is (False, none) — with nothing retained, with an
+    un-offered final, and with a possibly-applied offer (the exit wipes the store either way).
+    Non-shutdown reasons keep their mapping (controls)."""
+    from voice_typing.session_recovery import NativeRecoverySnapshot
+
+    def snap(pa: bool):
+        return NativeRecoverySnapshot(SID, TEXT, False, pa, 1, "shutdown", 0.0)
+
+    assert native_end_hint("shutdown", None) == (False, NATIVE_HINT_NONE)
+    assert native_end_hint("shutdown", snap(False)) == (False, NATIVE_HINT_NONE)
+    assert native_end_hint("shutdown", snap(True)) == (False, NATIVE_HINT_NONE)
+    # controls — the non-shutdown mapping is byte-identical:
+    assert native_end_hint("timeout", snap(True)) == (True, NATIVE_HINT_RECOVER_MAYBE_APPLIED)
+    assert native_end_hint("cancelled", snap(True)) == (True, NATIVE_HINT_RECOVER_MAYBE_APPLIED)
+    assert native_end_hint("cancelled", snap(False)) == (False, NATIVE_HINT_NONE)
+    assert native_end_hint("target_lost", None) == (False, NATIVE_HINT_NONE)
 
 
 def test_dead_child_ends_without_drain_exactly_once():

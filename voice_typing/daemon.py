@@ -306,7 +306,25 @@ def native_end_hint(reason: str, snapshot: "session_recovery.NativeRecoverySnaps
     """P1.M1.T4.S6 (pure): (recoverable, hint) from the recovery snapshot taken AFTER
     end_session (§4.8.1 C). None → nothing retained → not recoverable. A `cancelled`
     session is NEVER advertised as recoverable — the user asked to drop the words — unless
-    an edit may already have landed (snapshot.possibly_applied), which MUST be reported."""
+    an edit may already have landed (snapshot.possibly_applied), which MUST be reported.
+
+    SHUTDOWN EXCEPTION (BUG-003 / P1.M1.T3.S1): reason 'shutdown' NEVER advertises recovery —
+    request_shutdown()/shutdown() expire the recovery store at exit (_native_expire_at_exit)
+    immediately after this hint is computed, so a `recoverable:true` end would point the editor
+    at `voicectl recover <id>` against a daemon that no longer holds the text (PRD §4.8.1 B:
+    shutdown cleans up "without promising a recoverable drain"; §4.8.1 C: no durable recovery
+    past restart). The `ended` frame therefore carries recoverable:false and no hint, with or
+    without an unsettled offer. NativeEndState.possibly_applied still reports whether an offer
+    write was attempted; lack of recovery does NOT prove an edit was unapplied.
+    """
+    if reason == "shutdown":
+        # BUG-003 (P1.M1.T3.S1): request_shutdown()/shutdown() expire the native recovery store at
+        # exit (_native_expire_at_exit), so a `recoverable:true` end would point the editor at
+        # `voicectl recover <id>` against a daemon that no longer holds the text (PRD §4.8.1 B:
+        # shutdown cleans up "without promising a recoverable drain"; §4.8.1 C: no durable recovery
+        # past restart). The possibly-applied diagnostic stays truthful in NativeEndState — lack of
+        # recovery does NOT prove an edit was unapplied.
+        return False, NATIVE_HINT_NONE
     if snapshot is None:
         return False, NATIVE_HINT_NONE
     if reason == "cancelled" and not snapshot.possibly_applied:
@@ -350,10 +368,14 @@ class NativeEndState:
           snapshot is immutable: active_id() == id → busy; recover(id or None) → None →
           not_found; else {ok, id, text, truncated, possibly_applied} from
           NativeRecoverySnapshot (≤ 1 MiB escaped). Daemon exit clears the store (no durable
-          recovery promised). Use state.hint only for hints, never for the reply.
+          recovery promised). A `shutdown` end therefore always carries recoverable == false /
+          hint 'none' (BUG-003) — never a recovery promise. Use state.hint only for hints,
+          never for the reply.
       Adapters (P1.M2.T1/T2): on `ended` with reason ∉ {stopped, idle} show the editor-side
           warning; with recoverable == true append "Unconfirmed text: voicectl recover <id>"
-          (§4.8.1 C wording).
+          (§4.8.1 C wording). For reason 'shutdown' do NOT render a recovery command
+          (recoverable is always false there); the shutdown warning must not claim the words
+          were definitely not typed.
     """
 
     session_id: str

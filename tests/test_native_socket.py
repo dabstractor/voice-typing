@@ -1256,3 +1256,33 @@ def test_lost_during_starting_ends_immediately(tmp_path, monkeypatch):
         e.srv.stop()
         _until(lambda: len(e.sessions) == 0)
 
+
+# === BUG-003 / P1.M1.T3.S1: shutdown never promises recovery ==========================
+
+
+def test_quit_with_unacked_final_ends_shutdown_not_recoverable(env):
+    """BUG-003: quit with an OFFERED, un-ACKed final. request_shutdown expires the native store at
+    exit, so the terminal frame must NOT promise recovery: ended{shutdown, recoverable:false} with
+    exactly four keys; native_last_end keeps the truthful possibly_applied diagnostic (the offer write
+    WAS attempted — lack of recovery does not prove the edit was unapplied); status agrees; the store
+    is empty afterwards (no durable recovery past exit, PRD §4.8.1 B/C)."""
+    c = _owner_listening(env)
+    _emit_final(env, 7, "unacked words here")
+    assert c.expect()["event"] == "final"  # the offer reached the owner …
+    # … and is deliberately NEVER acknowledged
+    other = Client(env.path)
+    other.send({"cmd": "quit"})
+    assert other.recv() == {"ok": True, "shutting_down": True}
+    ended = c.expect()
+    assert ended == {"event": "ended", "id": SID, "reason": "shutdown",
+                     "recoverable": False}, ended  # 4 keys; no hint/command text
+    assert c.recv() is None
+    st = env.d.native_last_end()
+    assert st is not None and st.reason == "shutdown"
+    assert st.recoverable is False and st.hint == "none"
+    assert st.possibly_applied is True  # diagnostic PRESERVED
+    assert env.d.status_snapshot()["native"] == {
+        "state": "ended", "id": SID, "reason": "shutdown",
+        "recoverable": False, "hint": "none"}
+    assert env.d._native_recovery.recover(SID) is None  # expired at exit — hence no promise
+

@@ -83,14 +83,14 @@
               "type": "Task",
               "id": "P1.M1.T3",
               "title": "Stop advertising recovery at shutdown (BUG-003)",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Make the shared terminal state truthful before exit clears the in-memory recovery store.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T3.S1",
                   "title": "Suppress the shutdown recovery promise in the daemon end state",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; request_shutdown() and shutdown() both expire native recovery at exit, but the shared end hint currently trusts any retained snapshot.\nINPUT: voice_typing/daemon.py native_end_hint(), _native_finish_locked(), NativeEndState, request_shutdown(), shutdown(), and ControlServer._retire_sessions.\nLOGIC: At the common policy boundary choose recoverable:false and NATIVE_HINT_NONE for shutdown with or without an unsettled offer. Preserve diagnostics about possibly-applied edits, other reasons' recovery, the four-key last frame, immediate wind-down and exit expiry. In tests/test_native_socket.py extend quit with an offered/unACKed final; in tests/test_native_teardown.py cover direct shutdown and verify hint/status/store without inventing durable recovery.\nMOCKING: Existing fake host, private socket, fake timers/warning sink; do not stop the live systemd service.\nOUTPUT: A consistent shutdown terminal frame, native status and hint contract for P1.M1.T4.S1 and P1.M1.T4.S2.\nDOCS: [Mode A] Update native_end_hint and NativeEndState consumer docstrings to describe the shutdown exception, including that lack of recovery does not prove an edit was unapplied.",
