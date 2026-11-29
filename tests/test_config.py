@@ -949,3 +949,61 @@ def test_realtime_processing_pause_still_typed_not_ranged():
     AsrConfig(realtime_processing_pause=0.15)
     with pytest.raises(TypeError, match="realtime_processing_pause"):
         AsrConfig(realtime_processing_pause="0.15")
+
+
+# ---------------------------------------------------------------------------
+# BUG-004 (P1.M2.T1.S1): [feedback] state_file type + [filter] min_chars range
+# ---------------------------------------------------------------------------
+
+def test_state_file_wrong_type_raises():
+    """A non-str [feedback] state_file is rejected at LOAD with a TypeError naming it — including
+    FALSEY non-strings (False/0/[]), which a truthiness check would wave through. '' stays valid."""
+    for bad in (123, 1.5, True, False, [], ["/tmp/x"]):
+        with pytest.raises(TypeError, match="state_file"):
+            FeedbackConfig(state_file=bad)
+        with pytest.raises(TypeError, match="state_file"):
+            VoiceTypingConfig.from_toml({"feedback": {"state_file": bad}})
+    with pytest.raises(TypeError, match="state_file"):  # None is not a TOML value — direct only
+        FeedbackConfig(state_file=None)
+
+
+def test_state_file_empty_string_still_lazy_and_nonempty_verbatim(monkeypatch):
+    """Valid strings are unchanged: '' -> lazy XDG resolution (RuntimeError when unset); nonempty -> verbatim."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    assert FeedbackConfig(state_file="").resolved_state_file() == "/run/user/1000/voice-typing/state.json"
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    with pytest.raises(RuntimeError):
+        FeedbackConfig(state_file="").resolved_state_file()
+    assert FeedbackConfig(state_file="/tmp/custom.json").resolved_state_file() == "/tmp/custom.json"
+
+
+def test_min_chars_negative_raises_value_error():
+    """min_chars < 0 is a correct TYPE with a disallowed VALUE -> field-named ValueError; 0 stays valid."""
+    for bad in (-1, -999):
+        with pytest.raises(ValueError, match="min_chars"):
+            FilterConfig(min_chars=bad)
+        with pytest.raises(ValueError, match="min_chars"):
+            VoiceTypingConfig.from_toml({"filter": {"min_chars": bad}})
+    assert FilterConfig(min_chars=0).min_chars == 0
+    assert VoiceTypingConfig.from_toml({"filter": {"min_chars": 0}}).filter.min_chars == 0
+
+
+def test_min_chars_type_guard_precedes_range():
+    """Wrong types raise the EXISTING TypeError and never reach the range comparison."""
+    for bad in ("two", 2.0, True):
+        with pytest.raises(TypeError, match="min_chars"):
+            VoiceTypingConfig.from_toml({"filter": {"min_chars": bad}})
+
+
+def test_state_file_and_min_chars_repro_through_toml_file(tmp_path):
+    """The actual from_toml_file boundary: two invalid files fail with field-named errors; a valid one loads."""
+    def _load(text):
+        p = tmp_path / "c.toml"
+        p.write_text(text, encoding="utf-8")
+        return VoiceTypingConfig.from_toml_file(p)
+    with pytest.raises(TypeError, match="state_file"):
+        _load('[feedback]\nstate_file = 123\n')
+    with pytest.raises(ValueError, match="min_chars"):
+        _load("[filter]\nmin_chars = -1\n")
+    ok = _load('[feedback]\nstate_file = ""\n[filter]\nmin_chars = 0\n')
+    assert ok.feedback.state_file == "" and ok.filter.min_chars == 0

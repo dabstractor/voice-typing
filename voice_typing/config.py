@@ -347,8 +347,19 @@ class FeedbackConfig:
         and the unknown-key TypeError. hypr_notify / notify_on_final are validated as GENUINE bools
         (BUG-007): a quoted TOML "false" parses as str and is truthy — it would silently INVERT the
         written intent (toasts still pop), so it is rejected at load like every sibling bool key.
-        state_file is still validated only at file-open (a wrong type fails there with a clear error).
+        state_file must be a str (BUG-004): a number/bool/array is rejected at LOAD with a
+        field-named TypeError — '' still resolves lazily to $XDG_RUNTIME_DIR/voice-typing/state.json
+        and nonempty strings are returned verbatim (no existence/absolute-path tightening).
         """
+        # BUG-004: isinstance(str), NOT a truthiness check — "" is VALID (lazy XDG) while
+        # 0/False/[] are falsey NON-STRINGS a truthiness check would wave through, and a
+        # truthy non-string only detonated at the FIRST STATE WRITE (TypeError: 'int' object
+        # is not callable) far from the config mistake. Fail at load, naming the field.
+        if not isinstance(self.state_file, str):
+            raise TypeError(
+                f"[feedback] state_file expects str, got "
+                f"{type(self.state_file).__name__}: {self.state_file!r}"
+            )
         _v = self.notify_ms
         if isinstance(_v, bool) or not isinstance(_v, int):
             raise TypeError(
@@ -433,7 +444,9 @@ class FilterConfig:
         are not the issue — clean() itself raises before typing). This raises TypeError at LOAD
         time, mirroring AsrConfig/OutputConfig/FeedbackConfig + the unknown-key rejection.
         bool is rejected for min_chars even though bool is an int subclass (a `min_chars = true`
-        config typo is not a meaningful threshold).
+        config typo is not a meaningful threshold). min_chars must be NONNEGATIVE (0 valid); a
+        negative threshold is a correct type with a disallowed value -> ValueError (BUG-004),
+        placed AFTER the type guard so wrong types still raise TypeError.
         """
         # min_chars: a non-bool int (a float threshold like 2.0 would technically compare but is
         # not a meaningful char count and config.toml documents it as an int — accept int only).
@@ -442,6 +455,12 @@ class FilterConfig:
             raise TypeError(
                 f"[filter] min_chars expects int, got {type(_v).__name__}: {_v!r}"
             )
+        # BUG-004 (the notify_ms type-then-range precedent): a NEGATIVE threshold is a correct
+        # type with a disallowed VALUE — a silently never-rejecting filter (every final length
+        # >= min_chars). 0 stays valid (type everything). The TypeError above still fires
+        # first, so only a genuine negative int reaches this comparison.
+        if _v < 0:
+            raise ValueError(f"[filter] min_chars must be a nonnegative integer, got {_v}")
         # blocklist: must be a LIST before anything iterates it (VT-003 residual after
         # BUG-007). TOML's flexible types made these load-time silent traps:
         #   blocklist = "you"  -> iterated CHARACTER-WISE, so clean()'s blocklist became

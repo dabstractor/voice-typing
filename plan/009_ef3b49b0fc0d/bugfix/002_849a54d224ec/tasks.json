@@ -11,7 +11,7 @@
           "type": "Milestone",
           "id": "P1.M1",
           "title": "Reliable seeded starts and native termination",
-          "status": "Complete",
+          "status": "Ready",
           "description": "Fit realistic seeds, recover a fenced in-flight final after target loss, and report only recovery the daemon can actually provide.",
           "tasks": [
             {
@@ -107,7 +107,7 @@
               "type": "Task",
               "id": "P1.M1.T4",
               "title": "Surface truthful loss and shutdown notices in both editors",
-              "status": "Complete",
+              "status": "Ready",
               "description": "Show users when to restart or recover while distinguishing authoritative daemon ends from uncertain local transport loss.",
               "subtasks": [
                 {
@@ -134,7 +134,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T4.S2",
                   "title": "Give Pi reason-specific terminal warnings",
-                  "status": "Complete",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T2.S2",
@@ -165,14 +165,14 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Close load-time validation gaps (BUG-004)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Add field-aware validation without moving hardware/model probing into config load or changing valid defaults.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "Validate state-file type and minimum character range",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; __post_init__ runs through both direct construction and VoiceTypingConfig.from_toml_file().\nINPUT: voice_typing/config.py FeedbackConfig.state_file/resolved_state_file() and FilterConfig.min_chars.\nLOGIC: Reject non-string state_file values (including falsey booleans/arrays/numbers) with a field-named TypeError. Keep empty-string lazy XDG resolution and nonempty string paths unchanged. Reject negative min_chars with field-named ValueError after the existing non-bool int guard; zero remains valid. Exercise invalid TOML and valid controls in tests/test_config.py; preserve tests/test_config_repo_default.py.\nMOCKING: pytest tmp_path and monkeypatched XDG env only; no Feedback writer or live desktop.\nOUTPUT: Existing loaded config types with early errors and unchanged lazy resolved_state_file() for valid inputs.\nDOCS: [Mode A] Update config.toml state_file/min_chars inline comments and FeedbackConfig/FilterConfig validation docstrings.",
@@ -187,7 +187,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S2",
                   "title": "Enforce finite nonnegative ASR durations",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; both silence fields are already guarded but cadence and idle durations only have type guards.\nINPUT: voice_typing/config.py AsrConfig.__post_init__ numeric fields: post_speech_silence_duration, lite_post_speech_silence_duration, realtime_processing_pause, auto_stop_idle_seconds, auto_unload_idle_seconds.\nLOGIC: Consistently enforce finite nonnegative int/float after the non-bool numeric type checks; correct type with bad value raises field-named ValueError (no raw conversion OverflowError). Keep zero/idle-disable, normal ints/floats and shipped defaults. Add parameterized real-TOML negative, nan, ±inf, bool, zero and positive cases in tests/test_config.py; keep existing legacy/active silence boundary coverage.\nMOCKING: Pure config and temp TOML; no clock, ASR or host initialization.\nOUTPUT: Existing AsrConfig durations with a uniform load-time range contract; P1.M2.T1.S3 consumes the same validation boundary without changing numeric behavior.\nDOCS: [Mode A] Update config.toml inline ASR duration constraints and AsrConfig validation documentation without changing defaults.",
@@ -202,7 +202,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S3",
                   "title": "Validate ASR language and compute-type spellings offline",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S2"

@@ -69,7 +69,7 @@ duck_volume_pct  = 15      # target sink volume % for the "volume" tier (wpctl).
 
 [feedback]   # runtime state file + Hyprland notifications
 
-state_file  = ""        # "" (empty) -> resolved at runtime to $XDG_RUNTIME_DIR/voice-typing/state.json (set by systemd user sessions). Set an absolute path to override. If empty AND XDG_RUNTIME_DIR is unset, the daemon raises at write time (no silent fallback). Leave empty for normal use.
+state_file  = ""        # "" (empty) -> resolved at runtime to $XDG_RUNTIME_DIR/voice-typing/state.json (set by systemd user sessions). Set an absolute path to override. If empty AND XDG_RUNTIME_DIR is unset, the daemon raises at write time (no silent fallback). Leave empty for normal use. Must be a string — a number/bool/array is rejected at load.
 hypr_notify = true      # show a hyprctl notify one-liner for start/final/stop. Requires Hyprland; harmless elsewhere (the notify call is skipped when false). (bare true/false — a quoted "false" is REJECTED)
 notify_ms   = 2500      # how long the hyprctl notification stays on screen, in milliseconds. Range: integer >= 0 (0 = no duration); negatives rejected at load (BUG-007).
 notify_on_final = true  # also pop a hyprctl popup for each FINALIZED utterance ("✔ <text>")? The text is already typed into the focused window, so this is redundant for most setups — set false to keep only the brief Recording / Recording Stopped toasts. hypr_notify=false still suppresses EVERYTHING. (bare true/false — a quoted "false" is REJECTED)
@@ -77,7 +77,7 @@ notify_on_final = true  # also pop a hyprctl popup for each FINALIZED utterance 
 
 [filter]   # post-recognition text cleanup (consumed by textproc.clean)
 
-min_chars = 2           # finals shorter than this many characters are dropped (filters out "oh", "huh", etc.). Set 1 to type everything.
+min_chars = 2           # finals shorter than this many characters are dropped (filters out "oh", "huh", etc.). Set 1 to type everything. Nonnegative integer (0 = type everything); negative values are rejected at load.
 blocklist = [           # EXACT, case-insensitive matches that are dropped instead of typed. These are the classic Whisper silence hallucinations. Add your own; remove any you actually say.
   "thank you.",                   # most common hallucination
   "thanks for watching.",         # YouTube-style filler
