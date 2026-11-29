@@ -228,6 +228,38 @@ def model_tokenizer(model: Any) -> Any:
     return None
 
 
+def _token_ids(encode_result: Any) -> list[int]:
+    """Reduce ANY tokenizer encode() result to a plain list of token IDs.
+
+    The installed faster-whisper 1.x exposes `model.hf_tokenizer` as a RAW HF
+    `tokenizers.Tokenizer` whose encode() returns an `Encoding` OBJECT (carrying
+    `.ids`) — not `list[int]` — and whose decode() accepts only int IDs, so every
+    sizing/slicing/decoding/counting operation on the raw result raised TypeError
+    inside the fitter, was swallowed to \"\", and mapped a VALID seed to
+    UNCONFIRMED (BUG-001, P1.M1.T1.S1). This is the ONE shared boundary:
+    an `Encoding` -> its `.ids`; a `list[int]`-returning wrapper (faster-whisper's
+    own tokenizer wrapper, older doubles) or a pure test callable's list -> itself.
+    PURE.
+    """
+    ids = getattr(encode_result, "ids", encode_result)
+    return list(ids)
+
+
+def _encode_ids(tok: Any, text: str) -> list[int]:
+    """encode(text) -> NON-SPECIAL token IDs (faster-whisper's wrapper convention).
+
+    faster-whisper's own tokenizer wrapper calls the underlying HF tokenizer with
+    `add_special_tokens=False` and extracts `.ids`; the raw-HF path must match so
+    counts and budgets are computed on the SAME ID basis the model prompt uses.
+    The kwarg is probed with a TypeError fallback: list-returning wrappers and the
+    pure test callables take only `(text)` and stay untouched. PURE.
+    """
+    try:
+        return _token_ids(tok.encode(text, add_special_tokens=False))
+    except TypeError:
+        return _token_ids(tok.encode(text))
+
+
 def fit_initial_prompt(
     text: str,
     *,
@@ -240,6 +272,12 @@ def fit_initial_prompt(
     PURE (unit-tested) and sentence-cut-FREE: unlike rolling_context_prompt — which slices at
     .?! (the ROLLING path's rule once finals exist) — the seed is pre-caret editor text and
     is fitted purely by tokens; the .?! characters carry no special meaning here.
+
+    TOKEN-API AGNOSTIC (BUG-001, P1.M1.T1.S1): `encode` may return any token-API shape — a
+    raw HF `Encoding` object or a plain `list[int]` — and every result is reduced to IDs at
+    the shared `_token_ids` boundary before any sizing/slicing/decoding/counting; the
+    candidate re-encode check below goes through the same boundary. `decode` receives only
+    plain int IDs either way.
 
     Algorithm: whitespace-normalize; encode; if the token count is within budget, return the
     normalized text. Otherwise binary-search the smallest cut whose suffix (a) round-trips
@@ -257,7 +295,7 @@ def fit_initial_prompt(
         norm = " ".join(text.split())
         if not norm:
             return ""
-        toks = encode(norm)
+        toks = _token_ids(encode(norm))
         total = len(toks)
         if total <= budget:
             return norm
@@ -270,7 +308,7 @@ def fit_initial_prompt(
             decoded_suffix = decode(suffix)
             if cut > 0 and decode(toks[:cut]) + decoded_suffix != full:
                 return False  # the cut would split a codepoint / emoji sequence
-            return len(encode(decoded_suffix)) <= budget
+            return len(_token_ids(encode(decoded_suffix))) <= budget
 
         # The search's upper bound must be a FEASIBLE cut: scanning down from the last token
         # skips the tail's partial codepoint group (a cut inside the final multi-token emoji
@@ -403,6 +441,17 @@ class PromptedExecutor:
         Never raises; never builds the model here (that would import CUDA on the caller's
         thread — warmup() owns model construction); NEVER logs or returns the seed text
         (counts and exception TYPE names only — the seed is user dictation).
+
+        TOKEN-API AGNOSTIC + RAW-HF CONVENTIONS (BUG-001, P1.M1.T1.S1): the installed
+        faster-whisper 1.x exposes `hf_tokenizer` as a RAW HF `tokenizers.Tokenizer`
+        (encode() -> `Encoding` object) — every encode result is normalized to plain IDs
+        at the `_encode_ids` boundary, with the wrapper's `add_special_tokens=False`
+        convention honored on the raw path. On that raw path the APPLIED count is
+        proven on the model's LEADING-SPACE seed form (" " + fitted — faster-whisper
+        prepends a space to a stripped seed): if the space pushes the count over the
+        budget, the fit is re-run one token tighter so the proven bound is valid for
+        the decode-side window; a seed that cannot fit even then is UNCONFIRMED,
+        never a silently left-clipped prompt.
         """
         with self._lock:
             model = self._model
@@ -420,17 +469,51 @@ class PromptedExecutor:
                     "context-prompt: initial install unconfirmed (no usable tokenizer/budget)"
                 )
                 return PromptInstallResult(PromptState.UNCONFIRMED)
+
+            def _enc_ids(t: str) -> list[int]:
+                # BUG-001 (P1.M1.T1.S1): the raw HF path returns an `Encoding` object and
+                # must be encoded with add_special_tokens=False (faster-whisper's wrapper
+                # convention) — normalize at this ONE shared boundary; list-returning
+                # wrappers and pure test callables pass through unchanged.
+                return _encode_ids(tok, t)
+
             try:
                 if not (text or "").strip():  # None/""/whitespace: a CLEAR request (warm only)
                     self._prompt = None
                     logger.debug("context-prompt: initial install clear")
                     return PromptInstallResult(PromptState.CLEAR)
-                fitted = fit_initial_prompt(text, encode=enc, decode=dec, budget=budget)
+                fitted = ""
+                n = 0
+                # BUG-001 (P1.M1.T1.S1): fit at the model budget, then prove the bound
+                # on the model's LEADING-SPACE seed form on the raw-HF path —
+                # faster-whisper prepends a space to a stripped seed before encoding, so
+                # the decode-side window sees " " + fitted; a bare-form count can say
+                # "fits" while the window LEFT-CLIPS the oldest tokens (the exact
+                # failure this bound exists to prevent). If the space pushes the count
+                # over budget, re-fit one token tighter (rare — only when the trim
+                # lands exactly on the boundary) instead of rejecting a valid seed or
+                # reporting a clipped bound. Non-raw paths count the bare fitted text
+                # (wrapper/test-double behavior unchanged). The STORED prompt stays the
+                # bare fitted text; only the COUNT is proven on the space form. Raw-HF
+                # detection: the tokenizers library owns the class module; wrappers and
+                # test doubles do not.
+                raw_hf = type(tok).__module__.startswith("tokenizers")
+                fit_budget = budget
+                while fit_budget >= 1:
+                    fitted = fit_initial_prompt(
+                        text, encode=_enc_ids, decode=dec, budget=fit_budget
+                    )
+                    if not fitted:
+                        break  # nothing fits at all — "empty fit" below
+                    count_form = f" {fitted}" if raw_hf else fitted
+                    n = len(_encode_ids(tok, count_form))
+                    if 0 < n <= budget:
+                        break  # the bound is proven on the decode-side window
+                    fit_budget -= 1
                 if not fitted:
                     self._prompt = None
                     logger.warning("context-prompt: initial install unconfirmed (empty fit)")
                     return PromptInstallResult(PromptState.UNCONFIRMED)
-                n = len(enc(fitted))
                 if n == 0 or n > budget:  # the bound must be PROVEN on the fitted text
                     self._prompt = None
                     logger.warning(

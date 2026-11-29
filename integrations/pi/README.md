@@ -503,7 +503,11 @@ At an explicit Start the pinned-target guard snapshots the ACTUAL editor in one
 synchronous turn — identity (reference), revision, caret, supported mode — and
 derives the §4.8.1 A context seed: the newest ≤ 4 KiB pre-caret UTF-8 suffix
 across lines (`getLines()` joined with `\n` plus the caret line's `[0, col)`
-slice, truncated on a code-point boundary by `protocol.truncateUtf8`).
+slice, truncated on a code-point boundary by `protocol.truncateUtf8`). That
+4 KiB cap is the ADAPTER/IPC input bound only: the daemon additionally trims
+the seed to the MODEL's prompt token budget (runtime-derived from the loaded
+faster-whisper — `max_length // 2 - 1`, i.e. 223 tokens at `max_length` 448),
+keeping the newest suffix — a long seed is trimmed, never rejected.
 
 - **Eligibility (fail closed, refuse visibly, never fall back).** A Start is
   refused with ONE concise reason — paste-marker segment pending, active

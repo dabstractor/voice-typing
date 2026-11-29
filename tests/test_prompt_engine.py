@@ -503,52 +503,139 @@ def _warm_executor(model=None) -> PromptedExecutor:
     return ex
 
 
-def _real_fw_tokenizer():
-    """A REAL faster_whisper.tokenizer.Tokenizer, built offline (no download, no CUDA).
+def _raw_hf_tokenizer():
+    """A RAW HF `tokenizers.Tokenizer` — the exact shape the installed faster-whisper 1.x
+    exposes at `model.hf_tokenizer` — built IN MEMORY (no download, no cache, no CUDA).
 
-    The installed faster-whisper 1.x WhisperModel exposes this exact class at
-    `model.hf_tokenizer`; its API contract is encode(str) -> list[int] and
-    decode(list[int]) -> str with a CONCATENATIVE decode — which is what
-    fit_initial_prompt's codepoint-safety round-trip assumes. A WordLevel model + ByteLevel
-    decoder mirrors that contract without loading any model. The faster_whisper import is
-    lazy + skippable so this file keeps its no-CUDA module purity (header note above).
-    """
-    fw = pytest.importorskip("faster_whisper")
-    import tokenizers
+    Its API contract is the one BUG-001 is about: encode(str) -> an `Encoding` OBJECT
+    (carry `.ids`, not list[int]) and decode(ids) -> str accepting only int IDs. The model
+    is a reversible ByteLevel BPE: vocab = ByteLevel.alphabet(), NO merges,
+    add_prefix_space=False, ByteLevel decoder — so encode -> decode round-trips EXACTLY
+    (byte-transparent: punctuation/Unicode/multibyte survive verbatim) and ~1 byte = 1
+    token, so ~224 bytes already exceed the 223 budget. `tokenizers` is installed and
+    CPU-only: NO importorskip — CI must RUN this regression, never skip it. (The old
+    regression wrapped faster-whisper's WRAPPER — list semantics — and its WordLevel+
+    ByteLevel decode concatenated words, proving neither the raw object shape nor
+    fidelity.)"""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 
-    vocab = {"[UNK]": 0, "the": 1, "quick": 2, "brown": 3, "fox": 4, "jumps": 5,
-             "over": 6, "lazy": 7, "dog": 8, "<|endoftext|>": 9}
-    hf = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab, unk_token="[UNK]"))
-    hf.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
-    hf.decoder = tokenizers.decoders.ByteLevel()
-    return fw.tokenizer.Tokenizer(hf, multilingual=False)
+    tok = Tokenizer(
+        models.BPE(
+            vocab={c: i for i, c in enumerate(pre_tokenizers.ByteLevel.alphabet())},
+            merges=[],
+        )
+    )
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    tok.decoder = decoders.ByteLevel()
+    return tok
 
 
-def test_install_initial_prompt_finds_real_faster_whisper_hf_tokenizer():
-    """REGRESSION (validation Issue 1, critical): the real faster-whisper 1.x model exposes
-    its tokenizer ONLY as `model.hf_tokenizer` — `.tokenizer` does not exist on it — so the
-    old `.tokenizer`-only lookup made every §4.8.1 seeded start (native editor-start AND
-    `voicectl start --context-stdin`) fail closed as load_failed whenever the editor was
-    non-empty. install_initial_prompt must find the REAL Tokenizer object under the REAL
-    attribute name and drive its real encode/decode through the whole fit."""
-    real = _real_fw_tokenizer()
-    ex = _warm_executor(types.SimpleNamespace(max_length=448, hf_tokenizer=real))
+def _raw_count(tok, text):
+    """The raw-HF count on the model's LEADING-SPACE seed form (faster-whisper prepends
+    a space to a stripped seed before encoding), with the wrapper's non-special
+    convention. INDEPENDENT of the engine — the test's own oracle."""
+    return len(tok.encode(" " + text, add_special_tokens=False).ids)
+
+
+class _ListWrapperTokenizer:
+    """A LIST-returning encode wrapper — faster-whisper's own tokenizer wrapper shape
+    (faster_whisper.tokenizer.Tokenizer): encode(str) -> list[int] (it calls the inner
+    HF tokenizer with add_special_tokens=False and extracts .ids), decode(ids) -> str."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def encode(self, text):
+        return list(self._inner.encode(text, add_special_tokens=False).ids)
+
+    def decode(self, tokens):
+        return self._inner.decode(list(tokens))
+
+
+def test_install_initial_prompt_raw_hf_encoding_over_budget_applies_exact_newest_suffix():
+    """REGRESSION (BUG-001, P1.M1.T1.S1): against a RAW HF `tokenizers.Tokenizer`
+    (Encoding-returning encode), a seed over the 223-token budget used to fail closed
+    ("empty fit" -> UNCONFIRMED -> daemon load_failed) because every sizing/slicing/
+    decoding/counting operation raised TypeError on the Encoding object. The install
+    must apply the EXACT newest suffix — byte-exact, punctuation/Unicode/multibyte
+    intact — with the count proven on the model's LEADING-SPACE seed form (the same
+    recomputation, independently, here in the test)."""
+    raw = _raw_hf_tokenizer()
+    ex = _warm_executor(types.SimpleNamespace(max_length=448, hf_tokenizer=raw))
+    seed = (
+        "meeting notes for the weekly sync "
+        + " ".join(f"w{i}" for i in range(60))
+        + ' tail: "café 中文 👨‍👩‍👧 — done."'
+    )
+    assert len(seed.encode("utf-8")) < 4096  # under the ADAPTER bound (PRD §4.8.1 A)
+    res = ex.install_initial_prompt(seed)
+    budget = 223  # 448 // 2 - 1 — the engine derives this at runtime; the oracle recomputes it
+    assert res.state is prompt_engine.PromptState.APPLIED, res
+    assert res.tokens is not None and 0 < res.tokens <= budget
+    fitted = ex.prompt
+    assert fitted
+    # byte-exact round-trip through the RAW tokenizer (fidelity, incl. punctuation/Unicode)
+    ids = raw.encode(fitted, add_special_tokens=False).ids
+    assert raw.decode(ids) == fitted
+    # the exact NEWEST suffix, recomputed independently: walk codepoint drops from the
+    # FRONT; the first drop whose model-space form fits the budget AND round-trips is
+    # the largest fitting suffix (the fitter refines downward to the same point).
+    norm = " ".join(seed.split())
+
+    def _space_form_fits(cand):
+        ids = raw.encode(" " + cand, add_special_tokens=False).ids
+        return len(ids) <= budget and raw.decode(ids) == " " + cand
+
+    expected = ""
+    for i in range(len(norm)):
+        cand = norm[i:]
+        if cand and _space_form_fits(cand):
+            expected = cand
+            break
+    assert expected, "oracle found no fitting suffix — seed design broken"
+    assert fitted == expected, (
+        f"fitted {fitted!r} != expected newest suffix {expected!r}"
+    )
+    # the proven count equals the recomputed model-space form (leading-space boundary:
+    # ByteLevel maps ' word' differently from 'word' — no off-by-one hides here)
+    assert res.tokens == _raw_count(raw, fitted)
+
+
+def test_install_initial_prompt_raw_hf_count_proven_on_model_space_form():
+    """The raw-HF bound must be valid for the DECODE-SIDE window: faster-whisper prepends
+    a space to the stripped seed, so a seed whose BARE form fits exactly at the budget
+    but whose ' '+form is budget+1 cannot be reported with the bare count — the engine
+    RE-FITS one token tighter so the installed suffix provably fits its space form
+    (APPLIED with the recomputed count; a silently left-clipped prompt is impossible)."""
+    raw = _raw_hf_tokenizer()
+    ex = _warm_executor(types.SimpleNamespace(max_length=448, hf_tokenizer=raw))
+    assert len(raw.encode("x" * 223, add_special_tokens=False).ids) == 223  # bare fits exactly
+    assert _raw_count(raw, "x" * 223) == 224  # the space form does NOT (ByteLevel: ' x' adds one)
+    res = ex.install_initial_prompt("x" * 223)
+    assert res.state is prompt_engine.PromptState.APPLIED, res
+    assert res.tokens == 223  # the SPACE-FORM count of the installed (tighter) suffix
+    assert ex.prompt == "x" * 222  # re-fit one token tighter: newest suffix, space form fits
+    assert res.tokens == _raw_count(raw, ex.prompt)  # oracle agrees with the proven count
+    assert _raw_count(raw, "x" * 223) > 223  # the ORIGINAL seed's space form would have clipped
+
+
+def test_install_initial_prompt_raw_hf_short_seed_control():
+    """Control: a SHORT seed on the raw HF tokenizer installs verbatim (under budget,
+    no trim) — the normalization must not change the short path."""
+    raw = _raw_hf_tokenizer()
+    ex = _warm_executor(types.SimpleNamespace(max_length=448, hf_tokenizer=raw))
     res = ex.install_initial_prompt("the quick brown fox")
     assert res.state is prompt_engine.PromptState.APPLIED
-    assert res.tokens == len(real.encode("the quick brown fox"))
     assert ex.prompt == "the quick brown fox"
-    # Over-budget seed: the binary-search fit runs entirely against the real encode/decode
-    # objects (list slicing + concatenative decode round-trip), and the installed prompt
-    # stays within the model's real budget (448 -> 223 on faster-whisper).
-    res = ex.install_initial_prompt("the quick brown fox jumps over the lazy dog " * 40)
-    assert res.state is prompt_engine.PromptState.APPLIED
-    assert res.tokens is not None and 0 < res.tokens <= 223
+    assert res.tokens == _raw_count(raw, "the quick brown fox")
 
 
 def test_install_initial_prompt_keeps_tokenizer_attribute_fallback():
-    """`.tokenizer` remains supported as the fallback shape (older fakes / other wrappers)."""
-    real = _real_fw_tokenizer()
-    ex = _warm_executor(_WarmModel(max_length=448, tokenizer=real))
+    """`.tokenizer` remains supported as the fallback shape: a LIST-returning encode
+    wrapper (faster-whisper's own wrapper contract) must keep working unchanged."""
+    ex = _warm_executor(
+        _WarmModel(max_length=448, tokenizer=_ListWrapperTokenizer(_raw_hf_tokenizer()))
+    )
     assert ex.install_initial_prompt("the quick brown fox").state is prompt_engine.PromptState.APPLIED
 
 

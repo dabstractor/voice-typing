@@ -18,18 +18,23 @@
               "type": "Task",
               "id": "P1.M1.T1",
               "title": "Fit long seeds with the real tokenizer (BUG-001)",
-              "status": "Planned",
+              "status": "Complete",
               "description": "Make native and focus-based seeded starts succeed on real over-budget inputs without weakening confirmed priming.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T1.S1",
                   "title": "Normalize tokenizer outputs throughout initial prompt fitting",
-                  "status": "Planned",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [],
-                  "prd_selectors": ["h2.0", "h2.1", "h3.0", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md. The locked WhisperModel.hf_tokenizer is raw HF, unlike the wrapper in tests/test_prompt_engine.py.\nINPUT: voice_typing/prompt_engine.py model_tokenizer(), fit_initial_prompt(), prompt_token_budget(), and PromptedExecutor.install_initial_prompt(); encode may return HF Encoding.ids or list[int] from existing wrappers.\nLOGIC: Normalize to IDs for sizing, slicing, decoding, candidate checks and installed count. For raw HF use non-special IDs and prove the count against faster-whisper's leading-space convention. Preserve normalized newest, codepoint-safe suffix with no sentence cut; derive the budget from model.max_length (448 gives 223). Preserve known-clear and UNCONFIRMED on genuinely invalid state; do not bypass the daemon's fail-closed start or leak prompt text. Replace the misleading regression in tests/test_prompt_engine.py with a reversible real in-memory tokenizers.Tokenizer on a genuine over-budget seed under 4 KiB; assert exact tail, punctuation/Unicode, and recomputed bound, and keep list-fallback and short-seed controls.\nMOCKING: Stub only the warmed model object; no WhisperModel, model cache, network, CUDA, mic or recorder startup. Do not skip the raw-HF regression in the CI environment.\nOUTPUT: Existing PromptInstallResult(APPLIED, count)/CLEAR/UNCONFIRMED and executor.prompt with unchanged recorder IPC; the confirmed prime path is consumed by P1.M3.T1.S1.\nDOCS: [Mode A] Update prompt_engine.py fitting/install docstrings, integrations/neovim/README.md The seed and integrations/pi/README.md Target pinning/context seed to distinguish the 4 KiB adapter bound from the model suffix/token budget."
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md. The locked WhisperModel.hf_tokenizer is raw HF, unlike the wrapper in tests/test_prompt_engine.py.\nINPUT: voice_typing/prompt_engine.py model_tokenizer(), fit_initial_prompt(), prompt_token_budget(), and PromptedExecutor.install_initial_prompt(); encode may return HF Encoding.ids or list[int] from existing wrappers.\nLOGIC: Normalize to IDs for sizing, slicing, decoding, candidate checks and installed count. For raw HF use non-special IDs and prove the count against faster-whisper's leading-space convention. Preserve normalized newest, codepoint-safe suffix with no sentence cut; derive the budget from model.max_length (448 gives 223). Preserve known-clear and UNCONFIRMED on genuinely invalid state; do not bypass the daemon's fail-closed start or leak prompt text. Replace the misleading regression in tests/test_prompt_engine.py with a reversible real in-memory tokenizers.Tokenizer on a genuine over-budget seed under 4 KiB; assert exact tail, punctuation/Unicode, and recomputed bound, and keep list-fallback and short-seed controls.\nMOCKING: Stub only the warmed model object; no WhisperModel, model cache, network, CUDA, mic or recorder startup. Do not skip the raw-HF regression in the CI environment.\nOUTPUT: Existing PromptInstallResult(APPLIED, count)/CLEAR/UNCONFIRMED and executor.prompt with unchanged recorder IPC; the confirmed prime path is consumed by P1.M3.T1.S1.\nDOCS: [Mode A] Update prompt_engine.py fitting/install docstrings, integrations/neovim/README.md The seed and integrations/pi/README.md Target pinning/context seed to distinguish the 4 KiB adapter bound from the model suffix/token budget.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.1",
+                    "h3.0",
+                    "h2.5"
+                  ]
                 }
               ]
             },
@@ -37,28 +42,40 @@
               "type": "Task",
               "id": "P1.M1.T2",
               "title": "Keep loss drains recovery-only through the owner pump (BUG-002)",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Distinguish intentional loss from terminal queue faults so a bounded in-flight utterance can be kept without an editor offer or fallback.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T2.S1",
                   "title": "Preserve first revocation provenance in OfferQueue",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [],
-                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; deadline and external lease revocation both use timeout, so reason alone is ambiguous.\nINPUT: voice_typing/editor_session.py OfferQueue, NativeRecovery, caller-held daemon lock and existing revoke(reason) call sites.\nLOGIC: Record first revocation origin alongside reason: internal enqueue/offer/failed write/invalid or stale ACK/ACK deadline => queue_fault; ordinary lifecycle revoke(reason) => external. Keep sticky first reason/origin, retain-before-offer, post-revoke no offer/no settlement, and the existing close behavior. Include queue unit coverage in tests/test_editor_offer_queue.py for both timeout origins, stickiness, and retained finals.\nMOCKING: Use in-memory NativeRecovery and fake clock; no sockets, recorder or editor.\nOUTPUT: Read-only OfferQueue.revocation_origin (None | queue_fault | external) with unchanged revoked/revocation_reason and wire shape for P1.M1.T2.S2.\nDOCS: [Mode A] Document the new internal property and caller-lock/first-write rule in OfferQueue's docstrings; no public schema change."
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; deadline and external lease revocation both use timeout, so reason alone is ambiguous.\nINPUT: voice_typing/editor_session.py OfferQueue, NativeRecovery, caller-held daemon lock and existing revoke(reason) call sites.\nLOGIC: Record first revocation origin alongside reason: internal enqueue/offer/failed write/invalid or stale ACK/ACK deadline => queue_fault; ordinary lifecycle revoke(reason) => external. Keep sticky first reason/origin, retain-before-offer, post-revoke no offer/no settlement, and the existing close behavior. Include queue unit coverage in tests/test_editor_offer_queue.py for both timeout origins, stickiness, and retained finals.\nMOCKING: Use in-memory NativeRecovery and fake clock; no sockets, recorder or editor.\nOUTPUT: Read-only OfferQueue.revocation_origin (None | queue_fault | external) with unchanged revoked/revocation_reason and wire shape for P1.M1.T2.S2.\nDOCS: [Mode A] Document the new internal property and caller-lock/first-write rule in OfferQueue's docstrings; no public schema change.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.5"
+                  ]
                 },
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T2.S2",
                   "title": "Retain the fenced loss final without ending the owner early",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
-                  "dependencies": ["P1.M1.T2.S1"],
-                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; the direct native_lost lifecycle test misses _NativeSession.step in production.\nINPUT: OfferQueue.revocation_origin from P1.M1.T2.S1; daemon.py _NativeSession.step, ControlServer._native_on_loss, native_lost, _native_drain_boundary, and _complete_drain/_native_mic_closed_locked.\nLOGIC: Pump fast-terminates only current-owner queue faults (including write and deadline failures), not intentional loss. Fence queue operations by token/identity across off-lock sends; no I/O or host waits under _lock. Revoke before using the existing ASR watchdog for at most the saved in-flight boundary; duplicate loss/EOF cannot end or rearm it. If an ASR drain is already active, reuse its bound and revoke delivery; STARTING, no in-flight text, and ACK-only settlement still end immediately. Do not start ACK settlement after loss or allow future/different-utterance, generic, or late final delivery. Preserve first queue fault precedence, Cancel discard, normal Stop drain and exactly-once end. In tests/test_native_socket.py hold the final through a real tick on lost and EOF, show no early end or offer, then release the final and verify exact recovery and unattempted status. For EOF assert disconnected via a new connection, not a frame on the closed one. Keep deadline/stale-ACK/overflow controls and bounded no-final/duplicate-loss coverage.\nMOCKING: Use _build_env, fake host boundaries/clocks, no-typing and desktop tripwires; keep actual ControlServer and owner threads, no mic/CUDA.\nOUTPUT: Reachable owner receives ended(target_lost, recoverable:true) for a retained drain final, or an EOF session exposes ended/disconnected status; editor-recover returns exact unconfirmed text. Consumed by P1.M1.T4.S1, P1.M1.T4.S2 and P1.M3.T1.S1.\nDOCS: [Mode A] Update native_lost and ControlServer native v1 lifecycle docstrings to state bounded recovery-only loss and distinguish immediate queue/protocol faults."
+                  "dependencies": [
+                    "P1.M1.T2.S1"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; the direct native_lost lifecycle test misses _NativeSession.step in production.\nINPUT: OfferQueue.revocation_origin from P1.M1.T2.S1; daemon.py _NativeSession.step, ControlServer._native_on_loss, native_lost, _native_drain_boundary, and _complete_drain/_native_mic_closed_locked.\nLOGIC: Pump fast-terminates only current-owner queue faults (including write and deadline failures), not intentional loss. Fence queue operations by token/identity across off-lock sends; no I/O or host waits under _lock. Revoke before using the existing ASR watchdog for at most the saved in-flight boundary; duplicate loss/EOF cannot end or rearm it. If an ASR drain is already active, reuse its bound and revoke delivery; STARTING, no in-flight text, and ACK-only settlement still end immediately. Do not start ACK settlement after loss or allow future/different-utterance, generic, or late final delivery. Preserve first queue fault precedence, Cancel discard, normal Stop drain and exactly-once end. In tests/test_native_socket.py hold the final through a real tick on lost and EOF, show no early end or offer, then release the final and verify exact recovery and unattempted status. For EOF assert disconnected via a new connection, not a frame on the closed one. Keep deadline/stale-ACK/overflow controls and bounded no-final/duplicate-loss coverage.\nMOCKING: Use _build_env, fake host boundaries/clocks, no-typing and desktop tripwires; keep actual ControlServer and owner threads, no mic/CUDA.\nOUTPUT: Reachable owner receives ended(target_lost, recoverable:true) for a retained drain final, or an EOF session exposes ended/disconnected status; editor-recover returns exact unconfirmed text. Consumed by P1.M1.T4.S1, P1.M1.T4.S2 and P1.M3.T1.S1.\nDOCS: [Mode A] Update native_lost and ControlServer native v1 lifecycle docstrings to state bounded recovery-only loss and distinguish immediate queue/protocol faults.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.5"
+                  ]
                 }
               ]
             },
@@ -76,8 +93,13 @@
                   "status": "Planned",
                   "story_points": 1,
                   "dependencies": [],
-                  "prd_selectors": ["h2.0", "h2.3", "h3.2", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; request_shutdown() and shutdown() both expire native recovery at exit, but the shared end hint currently trusts any retained snapshot.\nINPUT: voice_typing/daemon.py native_end_hint(), _native_finish_locked(), NativeEndState, request_shutdown(), shutdown(), and ControlServer._retire_sessions.\nLOGIC: At the common policy boundary choose recoverable:false and NATIVE_HINT_NONE for shutdown with or without an unsettled offer. Preserve diagnostics about possibly-applied edits, other reasons' recovery, the four-key last frame, immediate wind-down and exit expiry. In tests/test_native_socket.py extend quit with an offered/unACKed final; in tests/test_native_teardown.py cover direct shutdown and verify hint/status/store without inventing durable recovery.\nMOCKING: Existing fake host, private socket, fake timers/warning sink; do not stop the live systemd service.\nOUTPUT: A consistent shutdown terminal frame, native status and hint contract for P1.M1.T4.S1 and P1.M1.T4.S2.\nDOCS: [Mode A] Update native_end_hint and NativeEndState consumer docstrings to describe the shutdown exception, including that lack of recovery does not prove an edit was unapplied."
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; request_shutdown() and shutdown() both expire native recovery at exit, but the shared end hint currently trusts any retained snapshot.\nINPUT: voice_typing/daemon.py native_end_hint(), _native_finish_locked(), NativeEndState, request_shutdown(), shutdown(), and ControlServer._retire_sessions.\nLOGIC: At the common policy boundary choose recoverable:false and NATIVE_HINT_NONE for shutdown with or without an unsettled offer. Preserve diagnostics about possibly-applied edits, other reasons' recovery, the four-key last frame, immediate wind-down and exit expiry. In tests/test_native_socket.py extend quit with an offered/unACKed final; in tests/test_native_teardown.py cover direct shutdown and verify hint/status/store without inventing durable recovery.\nMOCKING: Existing fake host, private socket, fake timers/warning sink; do not stop the live systemd service.\nOUTPUT: A consistent shutdown terminal frame, native status and hint contract for P1.M1.T4.S1 and P1.M1.T4.S2.\nDOCS: [Mode A] Update native_end_hint and NativeEndState consumer docstrings to describe the shutdown exception, including that lack of recovery does not prove an edit was unapplied.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.3",
+                    "h3.2",
+                    "h2.5"
+                  ]
                 }
               ]
             },
@@ -94,9 +116,19 @@
                   "title": "Use daemon-authoritative recovery in Neovim warnings",
                   "status": "Planned",
                   "story_points": 1,
-                  "dependencies": ["P1.M1.T2.S2", "P1.M1.T3.S1"],
-                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h2.3", "h3.2", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; actions.lua::finish gates even authoritative hints on rec.offers_seen, which is zero for a first recovery-only final.\nINPUT: Production loss ends from P1.M1.T2.S2 and shutdown ends from P1.M1.T3.S1; integrations/neovim/lua/voice_typing/actions.lua finish(), RECOVER_HINT and callbacks on_end/on_loss.\nLOGIC: Warn once on target_lost even if nothing is recoverable; include the ID-keyed recovery command for authoritative recoverable loss even with zero offers. Provide a separate shutdown warning with no recovery command or claim that an edit was definitely unapplied. Keep uncertain transport-local loss distinct, keep guard detach/callback shapes and do not auto-recover. Cover zero-offer loss with/without recovery and shutdown in integrations/neovim/tests/actions_test.lua.\nMOCKING: Use fake client/hooks and capture warnings; no daemon or desktop for this controller unit test.\nOUTPUT: Exactly-once, transcript-free Neovim warning and unchanged public callbacks for P1.M3.T1.S2.\nDOCS: [Mode A] Update integrations/neovim/README.md Target pinning/invalidations and wiring text that currently says a hint needs a prior offer; describe authoritative end and shutdown warnings."
+                  "dependencies": [
+                    "P1.M1.T2.S2",
+                    "P1.M1.T3.S1"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; actions.lua::finish gates even authoritative hints on rec.offers_seen, which is zero for a first recovery-only final.\nINPUT: Production loss ends from P1.M1.T2.S2 and shutdown ends from P1.M1.T3.S1; integrations/neovim/lua/voice_typing/actions.lua finish(), RECOVER_HINT and callbacks on_end/on_loss.\nLOGIC: Warn once on target_lost even if nothing is recoverable; include the ID-keyed recovery command for authoritative recoverable loss even with zero offers. Provide a separate shutdown warning with no recovery command or claim that an edit was definitely unapplied. Keep uncertain transport-local loss distinct, keep guard detach/callback shapes and do not auto-recover. Cover zero-offer loss with/without recovery and shutdown in integrations/neovim/tests/actions_test.lua.\nMOCKING: Use fake client/hooks and capture warnings; no daemon or desktop for this controller unit test.\nOUTPUT: Exactly-once, transcript-free Neovim warning and unchanged public callbacks for P1.M3.T1.S2.\nDOCS: [Mode A] Update integrations/neovim/README.md Target pinning/invalidations and wiring text that currently says a hint needs a prior offer; describe authoritative end and shutdown warnings.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.3",
+                    "h3.2",
+                    "h2.5"
+                  ]
                 },
                 {
                   "type": "Subtask",
@@ -104,9 +136,19 @@
                   "title": "Give Pi reason-specific terminal warnings",
                   "status": "Planned",
                   "story_points": 1,
-                  "dependencies": ["P1.M1.T2.S2", "P1.M1.T3.S1"],
-                  "prd_selectors": ["h2.0", "h2.2", "h3.1", "h2.3", "h3.2", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; Pi's session.ts endMessage already receives the authoritative reason/recoverable flag, and src/ui/feedback.ts classifies shutdown and target loss as warnings.\nINPUT: Production loss ends from P1.M1.T2.S2 and shutdown ends from P1.M1.T3.S1; integrations/pi/session.ts endMessage/onEnded, distinct lossMessage(), endFeedbackLevel().\nLOGIC: Give a truthful shutdown warning without a recover command even if a stale/older peer sends true; never imply definite non-application. A target_lost end visibly explains that dictation stopped and to start again; include ID-keyed recovery only on the authoritative flag, regardless of local offer count. Leave the transport-local conditional notice and other reasons alone. Extend integrations/pi/test/loss-notice.test.ts to assert warning severity, count, and hint/no-hint variants.\nMOCKING: Inject existing fake transport/clock and capture notifications; no full Pi runtime, daemon or desktop.\nOUTPUT: Transcript-free Pi ended notifications with unchanged client callback and guard semantics, consumed by P1.M3.T1.S3.\nDOCS: [Mode A] Update integrations/pi/README.md Warnings & recovery/failure law and integrations/pi/docs/client-api.md onEnded guidance for shutdown and authoritative recovery."
+                  "dependencies": [
+                    "P1.M1.T2.S2",
+                    "P1.M1.T3.S1"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; Pi's session.ts endMessage already receives the authoritative reason/recoverable flag, and src/ui/feedback.ts classifies shutdown and target loss as warnings.\nINPUT: Production loss ends from P1.M1.T2.S2 and shutdown ends from P1.M1.T3.S1; integrations/pi/session.ts endMessage/onEnded, distinct lossMessage(), endFeedbackLevel().\nLOGIC: Give a truthful shutdown warning without a recover command even if a stale/older peer sends true; never imply definite non-application. A target_lost end visibly explains that dictation stopped and to start again; include ID-keyed recovery only on the authoritative flag, regardless of local offer count. Leave the transport-local conditional notice and other reasons alone. Extend integrations/pi/test/loss-notice.test.ts to assert warning severity, count, and hint/no-hint variants.\nMOCKING: Inject existing fake transport/clock and capture notifications; no full Pi runtime, daemon or desktop.\nOUTPUT: Transcript-free Pi ended notifications with unchanged client callback and guard semantics, consumed by P1.M3.T1.S3.\nDOCS: [Mode A] Update integrations/pi/README.md Warnings & recovery/failure law and integrations/pi/docs/client-api.md onEnded guidance for shutdown and authoritative recovery.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.3",
+                    "h3.2",
+                    "h2.5"
+                  ]
                 }
               ]
             }
@@ -133,8 +175,13 @@
                   "status": "Planned",
                   "story_points": 1,
                   "dependencies": [],
-                  "prd_selectors": ["h2.0", "h2.3", "h3.3", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; __post_init__ runs through both direct construction and VoiceTypingConfig.from_toml_file().\nINPUT: voice_typing/config.py FeedbackConfig.state_file/resolved_state_file() and FilterConfig.min_chars.\nLOGIC: Reject non-string state_file values (including falsey booleans/arrays/numbers) with a field-named TypeError. Keep empty-string lazy XDG resolution and nonempty string paths unchanged. Reject negative min_chars with field-named ValueError after the existing non-bool int guard; zero remains valid. Exercise invalid TOML and valid controls in tests/test_config.py; preserve tests/test_config_repo_default.py.\nMOCKING: pytest tmp_path and monkeypatched XDG env only; no Feedback writer or live desktop.\nOUTPUT: Existing loaded config types with early errors and unchanged lazy resolved_state_file() for valid inputs.\nDOCS: [Mode A] Update config.toml state_file/min_chars inline comments and FeedbackConfig/FilterConfig validation docstrings."
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; __post_init__ runs through both direct construction and VoiceTypingConfig.from_toml_file().\nINPUT: voice_typing/config.py FeedbackConfig.state_file/resolved_state_file() and FilterConfig.min_chars.\nLOGIC: Reject non-string state_file values (including falsey booleans/arrays/numbers) with a field-named TypeError. Keep empty-string lazy XDG resolution and nonempty string paths unchanged. Reject negative min_chars with field-named ValueError after the existing non-bool int guard; zero remains valid. Exercise invalid TOML and valid controls in tests/test_config.py; preserve tests/test_config_repo_default.py.\nMOCKING: pytest tmp_path and monkeypatched XDG env only; no Feedback writer or live desktop.\nOUTPUT: Existing loaded config types with early errors and unchanged lazy resolved_state_file() for valid inputs.\nDOCS: [Mode A] Update config.toml state_file/min_chars inline comments and FeedbackConfig/FilterConfig validation docstrings.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.3",
+                    "h3.3",
+                    "h2.5"
+                  ]
                 },
                 {
                   "type": "Subtask",
@@ -143,8 +190,13 @@
                   "status": "Planned",
                   "story_points": 1,
                   "dependencies": [],
-                  "prd_selectors": ["h2.0", "h2.3", "h3.3", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; both silence fields are already guarded but cadence and idle durations only have type guards.\nINPUT: voice_typing/config.py AsrConfig.__post_init__ numeric fields: post_speech_silence_duration, lite_post_speech_silence_duration, realtime_processing_pause, auto_stop_idle_seconds, auto_unload_idle_seconds.\nLOGIC: Consistently enforce finite nonnegative int/float after the non-bool numeric type checks; correct type with bad value raises field-named ValueError (no raw conversion OverflowError). Keep zero/idle-disable, normal ints/floats and shipped defaults. Add parameterized real-TOML negative, nan, ±inf, bool, zero and positive cases in tests/test_config.py; keep existing legacy/active silence boundary coverage.\nMOCKING: Pure config and temp TOML; no clock, ASR or host initialization.\nOUTPUT: Existing AsrConfig durations with a uniform load-time range contract; P1.M2.T1.S3 consumes the same validation boundary without changing numeric behavior.\nDOCS: [Mode A] Update config.toml inline ASR duration constraints and AsrConfig validation documentation without changing defaults."
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; both silence fields are already guarded but cadence and idle durations only have type guards.\nINPUT: voice_typing/config.py AsrConfig.__post_init__ numeric fields: post_speech_silence_duration, lite_post_speech_silence_duration, realtime_processing_pause, auto_stop_idle_seconds, auto_unload_idle_seconds.\nLOGIC: Consistently enforce finite nonnegative int/float after the non-bool numeric type checks; correct type with bad value raises field-named ValueError (no raw conversion OverflowError). Keep zero/idle-disable, normal ints/floats and shipped defaults. Add parameterized real-TOML negative, nan, ±inf, bool, zero and positive cases in tests/test_config.py; keep existing legacy/active silence boundary coverage.\nMOCKING: Pure config and temp TOML; no clock, ASR or host initialization.\nOUTPUT: Existing AsrConfig durations with a uniform load-time range contract; P1.M2.T1.S3 consumes the same validation boundary without changing numeric behavior.\nDOCS: [Mode A] Update config.toml inline ASR duration constraints and AsrConfig validation documentation without changing defaults.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.3",
+                    "h3.3",
+                    "h2.5"
+                  ]
                 },
                 {
                   "type": "Subtask",
@@ -152,9 +204,16 @@
                   "title": "Validate ASR language and compute-type spellings offline",
                   "status": "Planned",
                   "story_points": 2,
-                  "dependencies": ["P1.M2.T1.S2"],
-                  "prd_selectors": ["h2.0", "h2.3", "h3.3", "h2.5"],
-                  "context_scope": "RESEARCH: Read the pinned upstream references in plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md. CTranslate2 docs omit parser alias float; Whisper's multilingual list includes yue.\nINPUT: AsrConfig.__post_init__ after P1.M2.T1.S2, existing str checks, uv.lock, runtime CPU int8 fallback and language='' auto-detection forwarding.\nLOGIC: Add version-sourced static accepted spellings from CTranslate2 4.8.1 (including auto/default/float) and faster-whisper 1.2.1 language codes plus empty string. Reject float8, zzz, and other invalid strings with field-named ValueError after TypeError guards. Do not add a language='auto' alias, load model packages to discover vocabulary, enforce model filename/language combinations, or change device fallback. Pin representative aliases/codes and typos through tests/test_config.py; assert shipped config parity.\nMOCKING: Pure load-time tables and temp TOML; no ASR packages, model/network or hardware probes.\nOUTPUT: Existing AsrConfig strings with a documented offline value-validation contract; runtime selection remains unchanged.\nDOCS: [Mode A] Update config.toml language/compute_type comments and AsrConfig field docstrings with accepted spellings/source, empty-string detection and hardware/CPU caveats."
+                  "dependencies": [
+                    "P1.M2.T1.S2"
+                  ],
+                  "context_scope": "RESEARCH: Read the pinned upstream references in plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md. CTranslate2 docs omit parser alias float; Whisper's multilingual list includes yue.\nINPUT: AsrConfig.__post_init__ after P1.M2.T1.S2, existing str checks, uv.lock, runtime CPU int8 fallback and language='' auto-detection forwarding.\nLOGIC: Add version-sourced static accepted spellings from CTranslate2 4.8.1 (including auto/default/float) and faster-whisper 1.2.1 language codes plus empty string. Reject float8, zzz, and other invalid strings with field-named ValueError after TypeError guards. Do not add a language='auto' alias, load model packages to discover vocabulary, enforce model filename/language combinations, or change device fallback. Pin representative aliases/codes and typos through tests/test_config.py; assert shipped config parity.\nMOCKING: Pure load-time tables and temp TOML; no ASR packages, model/network or hardware probes.\nOUTPUT: Existing AsrConfig strings with a documented offline value-validation contract; runtime selection remains unchanged.\nDOCS: [Mode A] Update config.toml language/compute_type comments and AsrConfig field docstrings with accepted spellings/source, empty-string detection and hardware/CPU caveats.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.3",
+                    "h3.3",
+                    "h2.5"
+                  ]
                 }
               ]
             },
@@ -172,8 +231,13 @@
                   "status": "Planned",
                   "story_points": 1,
                   "dependencies": [],
-                  "prd_selectors": ["h2.0", "h2.3", "h3.4", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; ctl.py maps all --context-stdin variants to cmd=start-context, not cmd=start with an extra field.\nINPUT: daemon.py _start_fenced()/ArmOutcome/_context_reply/ControlServer._dispatch and existing generic busy response.\nLOGIC: Carry the native-owner rejection as an internal busy discriminator inside the existing locked rejection before reservation; no second read/race. Return ok:false, listening:false, busy:true, context_seeded:false, error:'busy: a native editor session owns the mic' only for that case. Keep non-native contention, invalid modes/context, other errors and success unchanged; do not add a wire alias. Test real start-context requests through tests/test_native_socket.py in native STARTING/LISTENING/DRAINING with default/block/stream modes; prove no arm sequence, host prime, session or prompt-privacy change. Use tests/test_daemon.py generic-context controls and retain existing dispatch/CLI routing tests.\nMOCKING: Use production ControlServer on a private socket with fake host/fences; no system daemon, mic, CUDA or desktop.\nOUTPUT: Stable native busy fields for all three focus-based seeded CLI variants; no protocol-v1 change.\nDOCS: [Mode A] Update ControlServer's start-context wire docstring and voice_typing/ctl.py --context-stdin help to describe native-owner denial."
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; ctl.py maps all --context-stdin variants to cmd=start-context, not cmd=start with an extra field.\nINPUT: daemon.py _start_fenced()/ArmOutcome/_context_reply/ControlServer._dispatch and existing generic busy response.\nLOGIC: Carry the native-owner rejection as an internal busy discriminator inside the existing locked rejection before reservation; no second read/race. Return ok:false, listening:false, busy:true, context_seeded:false, error:'busy: a native editor session owns the mic' only for that case. Keep non-native contention, invalid modes/context, other errors and success unchanged; do not add a wire alias. Test real start-context requests through tests/test_native_socket.py in native STARTING/LISTENING/DRAINING with default/block/stream modes; prove no arm sequence, host prime, session or prompt-privacy change. Use tests/test_daemon.py generic-context controls and retain existing dispatch/CLI routing tests.\nMOCKING: Use production ControlServer on a private socket with fake host/fences; no system daemon, mic, CUDA or desktop.\nOUTPUT: Stable native busy fields for all three focus-based seeded CLI variants; no protocol-v1 change.\nDOCS: [Mode A] Update ControlServer's start-context wire docstring and voice_typing/ctl.py --context-stdin help to describe native-owner denial.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.3",
+                    "h3.4",
+                    "h2.5"
+                  ]
                 }
               ]
             }
@@ -199,9 +263,19 @@
                   "title": "Build the bounded private production-control test fixture",
                   "status": "Planned",
                   "story_points": 2,
-                  "dependencies": ["P1.M1.T1.S1", "P1.M1.T2.S2"],
-                  "prd_selectors": ["h2.0", "h2.1", "h3.0", "h2.2", "h3.1", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md; test_native_socket._build_env uses a custom path and patches all Popen, so it is a pattern, not a drop-in editor-launch fixture.\nINPUT: Confirmed raw-HF prime from P1.M1.T1.S1, loss drain from P1.M1.T2.S2, fake _BHost/_NoBackend/_ev and hermetic_cfg from the Python tests, and production VoiceTypingDaemon/ControlServer/_CaptureBoundary.\nLOGIC: Create tests/native_editor_harness.py with an isolated canonical XDG socket, production owner pump, fake host/feedback/mic/media and typing/desktop tripwires. Drive valid boundary/final and run-loop drain-completion seams without running a foreground daemon or fake socket peer; back prime with a warmed executor stub and actual offline tokenizer for seeded tests. Provide strictly bounded status waits, controlled in-flight final/return, recovery reads via real control client, and cleanup of socket and threads in finally. Keep scratch space short/private and logs bounded. The fixture's own acceptance is a private-socket lifecycle and teardown smoke (including failure cleanup), not a test-writing-only task.\nMOCKING: Replace only ASR/audio/desktop/typing effects; no model import, downloads, live socket/desktop, or broad Popen monkeypatch that blocks intentional editor launches.\nOUTPUT: Shared fixture contract exposing runtime_dir/socket_path, wait_for_native_state, begin_utterance, deliver_final, finish_utterance and recover for P1.M3.T1.S2 and P1.M3.T1.S3.\nDOCS: none — test-private fixture; document API and injection boundary in its module docstring."
+                  "dependencies": [
+                    "P1.M1.T1.S1",
+                    "P1.M1.T2.S2"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md; test_native_socket._build_env uses a custom path and patches all Popen, so it is a pattern, not a drop-in editor-launch fixture.\nINPUT: Confirmed raw-HF prime from P1.M1.T1.S1, loss drain from P1.M1.T2.S2, fake _BHost/_NoBackend/_ev and hermetic_cfg from the Python tests, and production VoiceTypingDaemon/ControlServer/_CaptureBoundary.\nLOGIC: Create tests/native_editor_harness.py with an isolated canonical XDG socket, production owner pump, fake host/feedback/mic/media and typing/desktop tripwires. Drive valid boundary/final and run-loop drain-completion seams without running a foreground daemon or fake socket peer; back prime with a warmed executor stub and actual offline tokenizer for seeded tests. Provide strictly bounded status waits, controlled in-flight final/return, recovery reads via real control client, and cleanup of socket and threads in finally. Keep scratch space short/private and logs bounded. The fixture's own acceptance is a private-socket lifecycle and teardown smoke (including failure cleanup), not a test-writing-only task.\nMOCKING: Replace only ASR/audio/desktop/typing effects; no model import, downloads, live socket/desktop, or broad Popen monkeypatch that blocks intentional editor launches.\nOUTPUT: Shared fixture contract exposing runtime_dir/socket_path, wait_for_native_state, begin_utterance, deliver_final, finish_utterance and recover for P1.M3.T1.S2 and P1.M3.T1.S3.\nDOCS: none — test-private fixture; document API and injection boundary in its module docstring.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.1",
+                    "h3.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.5"
+                  ]
                 },
                 {
                   "type": "Subtask",
@@ -209,9 +283,19 @@
                   "title": "Drive the shipped Neovim adapter through a real PTY",
                   "status": "Planned",
                   "story_points": 2,
-                  "dependencies": ["P1.M3.T1.S1", "P1.M1.T4.S1"],
-                  "prd_selectors": ["h2.0", "h2.1", "h3.0", "h2.2", "h3.1", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md; integrations/neovim/tests/pty_undo_probe.py demonstrates real typed input, not --headless editor emulation.\nINPUT: Fixture from P1.M3.T1.S1 and authoritative Neovim warnings from P1.M1.T4.S1. Use shipped require('voice_typing').setup/start/stop/cancel with isolated runtimepath and canonical socket.\nLOGIC: Add the Neovim leg in tests/test_native_editor_journeys.py with a Lua driver under integrations/neovim/tests/. Under an actual Neovim 0.12.6 PTY assert Start/listening (including a confirmed over-budget seed), byte-exact Unicode final, caret and Insert intact, Stop draining and inserting, Cancel discarding, and a real typed edit during in-flight speech revoking before final. Assert exactly the user edit remains after loss, the visible warning carries the ID-keyed recovery path, editor-recover matches exact drain text, and tripwires are untouched. Gate final release on status/boundary and a pump turn, not long sleeps. Bound PTY reads/output and always reap process group and temp files.\nMOCKING: Only fixture effects and test-local reporting/notification capture; no fake daemon/client, replayed final, synthetic substitute for the loss key, or desktop.\nOUTPUT: Explicitly selectable Neovim production-stack pytest case for P1.M3.T2.S1.\nDOCS: [Mode A] Distinguish fake-peer suite and new production-stack PTY case in integrations/neovim/README.md Test suite, including local invocation and limits."
+                  "dependencies": [
+                    "P1.M3.T1.S1",
+                    "P1.M1.T4.S1"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md; integrations/neovim/tests/pty_undo_probe.py demonstrates real typed input, not --headless editor emulation.\nINPUT: Fixture from P1.M3.T1.S1 and authoritative Neovim warnings from P1.M1.T4.S1. Use shipped require('voice_typing').setup/start/stop/cancel with isolated runtimepath and canonical socket.\nLOGIC: Add the Neovim leg in tests/test_native_editor_journeys.py with a Lua driver under integrations/neovim/tests/. Under an actual Neovim 0.12.6 PTY assert Start/listening (including a confirmed over-budget seed), byte-exact Unicode final, caret and Insert intact, Stop draining and inserting, Cancel discarding, and a real typed edit during in-flight speech revoking before final. Assert exactly the user edit remains after loss, the visible warning carries the ID-keyed recovery path, editor-recover matches exact drain text, and tripwires are untouched. Gate final release on status/boundary and a pump turn, not long sleeps. Bound PTY reads/output and always reap process group and temp files.\nMOCKING: Only fixture effects and test-local reporting/notification capture; no fake daemon/client, replayed final, synthetic substitute for the loss key, or desktop.\nOUTPUT: Explicitly selectable Neovim production-stack pytest case for P1.M3.T2.S1.\nDOCS: [Mode A] Distinguish fake-peer suite and new production-stack PTY case in integrations/neovim/README.md Test suite, including local invocation and limits.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.1",
+                    "h3.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.5"
+                  ]
                 },
                 {
                   "type": "Subtask",
@@ -219,9 +303,20 @@
                   "title": "Drive the real Pi client and net transport against the daemon",
                   "status": "Planned",
                   "story_points": 2,
-                  "dependencies": ["P1.M3.T1.S1", "P1.M1.T4.S2", "P1.M3.T1.S2"],
-                  "prd_selectors": ["h2.0", "h2.1", "h3.0", "h2.2", "h3.1", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md; existing tests/pi_t10c_pty.py qualifies real binaries but uses a scripted daemon, while session.ts can run the actual network client without Pi peers.\nINPUT: Fixture from P1.M3.T1.S1, authoritative Pi warnings from P1.M1.T4.S2 and the shared invocation/selection conventions established by P1.M3.T1.S2 in tests/test_native_editor_journeys.py. Use integrations/pi/session.ts, NativeSessionClient, connectNativeSocket and real guard/splice against the canonical private socket.\nLOGIC: Add the Pi leg to tests/test_native_editor_journeys.py with a Node TS driver under integrations/pi/test/. Mount a controlled editor object and drive shipped actions/callbacks/guard. Check Start/listening, byte-exact final/caret and verified ACK, Stop in-flight delivery, Cancel discard, and user-style draft mutation through the real guard before release of an in-flight final. Check warning, no unintended insert, exact editor-recover output and zero tripwire calls. Bound driver/IPC reads and tear down the client and child even on failure. Do not imply this replaces full Pi or Pi-Bolt TUI qualification.\nMOCKING: Controlled editor/notification sink and shared ASR/hardware fixture only; leave setVoiceIoForTest unset (real node:net, timers and daemon); no Pi model/provider or desktop.\nOUTPUT: Explicitly selectable Pi production-stack pytest case for P1.M3.T2.S1.\nDOCS: [Mode A] Update integrations/pi/README.md Development/Tests to distinguish production-net-client coverage from npm fake-peer and Pi/Pi-Bolt PTY suites."
+                  "dependencies": [
+                    "P1.M3.T1.S1",
+                    "P1.M1.T4.S2",
+                    "P1.M3.T1.S2"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md; existing tests/pi_t10c_pty.py qualifies real binaries but uses a scripted daemon, while session.ts can run the actual network client without Pi peers.\nINPUT: Fixture from P1.M3.T1.S1, authoritative Pi warnings from P1.M1.T4.S2 and the shared invocation/selection conventions established by P1.M3.T1.S2 in tests/test_native_editor_journeys.py. Use integrations/pi/session.ts, NativeSessionClient, connectNativeSocket and real guard/splice against the canonical private socket.\nLOGIC: Add the Pi leg to tests/test_native_editor_journeys.py with a Node TS driver under integrations/pi/test/. Mount a controlled editor object and drive shipped actions/callbacks/guard. Check Start/listening, byte-exact final/caret and verified ACK, Stop in-flight delivery, Cancel discard, and user-style draft mutation through the real guard before release of an in-flight final. Check warning, no unintended insert, exact editor-recover output and zero tripwire calls. Bound driver/IPC reads and tear down the client and child even on failure. Do not imply this replaces full Pi or Pi-Bolt TUI qualification.\nMOCKING: Controlled editor/notification sink and shared ASR/hardware fixture only; leave setVoiceIoForTest unset (real node:net, timers and daemon); no Pi model/provider or desktop.\nOUTPUT: Explicitly selectable Pi production-stack pytest case for P1.M3.T2.S1.\nDOCS: [Mode A] Update integrations/pi/README.md Development/Tests to distinguish production-net-client coverage from npm fake-peer and Pi/Pi-Bolt PTY suites.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.1",
+                    "h3.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.5"
+                  ]
                 }
               ]
             },
@@ -238,9 +333,22 @@
                   "title": "Add the pinned Linux native-editor workflow",
                   "status": "Planned",
                   "story_points": 1,
-                  "dependencies": ["P1.M1.T1.S1", "P1.M3.T1.S1", "P1.M3.T1.S2", "P1.M3.T1.S3"],
-                  "prd_selectors": ["h2.0", "h2.1", "h3.0", "h2.2", "h3.1", "h2.4", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md. No tracked CI exists; Python 3.12 from pyproject.toml, Node 24.22.0, and official Neovim v0.12.6 Linux x86_64 tarball are confirmed.\nINPUT: Mandatory Neovim and Pi pytest legs from P1.M3.T1.S2 and P1.M3.T1.S3; raw tokenizer regression from P1.M1.T1.S1.\nLOGIC: Add .github/workflows/native-editor-hermetic.yml to run on PRs/pushes with minimally scoped permissions, pinned tools and validated Neovim asset, lightweight locked pytest/evdev/tokenizers dependencies, and no ASR/model install. Use explicit enablement and missing-tool failure in CI; neither editor nor the raw tokenizer test may be skipped as a green run. Job time limit plus inner GNU timeout with kill-after and bounded pytest/child operations; verify both journeys and the focused tokenizer regression in a local equivalent bounded run. No hardware/audio/desktop jobs or full pytest discovery.\nMOCKING: Reuse the private fake host/mic/media and typing tripwires from P1.M3.T1.S1; real editor executables and production socket.\nOUTPUT: Required-in-workflow Linux leg that runs both real clients, plus reproducible command/tool setup for P1.M3.T3.S1.\nDOCS: none — changeset-level developer entry point and coverage notes are in P1.M3.T3.S1 (Mode B)."
+                  "dependencies": [
+                    "P1.M1.T1.S1",
+                    "P1.M3.T1.S1",
+                    "P1.M3.T1.S2",
+                    "P1.M3.T1.S3"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md. No tracked CI exists; Python 3.12 from pyproject.toml, Node 24.22.0, and official Neovim v0.12.6 Linux x86_64 tarball are confirmed.\nINPUT: Mandatory Neovim and Pi pytest legs from P1.M3.T1.S2 and P1.M3.T1.S3; raw tokenizer regression from P1.M1.T1.S1.\nLOGIC: Add .github/workflows/native-editor-hermetic.yml to run on PRs/pushes with minimally scoped permissions, pinned tools and validated Neovim asset, lightweight locked pytest/evdev/tokenizers dependencies, and no ASR/model install. Use explicit enablement and missing-tool failure in CI; neither editor nor the raw tokenizer test may be skipped as a green run. Job time limit plus inner GNU timeout with kill-after and bounded pytest/child operations; verify both journeys and the focused tokenizer regression in a local equivalent bounded run. No hardware/audio/desktop jobs or full pytest discovery.\nMOCKING: Reuse the private fake host/mic/media and typing tripwires from P1.M3.T1.S1; real editor executables and production socket.\nOUTPUT: Required-in-workflow Linux leg that runs both real clients, plus reproducible command/tool setup for P1.M3.T3.S1.\nDOCS: none — changeset-level developer entry point and coverage notes are in P1.M3.T3.S1 (Mode B).",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.1",
+                    "h3.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.4",
+                    "h2.5"
+                  ]
                 }
               ]
             },
@@ -257,9 +365,36 @@
                   "title": "Reconcile README release behavior and hermetic test guidance",
                   "status": "Planned",
                   "story_points": 1,
-                  "dependencies": ["P1.M1.T1.S1", "P1.M1.T2.S1", "P1.M1.T2.S2", "P1.M1.T3.S1", "P1.M1.T4.S1", "P1.M1.T4.S2", "P1.M2.T1.S1", "P1.M2.T1.S2", "P1.M2.T1.S3", "P1.M2.T2.S1", "P1.M3.T1.S1", "P1.M3.T1.S2", "P1.M3.T1.S3", "P1.M3.T2.S1"],
-                  "prd_selectors": ["h2.0", "h2.1", "h3.0", "h2.2", "h3.1", "h2.3", "h3.2", "h3.3", "h3.4", "h2.4", "h2.5"],
-                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md, plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md and plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md. README.md Dictation commands, Editor dictation, Configuration, and Running the tests are the changeset-level references.\nINPUT: Landed behavior and Mode A docs from every listed dependency; actual CI commands and limits from P1.M3.T2.S1.\nLOGIC: Reconcile the overview: 4 KiB vs model-token suffix, focus start-context busy flag, native Stop vs Cancel vs recovery-only loss and truthful restart guidance, non-durable shutdown with no recover command, and stricter config defaults/validation. Document reproducible bounded CI/local runs, tool requirements and test scope without claiming mic/CUDA or full Pi application qualification. Remove stale promises of unconditional recovery; preserve valid unrelated claims. Check docs/links and example commands against the landed interfaces.\nMOCKING: None — documentation cross-check against landed code and tests; no hardware or desktop use.\nOUTPUT: Updated README.md as the authoritative repo overview; do not modify any requirement sources.\nDOCS: [Mode B] Update README.md only; adapter docs, public help and shipped config comments were updated with their owning work."
+                  "dependencies": [
+                    "P1.M1.T1.S1",
+                    "P1.M1.T2.S1",
+                    "P1.M1.T2.S2",
+                    "P1.M1.T3.S1",
+                    "P1.M1.T4.S1",
+                    "P1.M1.T4.S2",
+                    "P1.M2.T1.S1",
+                    "P1.M2.T1.S2",
+                    "P1.M2.T1.S3",
+                    "P1.M2.T2.S1",
+                    "P1.M3.T1.S1",
+                    "P1.M3.T1.S2",
+                    "P1.M3.T1.S3",
+                    "P1.M3.T2.S1"
+                  ],
+                  "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md, plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md and plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/hermetic_ci.md. README.md Dictation commands, Editor dictation, Configuration, and Running the tests are the changeset-level references.\nINPUT: Landed behavior and Mode A docs from every listed dependency; actual CI commands and limits from P1.M3.T2.S1.\nLOGIC: Reconcile the overview: 4 KiB vs model-token suffix, focus start-context busy flag, native Stop vs Cancel vs recovery-only loss and truthful restart guidance, non-durable shutdown with no recover command, and stricter config defaults/validation. Document reproducible bounded CI/local runs, tool requirements and test scope without claiming mic/CUDA or full Pi application qualification. Remove stale promises of unconditional recovery; preserve valid unrelated claims. Check docs/links and example commands against the landed interfaces.\nMOCKING: None — documentation cross-check against landed code and tests; no hardware or desktop use.\nOUTPUT: Updated README.md as the authoritative repo overview; do not modify any requirement sources.\nDOCS: [Mode B] Update README.md only; adapter docs, public help and shipped config comments were updated with their owning work.",
+                  "prd_selectors": [
+                    "h2.0",
+                    "h2.1",
+                    "h3.0",
+                    "h2.2",
+                    "h3.1",
+                    "h2.3",
+                    "h3.2",
+                    "h3.3",
+                    "h3.4",
+                    "h2.4",
+                    "h2.5"
+                  ]
                 }
               ]
             }

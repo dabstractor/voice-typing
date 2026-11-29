@@ -143,7 +143,11 @@ fallback to global delivery:
 
 At pin, the adapter reads the NEWEST ≤ 4096 BYTES of text BEFORE the caret, across lines,
 cut on a UTF-8 code-point boundary (tail cut, the opposite of the wire codec's head
-truncate). Text after the caret, selection contents, and other buffers are NEVER read;
+truncate). That 4 KiB cap is the ADAPTER/IPC input bound only: the daemon additionally
+trims the seed to the MODEL's prompt token budget (runtime-derived from the loaded
+faster-whisper — `max_length // 2 - 1`, i.e. 223 tokens at `max_length` 448), keeping the
+NEWEST suffix — a long seed is TRIMMED to what the model can use, never rejected.
+Text after the caret, selection contents, and other buffers are NEVER read;
 gathering involves ZERO editor mutation. `send_context = false` (opt-out) and
 whitespace-only pre-caret text both yield an EMPTY seed — the pin and pinned delivery are
 unchanged; only the decoder starts unseeded. The seed text is consumed by
