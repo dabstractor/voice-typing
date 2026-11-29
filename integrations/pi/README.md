@@ -372,8 +372,8 @@ npm test           # hermetic unit tests (node --test; mocked ExtensionAPI/ui + 
 # Two-binary isolated-PTY smoke (env-gated): zero socket traffic on startup/reload/ordinary
 # input; EXACTLY ONE native connection on the [start] click (v1 editor-start wire, draft
 # untouched); released at shutdown, remount does not reconnect (BLOCKED invoke still exits 0).
-timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin /home/dustin/.local/bin/pi
-timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin /home/dustin/.local/bin/pi-bolt
+timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin pi
+timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin pi-bolt
 ```
 
 NOTE for `npm install`: the `@earendil-works/*` peers resolve to the globally installed Pi

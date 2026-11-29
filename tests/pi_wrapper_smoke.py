@@ -186,7 +186,11 @@ def main() -> int:
     args = ap.parse_args()
     pi_bin = os.path.abspath(os.path.expanduser(args.bin))
     if not os.path.exists(pi_bin):
-        print(f"FAIL: binary not found: {pi_bin}")
+        # Bare name (e.g. `--bin pi`) -> resolve via PATH (PRD §4.8.1 D: no fixed
+        # home/checkout paths in documented commands).
+        pi_bin = shutil.which(args.bin) or pi_bin
+    if not os.path.exists(pi_bin):
+        print(f"FAIL: binary not found: {args.bin}")
         return 2
     if os.environ.get("PI_WRAPPER_SMOKE") != "1":
         print("FAIL: this harness is env-gated; run with PI_WRAPPER_SMOKE=1")

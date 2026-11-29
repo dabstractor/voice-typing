@@ -1,5 +1,1 @@
-{
-  "hasIssues": true,
-  "issueCount": 10,
-  "summary": "10 issues (0 critical, 5 major, 5 minor): Pi real-binary smoke red on both binaries with README over-claiming PASS/exit 0 (stale harness since S2); injector pacing below PRD Rev 3(3d) MUST with a deterministically red unbaselined ydotoold test; README contradicts shipped behavior on 5 points; 41 known red tests incl. acceptance-#11 pins; T1 test_feed_audio order-dependent. Core journeys verified: 1823 pure tests pass with 0 new reds, Neovim gate green, real Pi + Pi-Bolt native-session journey passes end-to-end."
-}
+{ "hasIssues": true, "issueCount": 7, "summary": "1 Critical: contextual (seeded) editor dictation cannot arm on the real faster-whisper stack (prompt_engine reads non-existent model.tokenizer; native editor-start with non-empty context ends load_failed, voicectl start --context-stdin exits 1); 6 Minor: legacy voicectl toggle stops a live native session instead of busy, README documents non-existent 'voicectl start-context' plus doc drift, npm test skips 2 of 16 Pi test files, installed systemd unit stale (no ExecStopPost ducking_heal), editor.ts lacks in-file attribution header, 3 pyflakes hits in test_daemon.py. Generic dictation, 1473 pytest, Pi/Neovim suites and real-editor PTY journeys all green." }

@@ -487,8 +487,10 @@ class _FakeTokenizer:
 
 class _WarmModel:
     """Just the attributes install_initial_prompt reads from a warmed faster-whisper model:
-    the integer `.max_length` (448 on the installed faster-whisper) and a `.tokenizer`
-    exposing encode/decode."""
+    the integer `.max_length` (448 on the installed faster-whisper) and a tokenizer exposing
+    encode/decode. The REAL faster-whisper 1.x attribute name is `hf_tokenizer` — a real
+    model has NO `.tokenizer`; `.tokenizer` remains the supported fallback shape for older
+    doubles/wrappers (both are pinned by the tests below)."""
 
     def __init__(self, max_length=448, tokenizer=None):
         self.max_length = max_length
@@ -499,6 +501,63 @@ def _warm_executor(model=None) -> PromptedExecutor:
     ex = _executor()
     ex._model = _WarmModel() if model is None else model
     return ex
+
+
+def _real_fw_tokenizer():
+    """A REAL faster_whisper.tokenizer.Tokenizer, built offline (no download, no CUDA).
+
+    The installed faster-whisper 1.x WhisperModel exposes this exact class at
+    `model.hf_tokenizer`; its API contract is encode(str) -> list[int] and
+    decode(list[int]) -> str with a CONCATENATIVE decode — which is what
+    fit_initial_prompt's codepoint-safety round-trip assumes. A WordLevel model + ByteLevel
+    decoder mirrors that contract without loading any model. The faster_whisper import is
+    lazy + skippable so this file keeps its no-CUDA module purity (header note above).
+    """
+    fw = pytest.importorskip("faster_whisper")
+    import tokenizers
+
+    vocab = {"[UNK]": 0, "the": 1, "quick": 2, "brown": 3, "fox": 4, "jumps": 5,
+             "over": 6, "lazy": 7, "dog": 8, "<|endoftext|>": 9}
+    hf = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab, unk_token="[UNK]"))
+    hf.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    hf.decoder = tokenizers.decoders.ByteLevel()
+    return fw.tokenizer.Tokenizer(hf, multilingual=False)
+
+
+def test_install_initial_prompt_finds_real_faster_whisper_hf_tokenizer():
+    """REGRESSION (validation Issue 1, critical): the real faster-whisper 1.x model exposes
+    its tokenizer ONLY as `model.hf_tokenizer` — `.tokenizer` does not exist on it — so the
+    old `.tokenizer`-only lookup made every §4.8.1 seeded start (native editor-start AND
+    `voicectl start --context-stdin`) fail closed as load_failed whenever the editor was
+    non-empty. install_initial_prompt must find the REAL Tokenizer object under the REAL
+    attribute name and drive its real encode/decode through the whole fit."""
+    real = _real_fw_tokenizer()
+    ex = _warm_executor(types.SimpleNamespace(max_length=448, hf_tokenizer=real))
+    res = ex.install_initial_prompt("the quick brown fox")
+    assert res.state is prompt_engine.PromptState.APPLIED
+    assert res.tokens == len(real.encode("the quick brown fox"))
+    assert ex.prompt == "the quick brown fox"
+    # Over-budget seed: the binary-search fit runs entirely against the real encode/decode
+    # objects (list slicing + concatenative decode round-trip), and the installed prompt
+    # stays within the model's real budget (448 -> 223 on faster-whisper).
+    res = ex.install_initial_prompt("the quick brown fox jumps over the lazy dog " * 40)
+    assert res.state is prompt_engine.PromptState.APPLIED
+    assert res.tokens is not None and 0 < res.tokens <= 223
+
+
+def test_install_initial_prompt_keeps_tokenizer_attribute_fallback():
+    """`.tokenizer` remains supported as the fallback shape (older fakes / other wrappers)."""
+    real = _real_fw_tokenizer()
+    ex = _warm_executor(_WarmModel(max_length=448, tokenizer=real))
+    assert ex.install_initial_prompt("the quick brown fox").state is prompt_engine.PromptState.APPLIED
+
+
+def test_install_initial_prompt_unconfirmed_without_usable_tokenizer_attribute():
+    """Neither hf_tokenizer nor tokenizer -> UNCONFIRMED + fail-closed prompt (§4.8.1 A)."""
+    ex = _warm_executor(types.SimpleNamespace(max_length=448))
+    res = ex.install_initial_prompt("the quick brown fox")
+    assert res.state is prompt_engine.PromptState.UNCONFIRMED
+    assert res.tokens is None and ex.prompt is None
 
 
 def test_prompt_state_is_str_backed_and_result_carries_counts_only():

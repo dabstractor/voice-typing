@@ -206,6 +206,28 @@ def prompt_token_budget(model: Any) -> int | None:
     return budget if budget >= 1 else None
 
 
+def model_tokenizer(model: Any) -> Any:
+    """The warmed model's tokenizer, read from the REAL faster-whisper attribute names.
+
+    The installed faster-whisper 1.x WhisperModel exposes the HF tokenizer as
+    `model.hf_tokenizer` — `.tokenizer` does NOT exist on it (validation Issue 1, critical:
+    the old `.tokenizer`-only lookup made every §4.8.1 seeded start fail closed as
+    load_failed on the real stack — `install_initial_prompt` could only ever return
+    UNCONFIRMED). `.tokenizer` is kept as a FALLBACK for test doubles and other model
+    wrappers. Returns None when neither attribute carries callable encode/decode — the
+    caller must fail closed to UNCONFIRMED, never guess.
+    """
+    for name in ("hf_tokenizer", "tokenizer"):
+        tok = getattr(model, name, None)
+        if (
+            tok is not None
+            and callable(getattr(tok, "encode", None))
+            and callable(getattr(tok, "decode", None))
+        ):
+            return tok
+    return None
+
+
 def fit_initial_prompt(
     text: str,
     *,
@@ -389,7 +411,7 @@ class PromptedExecutor:
                 logger.debug("context-prompt: initial install unconfirmed (executor cold)")
                 return PromptInstallResult(PromptState.UNCONFIRMED)
             budget = prompt_token_budget(model)
-            tok = getattr(model, "tokenizer", None)
+            tok = model_tokenizer(model)  # hf_tokenizer (real 1.x) first, .tokenizer fallback
             enc = getattr(tok, "encode", None)
             dec = getattr(tok, "decode", None)
             if budget is None or not callable(enc) or not callable(dec):

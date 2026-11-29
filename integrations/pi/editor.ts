@@ -1,5 +1,10 @@
 // integrations/pi/editor.ts — the MOUNTED wrapper (PRD §4.8.1 D; P1.M2.T1.S1).
 //
+// Attribution: the prompt-border surface here (`renderTopBorder` label + borderColor
+// accessor interception) is adapted from pi-voice-stt
+// (https://github.com/cgarrot/pi-voice-stt, commit 1e134b9, MIT) — the verbatim license
+// notice lives in THIRD_PARTY_NOTICES.md in this directory.
+//
 // VoiceEditor extends CustomEditor (NOT base Editor — app keybindings: escape-to-abort,
 // ctrl+d, model switching — docs/extensions.md "Custom Editor" key points) and is designed
 // around the three lab-proven hazards (plan/008 .../pi_seam_proof.md + editor_apis.md):

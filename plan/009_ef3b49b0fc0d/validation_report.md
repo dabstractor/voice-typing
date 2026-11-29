@@ -1,339 +1,325 @@
 # Validation Report — voice-typing
 
-**Validated**: 2026-11-28 10:38–11:10 EST · HEAD `7412b56` (code-identical to `8545950`; the one
-commit between them adds only `tests/ACCEPTANCE.md` + plan files) · delta since the prior
-validation (`2645673`, 2026-11-24): **43 commits / +19.8k lines** — the retired Rev‑4 bulk
-delivery, the native v1 editor-session daemon surface (P1.M1.T1–T5), and the Pi + Neovim
-adapters (P1.M2.T1, P1.M2.T2).
-
-**Method**: `./validate.sh` (written by this validation; 6 phases, exit 0/1) plus direct
-behavioural probes. Every command ran under the AGENTS.md two-timeout discipline; the daemon
-was never spawned, armed, restarted or quit; every live check was read-only; no keystroke was
-injected (the pacing probe monkeypatches `subprocess.run`); the clipboard was never written
-(`session --copy` not run). Real-editor journeys ran in a dedicated `tmux -L vtwrap` server
-with isolated `HOME`/`XDG_RUNTIME_DIR` and bounded waits. All scratch under `/tmp` was bounded
-and trap-cleaned.
-
----
-
-## What works (verified, with evidence)
-
-| Area | Evidence |
+| | |
 |---|---|
-| Pure pytest suites | **55 files, 1,823 passed**, one file per call under GNU timeout; **0 new reds** vs the named G1 inventories (36 legacy reds are name-identical to `tests/G1_BASELINE.md`); 0 skips; 0 wedges |
-| Heavy suites (`RUN_CUDA=1`) | `test_cuda_check` 8 passed; `test_recorder_host` 76 passed; `test_streaming` (T8) 3 reds, all inside the G1 watch set (and `test_g_stranded_tail` — T8g, stranded tail freezes — is now **green**) |
-| Pi adapter | `npm run typecheck` clean; `npm test` 190 passed / 0 failed (2 skipped: one env-gated smoke, one deferred padding vector) |
-| Neovim adapter | `tests/run.sh` ALL GREEN: 260 + 144 + 146 + 164 assertions across vectors/client/target/splice/UI, incl. the real-runtime PTY undo proof, + 21 real libuv-pipe checks |
-| **Real Pi + fake v1 daemon journey** (both upstream Pi 1.7.0 and stock Pi-Bolt 1.7.0) | mid-draft caret (`hello␣|,␣world`, cursor_x=5) → click `[start]` → `{"cmd":"editor-start","version":1,"id":<uuid>","context":"hello"}` (pre-caret seed captured) → `starting` → `listening` → final `there` spliced → `applied` seq 1 → final `friends` → `applied` seq 2 → draft **`hello there friends , world`** (§C spacing correct) → click `[stop]` → `finishing` → `ended(stopped)` → Undo ×1 removes exactly `friends`, Undo ×2 restores `hello , world`. Pings answered; frame order correct |
-| Draft-safe pointer control | Clicking the real `[start]` border control on both binaries sends a genuine v1 `editor-start` and leaves the draft byte-identical |
-| Config contract | `output.delivery="bulk-text"` is a migration `ValueError` at load — with AND without the old precondition triple; defaults = PRD Rev 3 (`keypress_action="disarm"`, `graceful_stop=False`, streaming on, `stream-edit`, `duck_mode="mpris"`); `config.toml` == `config.py`; legacy `backend="tmux"` loads as `"ydotool"` |
-| Daemon architecture | `voice_typing.daemon` / `.ctl` import none of `realtimestt`/`torch`/`ctranslate2`/`faster_whisper`/`pyaudio` (the ~0‑VRAM-at-boot invariant, §4.2bis); `null` backend spawns no process; daemon has no top-level import of the retired bulk/IME modules |
-| Static | `compileall` clean; `ruff` hard-defect classes (E9/F63/F7/F82/F821–F823 — the "missing `import time`" class) clean |
-| Live read-only E2E | unit active; `voicectl status` serves the documented fields; `session` rc=0 with the last completed session; `recover` degrades with a clear message against the stale daemon; usage contract (no cmd / unknown cmd / `start-lite` / misplaced `--copy`/id → exit 64); `--help` lists block/stream, `cancel`, `session`, `recover`, `--context-stdin`; journal readable; installed `ExecStart` is the `launch_daemon.sh` wrapper |
+| **Repository** | `/home/dustin/projects/voice-typing` — branch `main`, HEAD `3e5766d` (working tree clean) |
+| **Validated on** | 2026-11-28 · Arch Linux · i9-12900K · RTX 3080 Ti · Hyprland (Wayland) · PipeWire 1.6.x · faster-whisper 1.2.1 / RealtimeSTT in `.venv` · Node v24.22.0 · Neovim 0.12.6 · Pi `1.7.0` (upstream) and Pi-Bolt `1.4.0` (JIT off) |
+| **Validator** | `./validate.sh` (this run: `timeout 2700 ./validate.sh --live`, ~9 min) — **exit 1**: `PASS=63 FAIL=4 WARN=6 SKIP=2` |
+| **Verdict** | **Issues found: 7** — 1 Critical, 0 Major, 6 Minor. The generic system-wide dictation product is solid; the milestone's headline feature (contextual *editor* dictation with a seed) does not work on the real model stack. |
+
+`validate.sh` never stops, restarts or queries the user's live `voice-typing` unit (it was `active`
+throughout and was left untouched). Every daemon-level check ran a **private instance** under a
+`mktemp` runtime dir with a generated safe config (`output.backend="null"` — cannot type;
+`duck_mode="off"`; no toasts; no evdev listener; `HF_HUB_OFFLINE=1`). The default tier never opens
+a microphone; the `--live` tier armed the real mic on that private instance for roughly 30 s in
+total (ambient audio was transcribed **locally only**; nothing was typed, staged or kept).
 
 ---
 
-## Issues found
+## 1. Result at a glance
 
-### Critical Issues
-
-None.
-
-### Major Issues
-
-#### Issue 1: The Pi adapter's only real-binary check is red on both binaries, and its "VERIFIED FACTS ONLY" README claims do not reproduce at HEAD
-**Severity**: Major · **ID**: NEW-001
-**Location**: `tests/pi_wrapper_smoke.py` (INVOKE leg, ≈lines 273–312), `integrations/pi/test/smoke.test.ts`, `integrations/pi/README.md` lines 10–27.
-
-**Description**: `integrations/pi/README.md` opens with "Verified on this machine (2026-11,
-isolated-PTY smoke … both binaries, **exit 0**) … pointer invoke on a nonempty draft
-(byte-identical) … **PASS**". At HEAD the smoke exits **1 on both binaries** (24 PASS legs,
-INVOKE leg FAIL). Bisect (via `git archive` into `/tmp`, no working-tree changes): the leg
-**passes at `e7c2055` (S1)** and **fails from `f26e0e0` (S2) onward** — S2 replaced the stub
-`invokeAction` (which sent the throwaway `{"type":"invoke"}` frame) with the real native v1
-client, but the harness still clicks `[cancel]` (a no-op with no session) and waits for the
-retired `invoke` frame. So the harness is a **stale assertion**, not evidence of a broken
-control: a direct probe shows the pointer control works at HEAD (click `[start]` → real
-`editor-start` with the seeded context, draft unchanged). Three defects follow: (a) the
-env-gated `npm test` smoke (`PI_WRAPPER_SMOKE=1`) fails on both binaries; (b) the harness's
-BLOCKER path prints "exit stays 0" but calls `check(…, False, …)`, so it exits 1 — the harness
-contradicts its own documented contract; (c) the README's verified-facts table is false at HEAD
-(the PRD's own rule for this section is "VERIFIED FACTS ONLY" / "never fabricate user
-acceptance"). The PRD §4.8.1 D draft-safe invocation route ("an editor-native action or UI
-picker for invocation from a nonempty draft") therefore has **no passing real-binary evidence
-in the repo** even though it works. Cosmetic residue seen in the same journey: the user-visible
-status line reads "voice-typing: voice editor mounted **(S1)**" — a subtask label leaking into
-the UI on both binaries.
-
-**Steps to Reproduce**: `timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python
-tests/pi_wrapper_smoke.py --bin ~/.local/bin/pi` (and `--bin ~/.local/bin/pi-bolt`) → `exit=1`;
-or `./validate.sh` Phase 5a. Bisect: extract `e7c2055` vs `f26e0e0` with `git archive <sha>
-tests/pi_wrapper_smoke.py integrations/pi | tar -x -C <scratch>` and run the same command there.
-
-#### Issue 2: Synthesized-keystroke pacing is below the PRD Rev 3 (3d) MUST, one pinning test has been deterministically red for 3 days, and the code's own comments still state the old values
-**Severity**: Major · **ID**: NEW-002
-**Location**: `voice_typing/typing_backends.py` (`wtype -d 1`, `ydotool type --key-delay 1`,
-`ydotool key -d 0`), `voice_typing/ydotoold_client.py:40,43` (`EXPERIMENT 2026-11-25`),
-`tests/test_ydotoold_client.py:216–226`, commit `ccaf08b` ("Cut keystroke delays for faster
-corrections").
-
-**Description**: The PRD (Rev 3, item 3d) states: "synthesized keystrokes **MUST** be spaced
-(~12 ms/char) … the compositor's input path silently coalesces/drops sub-2 ms press/release
-bursts under sustained dictation (the 'missing characters, worse the longer I use it' report;
-single-keystroke payloads like a lone space are dropped first)". A behavioural probe
-(`subprocess.run` patched; no real keystrokes) shows the shipped backends emit `wtype -d 1`,
-`ydotool type --key-delay 1`, and — on the ydotoold-socket fallback path — `ydotool key -d 0`
-(a 0 ms press→release contact gap, i.e. exactly the sub-2 ms burst class). Commit `ccaf08b`
-(2026-11-25) deliberately cut 12→1 and 6→0 as "a dated experiment with its retreat clause
-written beside the values", but: (a) the PRD was not updated, so code and spec conflict on a
-MUST; (b) the "annotation beside the values" exists only in `ydotoold_client.py` — the comments
-in `typing_backends.py` still read "--key-delay 12 … 12ms" and "-d 6 = 6ms/event, 2 events/char
-= 12ms/char (Rev 3d)" directly above `1` and `0`; (c) `tests/test_typing_backends.py` was
-re-pinned to the new values but `tests/test_ydotoold_client.py::test_server_killed_next_call_raises_and_backend_falls_back_to_cli`
-still pins `-d 6` and has failed **6/6 runs** since — it is in neither the G1 baseline nor any
-T10 gate group, so the repo's own gates never saw it. The experiment's stated retreat trigger
-("characters merging into one another at the new pace") is precisely what the 0 ms CLI-fallback
-backspace path risks.
-
-**Steps to Reproduce**: `timeout 120 .venv/bin/python -m pytest tests/test_ydotoold_client.py -q
---tb=short` → `At index 0 diff: ('ydotool','key','-d','0',…) != ('ydotool','key','-d','6',…)`;
-`./validate.sh` Phase 3 ("injector pacing" line); `grep -n -B2 '"-d", "0"\|"--key-delay", "1"'
-voice_typing/typing_backends.py`.
-
-#### Issue 3: The top-level README contradicts the shipped behaviour on five points and omits the entire new command surface
-**Severity**: Major · **ID**: NEW-003
-**Location**: `README.md` (sections "Streaming dictation", "Backspace-cancel", "Bulk text
-delivery (opt-in, experimental)", "Configuration" table, "Upgrading from Rev 1").
-
-**Description** (each pinned by `./validate.sh` Phase 3b):
-1. Presents `output.delivery = "bulk-text"` as an **opt-in** mode that loads "unless all three
-   hold: `output.streaming = true`, `asr.graceful_stop = false`,
-   `cancel.keypress_action = "disarm"`" (10 mentions, three troubleshooting subsections). Code:
-   rejected unconditionally with a migration error — even with the triple (probed).
-2. "Any non-Backspace keypress while a fragment is pending **freezes** it" / "Any other keypress
-   freezes the fragment instead". Shipped default: `cancel.keypress_action = "disarm"` (Rev 3
-   HALT — disarm entirely). The `keypress_action` key is never documented as a tunable.
-3. "the graceful drain lets the in-flight commit land first". Shipped default:
-   `asr.graceful_stop = false` (Rev 3 IMMEDIATE stop). The key is never documented.
-4. Rewind cycles "rate-limited (≥300 ms apart)". Code: `streaming._REVISION_DEBOUNCE_S = 2.0`
-   (PRD: rewind only after ≥2 s of persisted divergence).
-5. Twice presents a shipped **Super+Alt+Backspace** bind (`voicectl cancel`) as the evdev
-   fallback, while the same README (and PRD §4.10, and `install.sh`) say the project ships no
-   bindings.
-6. Zero mention of `voicectl recover`, `--context-stdin` / `start-context`, `integrations/pi`,
-   or `integrations/neovim` — the feature this round ships.
-
-The README-sync task (P1.M2.T4.S1) is still Planned, but items 1–5 describe defaults that
-shipped weeks ago or a mode that is now a hard error; a user following the README gets a
-daemon that refuses to start on the bulk section, and mis-models stop/keypress behaviour.
-
-**Steps to Reproduce**: `./validate.sh` (Phase 3b FAIL lines); `grep -n -F 'opt-in bulk
-delivery' README.md`; the `VoiceTypingConfig.from_toml` probe in the script.
-
-#### Issue 4: The test suite cannot go green — 41 known red tests, including the pins behind acceptance criterion #11
-**Severity**: Major · **ID**: NEW-004 (carried: G1 legacy reds; carried: ACCEPTANCE "unresolved exception list")
-**Location**: `tests/test_streaming_commit.py` (10), `tests/test_streaming_core.py` (2),
-`tests/test_streaming_freeze.py` (4), `tests/test_daemon.py` (20), `tests/test_streaming.py`
-(3 of the 4-name watch set), `tests/test_systemd_unit.py` (2); `tests/G1_BASELINE.md`;
-`tests/ACCEPTANCE.md` §"Unresolved exception list".
-
-**Description**: PRD §6 says "ALL must pass before declaring success". Today `pytest` on the
-default suites yields 39 reds (36 name-identical to the G1 baseline, recorded 2026-10-25 /
-11-23) plus 3 in the heavy T8 file and 2 in `test_systemd_unit.py`: 41 tests that can never
-pass at HEAD. They are "baselined" rather than reconciled: per the repo's own classification
-the streaming/daemon reds are tests still encoding the retired eager-separator contract (PRD
-Rev 3c made the separator lazy) and three compute-type drifts (`float32` expected vs
-`float16` shipped). The consequence is not cosmetic: PRD acceptance #11 ("partials and commits
-revise in place with MINIMAL backspacing … never the whole tail (T8a/T8b)") is pinned by
-`test_commit_shorter_final_backspaces_only_the_extra` and `test_b_commit_rewind_exact` — both
-permanently red — so the guarantee currently has **no passing test evidence**, and a genuine
-regression inside those four files is detectable only by name-diff. The two
-`test_systemd_unit.py` reds (`test_install_sh_usage_is_generic_and_names_out_of_band_stop`,
-`test_install_sh_documents_cli_without_desktop_bindings`) are stale needles that pin the
-7-command CLI enumeration while `install.sh` correctly prints the 8-command one (with
-`recover`) — recorded as "doc-pin drift to reconcile" at `8ab3fb3` and still red at HEAD.
-
-**Steps to Reproduce**: `timeout 300 .venv/bin/python -m pytest tests/test_streaming_commit.py
--q --tb=no` → 10 failed; `timeout 500 .venv/bin/python -m pytest tests/test_daemon.py -q --tb=no`
-→ 20 failed; `timeout 120 .venv/bin/python -m pytest tests/test_systemd_unit.py -q --tb=line`.
-
-#### Issue 5: T1 (`tests/test_feed_audio.py`, a PRD acceptance gate) is order-dependent — 2–3 of 9 tests fail in a full-file run and pass in isolation
-**Severity**: Major · **ID**: NEW-005
-**Location**: `tests/test_feed_audio.py` (session-scoped fixture at ≈259–261 with `global
-_DEPS`; the three failing tests are the file's last three: ≈565, 621, 721).
-
-**Description**: Two full-file runs on the real GPU (cold cuDNN, `feed_audio`, no mic) gave
-`3 failed / 6 passed` and `2 failed / 7 passed`; the same three tests selected with `-k` in a
-fresh process give `3 passed`. Failing assertions: `no 'voice-typing latency:' line emitted
-(P1.M4.T1.S3)` and `timestamps missing: t_last_speech=None t_final=…` (plus one
-`test_single_model_construction` AssertionError in the first run only). The latency line is the
-PRD §4.2 logging contract that the T1e/T3 latency targets are read from, so when this state
-leaks, the latency evidence silently disappears. Whether the leak lives in the test fixture
-(leftover recorder/VAD threads from the session fixture) or in the daemon path (speech-end
-timestamp not captured after a prior recorder lifetime) is not yet determined — but a gate
-that changes verdict with test order cannot back acceptance criterion #1.
-
-**Steps to Reproduce**: `timeout 900 .venv/bin/python -m pytest tests/test_feed_audio.py -q
---tb=line` → 2 failed; then `timeout 400 .venv/bin/python -m pytest tests/test_feed_audio.py -q
---tb=line -k 'test_single_model or test_daemon_path'` → 3 passed. `./validate.sh RUN_CUDA=1`
-Phase 6a reproduces the full-file reds.
-
-### Minor Issues
-
-#### Issue 6: The PRD's native wire table specifies a first frame that every shipped implementation rejects
-**Severity**: Minor (spec/implementation mismatch; PRD is human-owned) · **ID**: NEW-006
-**Location**: PRD §4.8.1 B table row `{"ok":true,"event":"starting","id":"..."}` vs
-`voice_typing/editor_protocol.py` `_EVENT_SPECS["starting"] = {"event","id"}`, the TS
-`validateEvent`/`_onReply`, the Lua client, and the shared oracle `tests/fixtures/editor_v1.json`.
-
-**Description**: All three implementations agree on `{"event":"starting","id":"…"}` with **no
-`ok` key** (the daemon never emits `ok:true` on the owner channel). A client written to the
-PRD table is revoked by the shipped Pi client with reason `unexpected:ok-reply` (observed on
-both binaries in the journey probe before the fake peer was corrected). Either the table row or
-the daemon should change; today the spec and the code disagree on the very first frame of the
-protocol.
-
-**Steps to Reproduce**: send `{"ok":true,"event":"starting","id":X}` after `editor-start` to the
-Pi adapter → status "dictation stopped (unexpected:ok-reply) — nothing was typed";
-`grep -n '"starting"' voice_typing/editor_protocol.py`.
-
-#### Issue 7: `integrations/pi/tsconfig.json` hard-codes the validator's home directory
-**Severity**: Minor · **ID**: NEW-007
-**Location**: `integrations/pi/tsconfig.json` lines 11–17 (`paths` →
-`/home/dustin/.local/lib/node_modules/@earendil-works/…`); `node_modules/@earendil-works/*`
-are untracked symlinks into the same directory.
-
-**Description**: PRD §4.8.1 D requires "No fixed checkout, username, home/config path" in the
-adapter. `tsc` does not fall back to `node_modules` when a `paths` substitution matches but
-does not exist, so `npm run typecheck` cannot resolve on any other machine (the
-`node --test` suites are unaffected). The Neovim side already carries a tripwire that forbids
-exactly this pattern (`tests/ui_test.lua:103`).
-
-**Steps to Reproduce**: `git grep -n '/home/dustin' -- integrations`.
-
-#### Issue 8: `voice_typing/config.py` module docstring says `compute_type` is not a config field — it is
-**Severity**: Minor · **ID**: NEW-008
-**Location**: `voice_typing/config.py` lines 17–19 vs `AsrConfig.compute_type` (line 56).
-
-**Description**: The docstring reads "`compute_type` is NOT a config field (it is a cuda_check
-concern per §4.4); do not add it here." The field has existed since 2026-11-18, is documented in
-the README config table, and is pinned by `test_config.py`. Misleading on the exact audit path
-where config keys are added.
-
-**Steps to Reproduce**: `grep -n 'compute_type' voice_typing/config.py`.
-
-#### Issue 9: Retired Rev-4 bulk/IME/clipboard modules still ship in the product wheel and still consume test time
-**Severity**: Minor · **ID**: NEW-009
-**Location**: `voice_typing/bulk_controller.py` (48 KB), `bulk_delivery.py`,
-`clipboard_target.py` (44 KB), `ime/`, `pi_editor.py` (37 KB); `pyproject.toml`
-`packages = ["voice_typing"]`; `tests/clipboard_g4_lab.py`, `tests/ime_*_lab.py`,
-`tests/test_ime_*`, `tests/test_clipboard_*`, `tests/g5_*`.
-
-**Description**: The shipped daemon has no top-level import of any of them (verified) — the
-public bulk route is correctly disconnected — but ≈222 KB (`du -cb`: 227,627 bytes) of
-unreachable code is installed with every `uv sync`, and 18 test modules (582 tests collected,
-≈30 s of each full sweep — `test_ime_manager.py` alone ≈20 s) still exercise retired lab
-code. The PRD wants Rev 4 kept "as lab/reference material"; that argues for moving it under
-`tools/lab-tests/` (already `norecursedirs`) rather than the runtime package.
-
-**Steps to Reproduce**: `ls voice_typing | grep -E 'bulk|clipboard|ime|pi_editor'`; `grep -c
-'bulk_\|clipboard_target\|ime\.' voice_typing/daemon.py` (1 hit, a comment).
-
-#### Issue 10: Cosmetic residue
-**Severity**: Minor · **ID**: NEW-010
-**Location**: `integrations/pi/src/ui/*` (status text "voice editor mounted (S1)");
-`voice_typing/editor_protocol.py:447` (F811: `json` redefined).
-
-**Description**: A subtask label is shown to end users on every mount (seen on both binaries),
-and the protocol module imports `json` twice (harmless; flagged by the static scan's wider
-rule set, not by the hard-defect set).
-
-**Steps to Reproduce**: run the Phase 5 journey and read the status line; `ruff check
-voice_typing --select F811`.
-
----
-
-## Operational observations (not counted — not codebase defects)
-
-1. **The live daemon is stale.** MainPID 1030214 started 2026-11-28 00:38:59, before the
-   native-session surface landed (`daemon.py` 06:04, `ctl.py` 06:32, `editor_protocol.py`
-   06:05 …). HEAD's `voicectl recover` handles this correctly ("this daemon predates native
-   recovery … restart the unit", rc=1); `editor-start` would be rejected the same way, so
-   **neither editor adapter can be used against the running service until
-   `systemctl --user restart voice-typing`**. Deliberately not restarted by the validator;
-   `validate.sh` WARNs on it.
-2. **The installed systemd unit is stale.** `~/.config/systemd/user/voice-typing.service`
-   (Oct 3) lacks the `ExecStopPost=… voice_typing.ducking_heal` crash-heal that the repo unit
-   and README promise — and the operator's config runs `audio.duck_mode = "volume"`, the mode
-   where a crash mid-dictation leaves the sink at 15 % with no self-heal. Re-run `./install.sh`.
-3. **HEAD moved during validation** (`8545950` → `7412b56` at 10:39; `tests/ACCEPTANCE.md` +
-   plan files only, zero `voice_typing/`/`integrations/` delta — verified by `git diff --stat`).
-   A parallel session has `P1.M2.T3.S2` in flight; all results apply to both commits.
-4. Minor hygiene: empty leftover scratch dirs `integrations/pi/vtprobe-*` (untracked, invisible
-   to `git status` because empty); the operator config's `backend = "tmux"` relies on the
-   documented compat alias (works; resolves to `ydotool`).
-
----
-
-## Testing summary
-
-| Layer | What ran | Result |
+| Phase | What ran | Result |
 |---|---|---|
-| Static | `compileall`; `ruff` hard-defect classes (informational — no linter config ships) | clean |
-| Adapter: Pi | `npm run typecheck`; `npm test` | typecheck clean; **190 passed / 0 failed** / 2 skipped |
-| Adapter: Neovim | `tests/run.sh` (syntax, 69-vector replay, fakes, real libuv pipe, PTY undo) | **ALL GREEN** |
-| Unit (pure) | **55 suites, one file per call**, GNU timeout per file; set-diff vs G1 | **1,823 passed / 39 failed** — 36 name-identical to the baseline, **3 new** (systemd ×2, ydotoold ×1); 0 skips, 0 wedges |
-| Heavy (`RUN_CUDA=1`) | `test_cuda_check`, `test_recorder_host`, `test_feed_audio` (T1), `test_streaming` (T8) | 8✓, 76✓, **T1 2 failed (order-dependent)**, T8 3 reds (all in the watch set; one watch-set red now green) |
-| Contract probes | bulk-text migration error; shipped defaults; tmux alias; daemon import purity; injector pacing; null backend; `voicectl` usage/`--help` | all hold **except injector pacing** (Issue 2) |
-| README pins | 6 drift pins | **6 FAIL** (Issue 3) |
-| Live E2E (read-only) | unit active; `status` fields; `session` rc; `recover` degradation; usage 64s; journal; installed `ExecStart` | all pass; 2 WARNs (stale daemon, stale unit) |
-| Real-editor journeys | repo PTY smoke ×2 binaries; embedded real-Pi + fake-v1-daemon journey ×2 binaries | smoke **FAIL ×2** (Issue 1); journey **PASS ×2** |
+| 1 static | `bash -n` on all 10 shell scripts · `py_compile` package+tests+tools · advisory pyflakes | PASS · PASS · 3 advisory hits (tests only → Issue 7) |
+| 2 typecheck | Pi adapter `tsc --noEmit` | PASS |
+| 3 style | none configured in repo | SKIP (nothing invented) |
+| 4 unit | pytest hermetic CPU suites, 42 files · real-model suites (3 files) · Pi adapter `node --test` (all 16 files) · Neovim gate `tests/run.sh` · Pi install/uninstall smoke | **1473 / 1473 pytest passed** (1447 hermetic in 110 s; `test_feed_audio` 9, `test_streaming` 9, `test_cuda_check` 8) · **Pi 282 pass / 3 skip / 0 fail** · **Neovim ALL GREEN** (367+144+146+165+108+88 assertions + 21 real-pipe checks) · install smoke ALL GREEN, teardown verified |
+| 5a config contract | 12 probes through the real loader + README "Default" column vs shipped `config.toml` | PASS 12/12 · 24/24 keys match |
+| 5b CLI surface | every `voicectl <cmd>` the READMEs document vs the real parser | 12 of 13 PASS — **`start-context` FAIL** (Issue 3) |
+| 5c real daemon boot | real binary on a private runtime dir: boot state, state file, 0700/0600 perms, 12 hostile socket frames, bounded quit | all PASS (ready 376 ms; quit 515 ms; no orphans) |
+| 5d native seed probe | native `editor-start` + `start --context-stdin` on the **real model** | empty seed PASS · **non-empty seed FAIL** · **context-stdin FAIL** (Issue 1) |
+| 5e real editors | shipped Pi adapter inside real `pi` / `pi-bolt` (private PTY, scripted peer) | 8/8 on both; no leftovers |
+| 5f live (`--live`) | real mic on a private instance: arm journey · lifecycle · native ownership | arm journey all PASS (cold 3.1 s, 890 MiB, stop 219 ms, warm 142 ms, quit 2.0 s) · lifecycle SKIP (room not silent) · **`toggle` FAIL** (Issue 2) |
+| 6 docs | README links/anchors · installed unit vs repo unit · tracker/attribution hygiene | 17/17 links · **installed unit stale** (Issue 5) · Issues 6, 3 sub-items |
 
-`./validate.sh` final run: **`FAILS=12 WARNS=2 NOTES=4`, exit 1** (8 min 18 s with
-`RUN_CUDA=1`; ~4 min by default). The 12 FAIL lines map to Issues 1 (2 lines), 2 (2), 3 (6),
-4 (1), 5 (1).
+---
 
-**Totals**: **10 issues — 0 Critical, 5 Major, 5 Minor.**
+## 2. Issues
 
-## The validation script (`./validate.sh`)
+### Summary table
 
-- **Phase 0** preflight (venv 3.12; RAM-tmpfs hygiene — any `/tmp` file > 1 GiB is reported by
-  size, never read).
-- **Phase 1** static: `compileall`, `ruff` hard-defect classes; Pi `typecheck` + `npm test`;
-  Neovim `tests/run.sh`.
-- **Phase 2** every pure pytest suite, one file per call (per-file GNU timeout 300/500), with
-  automatic **set-diff against the embedded G1 inventories** — new red = FAIL, baselined red
-  turning green = NOTE; every non-baselined file must be fully green; skips are WARNed.
-- **Phase 3** contract probes (bulk-text migration error, shipped defaults, tmux alias, daemon
-  import purity, PRD Rev 3(3d) injector pacing via a patched `subprocess.run`, null backend,
-  `voicectl` usage/`--help`) and **3b** README drift pins.
-- **Phase 4** read-only live E2E incl. stale-daemon detection (MainPID start vs newest source
-  mtime) and installed-unit drift (`ExecStopPost`, `ExecStart`).
-- **Phase 5** hermetic real-editor journeys: the repo smoke on both binaries, then an embedded
-  **real Pi + fake v1 daemon** journey (seeded Start → two finals spliced at a mid-draft caret
-  → ACK watermark → Stop → `ended` → one Undo per final) with 9 named checks per binary.
-- **Phase 6** (`RUN_CUDA=1`, `RUN_MIC_E2E=1`) opt-in heavy harnesses; `test_streaming` is
-  set-diffed against its 4-name watch set.
-- Flags: `STRICT=1` (WARN→FAIL), `SKIP_LIVE=1`, `SKIP_PTY=1`. AGENTS.md-compliant throughout.
+| # | Severity | Area | Issue |
+|---|---|---|---|
+| 1 | **Critical** | prompt engine / native sessions | Contextual dictation cannot arm on the real model: seed confirmation reads a tokenizer attribute faster-whisper does not have |
+| 2 | Minor | daemon / native ownership | Legacy `voicectl toggle` stops a live native editor session instead of returning `busy` |
+| 3 | Minor | documentation | README documents a non-existent CLI command (`voicectl start-context`); four more doc-drift spots |
+| 4 | Minor | Pi adapter tests | `npm test` silently skips 2 of 16 test files |
+| 5 | Minor | deployment (this machine) | Installed systemd unit is stale — the documented `ExecStopPost` crash-safety hook is not active |
+| 6 | Minor | licensing hygiene | `integrations/pi/editor.ts` is listed as adapted but carries no in-file attribution header |
+| 7 | Minor | test hygiene | 3 pyflakes hits in `tests/test_daemon.py` (2 undefined names in annotations, 1 duplicate import) |
 
-## Recommendations
+---
 
-1. **Issue 1**: retarget the smoke's INVOKE leg at the v1 wire (click `[start]`, assert an
-   `editor-start` frame carrying the draft prefix and a byte-identical draft), make the BLOCKER
-   path's exit code match its contract (or drop the "exit stays 0" wording), and rewrite the
-   README's verified-facts table from a fresh run. Drop the "(S1)" label from user-visible text.
-2. **Issue 2**: decide the pacing policy in the PRD (ratify the 2026-11-25 experiment with its
-   retreat clause, or restore 12/6), then make code, comments, `test_typing_backends.py`,
-   `test_ydotoold_client.py` and the PRD agree — and add `test_ydotoold_client.py` to a gate
-   group so a red there is visible.
-3. **Issue 3**: execute P1.M2.T4.S1 now rather than after T10c — the five contradictory
-   statements concern already-shipped defaults and a retired mode.
-4. **Issue 4**: reconcile the 36 legacy reds to the lazy-separator contract (tests, not
-   behaviour — PRD R.7 G1 forbids "legacy behavior changes to fake parity"), fix the two
-   `install.sh` needles, and retire the three `float32` expectations so T8a/T8b once again
-   provide passing evidence for acceptance #11.
-5. **Issue 5**: isolate `test_feed_audio.py` (function-scoped recorder lifecycle, no `global
-   _DEPS` recorder reuse) and confirm whether `t_last_speech` can be lost in the daemon path.
-6. Issues 6–10: one-line doc/PRD fixes; move the Rev-4 modules under `tools/lab-tests/`.
-7. Operator actions (not code): `systemctl --user restart voice-typing` to pick up the native
-   surface; re-run `./install.sh` to refresh the unit's `ExecStopPost` heal.
+### Issue 1 — [Critical] Contextual dictation cannot arm on the real model stack
+
+**What a user sees.** Start dictation from Pi or Neovim while there is *any text before the caret*
+(the normal case — a non-empty prompt, a non-empty buffer, Pi's external-editor draft). The session
+ends immediately:
+
+```
+→ {"cmd":"editor-start","version":1,"id":"…","context":"Earlier the quick brown fox …"}
+← {"event": "starting", "id": "…"}
+← {"event": "ended", "id": "…", "reason": "load_failed", "recoverable": false}      (+1.8–4.0 s cold host, +0.00 s warm host)
+```
+
+Pi shows `voice-typing: dictation ended (load_failed).` (`integrations/pi/session.ts:171`). The CLI
+route fails the same way:
+
+```
+$ echo "Earlier the quick brown fox …" | voicectl start --context-stdin
+error: start-context failed: context seed unconfirmed (not armed)        (exit 1, ~75 ms)
+```
+
+Only an **empty** seed works (`listening{context_seeded:false, context_reason:"empty"}`).
+
+**Root cause.** `voice_typing/prompt_engine.py:392` looks for the tokenizer as `model.tokenizer`.
+On the installed real model (`faster_whisper.WhisperModel`, faster-whisper 1.2.1) that attribute
+does not exist — the tokenizer lives in `model.hf_tokenizer` (a `faster_whisper.tokenizer.Tokenizer`
+with `encode`/`decode`). Probed directly against the warmed `small.en` model:
+
+```
+hasattr(model, "max_length")  → True (448)      prompt_token_budget(model) → 223
+getattr(model, "tokenizer")   → <absent>         type(model.hf_tokenizer)  → Tokenizer
+```
+
+So `install_initial_prompt()` can only ever return `UNCONFIRMED` on a real model. The daemon then
+does the *right* thing — PRD §4.8.1 A: "If the child state is unknown, fail without arming" — and
+maps the unconfirmed seed to `ended{reason:"load_failed"}` (`voice_typing/daemon.py:505-507`).
+Journal of the private instance:
+
+```
+INFO  voice_typing.recorder_host: voice-typing context-prompt: dynamic executor armed (model=small.en device=cuda compute_type=float16)
+WARNING voice_typing.prompt_engine: context-prompt: initial install unconfirmed (no usable tokenizer/budget)
+INFO  __main__: voice-typing native: ended owner token=1 from=starting reason=load_failed cause=None
+```
+
+**Why every suite is green.** `install_initial_prompt` is exercised only in
+`tests/test_prompt_engine.py` and `tests/test_recorder_host.py`, against
+`_WarmModel(max_length=448, tokenizer=_FakeTokenizer())` fakes (`tests/test_prompt_engine.py:493-495`)
+that *do* expose `.tokenizer`. The real-model suites (`test_feed_audio.py`, `test_streaming.py`)
+never call it. The real-editor T10c journeys (8/8 on `pi` and `pi-bolt`) run against a scripted
+fake daemon that always replies `listening{context_seeded:true}`. No test crosses the
+adapter → real daemon → real model seam with a non-empty seed.
+
+**Impact.** This is the defining capability of the current milestone (plan P1: "private prompt
+seeding and native pinned final-only dictation"; sub-tasks P1.M1.T2.S1–S4 are marked *Complete*).
+Both adapters send the seed by default (`send_context` defaults to true —
+`integrations/neovim/lua/voice_typing/actions.lua:77`, `integrations/pi/README.md:514`), so the
+default experience of both integrations is a session that refuses to start whenever the editor is
+not empty. Generic system-wide dictation is unaffected. The `load_failed` reason is also
+misleading for the user (the model loaded fine; the *seed* was unconfirmed).
+
+**Reproduce.** `timeout 400 ./validate.sh --phases 5d` (private instance, mic unreachable by design).
+Reproduced in every run (≥6) across cold and warm hosts.
+
+**Fix direction (not applied — validator only).** Read the tokenizer from `model.hf_tokenizer`
+(keeping `.tokenizer` as a fallback for fakes/other versions), and add one test that runs
+`install_initial_prompt` against a real `faster_whisper` model (or at least a real
+`Tokenizer`); consider a dedicated `ended` reason / `context_reason:"unavailable"` + hint for a
+seed that could not be confirmed, so the user is not told the model failed to load.
+
+---
+
+### Issue 2 — [Minor] Legacy `voicectl toggle` stops a live native editor session instead of returning `busy`
+
+PRD §4.8.1 B: *"all other start/toggle/cancel attempts (including legacy ones) return busy while
+the native reservation exists."* With a native session live and listening (real socket, real mic):
+
+| legacy command while a native session is live | observed | expected |
+|---|---|---|
+| `start` | `{"ok":false,"busy":true,…}` | busy ✓ |
+| `cancel` | `{"ok":false,"busy":true,…}` | busy ✓ |
+| competing valid `editor-start` | `{"ok":false,"error":"busy"}` | busy ✓ |
+| `toggle` | `{"ok":true,"listening":false,"phase":"idle"}` and the owner gets `finishing` → `ended{reason:"stopped"}` | **busy** ✗ |
+
+`VoiceTypingDaemon.toggle()` (`voice_typing/daemon.py` ≈4325–4346, dispatch ≈5246–5265) reads the
+generic `_listening` flag and takes the disarm branch; its docstring says "the disarm side
+(toggle-off = a stop) is unchanged", so this is a deliberate implementation choice that diverges
+from the PRD's exclusivity contract. Harm is low — it is a graceful stop with drain, identical in
+effect to the documented emergency `voicectl stop` — but a user pressing a *global* toggle hotkey
+(for example intending to start dictation elsewhere) silently ends the editor session.
+
+**Reproduce.** `timeout 900 ./validate.sh --phases 5f --live` → "native ownership" block.
+
+---
+
+### Issue 3 — [Minor] Documentation drift (5 spots; the first breaks a documented workflow)
+
+1. **`README.md:99` documents a command that does not exist:** *"`voicectl start-context
+   --context-stdin <file>` (alias of `start --context-stdin`)"*. `start-context` is only the
+   *wire* command; `_COMMANDS` in `voice_typing/ctl.py:100-112` does not contain it, so the
+   documented line exits **64** (`invalid command 'start-context'`). The working form is
+   `voicectl start|start-block|start-stream --context-stdin` — which is itself currently broken on
+   the real stack (Issue 1).
+2. **`README.md` "Typical CUDA output while dictating"** (≈ line 545) omits the `output: stream`
+   line the daemon actually prints between `mode:` and `phase:`.
+3. **`integrations/pi/README.md:375-376`** hardcodes `/home/dustin/.local/bin/pi` in example
+   commands (PRD §4.8.1 D: no fixed home/checkout paths).
+4. **`tests/ACCEPTANCE.md` §"Unresolved exception list (the honest reds this gate leaves open)"**
+   (line 348) still lists two `tests/test_systemd_unit.py` tests as failing. Both pass now (the
+   needles include `recover` at `tests/test_systemd_unit.py:227,249`; verified 2/2, full suite
+   1473/1473) — the record over-states the reds.
+5. **`PRD.md` cites `BUGS.md` (VT-001…VT-007)** and code comments carry those IDs
+   (`voice_typing/daemon.py`, `systemd/voice-typing.service`), but no `BUGS.md` is tracked — the
+   IDs cannot be resolved against any tracker.
+
+---
+
+### Issue 4 — [Minor] `npm test` skips 2 of the 16 Pi adapter test files
+
+`integrations/pi/package.json` `scripts.test` enumerates 14 files; the directory has 16
+`test/*.test.ts`. Not run by `npm test`: `test/shortcut-confirm.test.ts` and `test/t10c.test.ts`.
+Both pass when run (all 16 by glob: 285 tests, 282 pass, 3 env-gated skips, 0 fail). `t10c` is
+run separately in the acceptance recipe (`PI_T10C=1`), but `shortcut-confirm` is referenced by no
+runner or document — a regression there would be invisible to the documented gate.
+
+---
+
+### Issue 5 — [Minor] The installed systemd unit on this machine is stale (crash-safety hook not active)
+
+The repo unit `systemd/voice-typing.service` carries `ExecStopPost=__REPO__/.venv/bin/python -m
+voice_typing.ducking_heal` (lines 53–59) — the PRD §4.2quinquies / README crash-safety restore for
+media ducked when the daemon dies. The **installed** `~/.config/systemd/user/voice-typing.service`
+(the unit the live daemon runs under) lacks that stanza:
+
+```
+< ExecStopPost=/home/dustin/projects/voice-typing/.venv/bin/python -m voice_typing.ducking_heal
+```
+
+So the README's claim that "the systemd unit runs `ExecStopPost=… ducking_heal` on every stop" is
+not true on this machine until `./install.sh` is re-run (it is idempotent). The repo artifact is
+correct; this is deployment drift (`systemd-analyze verify` is otherwise clean).
+
+---
+
+### Issue 6 — [Minor] Missing in-file attribution header in `integrations/pi/editor.ts`
+
+`integrations/pi/THIRD_PARTY_NOTICES.md` names `editor.ts` among the surfaces adapted from
+pi-voice-stt (the `renderTopBorder` label/border borrow), but the file carries no attribution
+header (0 matches for `pi-voice-stt|Copyright|SPDX|License`). `tests/ACCEPTANCE.md` records this
+as a "NAMED BLOCKER for P1.M2.T1.S6" while the plan marks that sub-task *Complete*. Attribution
+exists in the notices file, so this is license hygiene rather than a missing notice — but the
+static scan only pins the documented state.
+
+---
+
+### Issue 7 — [Minor] Advisory pyflakes hits in tests
+
+The repo declares no lint gate (README: "there is no ruff/mypy gate — pytest is the gate"), so
+this is advisory. Real-bug-class rules flag three spots, all in `tests/test_daemon.py`:
+
+```
+:90   F821 Undefined name `Callable`   (string annotation on a test fake — never evaluated)
+:105  F821 Undefined name `Callable`   (same)
+:4308 F811 `json` redefined (unused import at :19)
+```
+
+No undefined names anywhere in `voice_typing/`. 26 further F401/F841 unused-name hits
+(unused variables/imports, concentrated in `test_native_teardown.py`, `test_native_lifecycle.py`)
+are hygiene only.
+
+---
+
+## 3. Observations (not counted as issues)
+
+- **O1 — one fused-word sample in a live partial.** During the live tier the room was not silent
+  and the private instance transcribed ambient speech. One `voicectl status` sample read
+  `partial: It could be as simple as a dropin or a switch from you knowI dont see it as an
+  employee like …`. The `partial` field mirrors the engine's believed on-screen tail, and the tail
+  is reset at every utterance boundary (`voice_typing/streaming.py:346,395`), so this is not a
+  cross-fragment concatenation in the daemon; the same sample shows ordinary decode noise
+  (`dropin`, `dont`), and a glued `knowI` is plausible small.en output on TV-style audio. It
+  cannot be attributed either way from one noisy sample with a `null` injector. If it recurs with
+  clean speech it would be the PRD Rev 3 (3c) separator class; the real-model T8 suite
+  (`test_streaming.py`, lazy separators) passes.
+- **O2 — `mic: ok` can be optimistic when the default device cannot be opened.** With the
+  session's PipeWire/Pulse sockets unreachable (an artifact of a fully private runtime dir), the
+  recorder logged `Microphone connection failed … Failed to initialize audio stream with all
+  sample rates` and retried, while `voicectl start` returned `listening: on` and `voicectl status`
+  reported `mic: ok`, `phase: listening`. The probe only checks that *some* input device
+  enumerates (`daemon.py:3177-3205`) — consistent with the README's wording, but the README's
+  "Wrong microphone" section sends users to that line first. Not reproduced in a normal session
+  (0 mic-failure lines in all live runs with audio reachable); worth knowing, not a defect on
+  this evidence.
+- **O3 — ambient audio was processed during validation.** The live tier's private instance opened
+  the real webcam mic for about 30 s in total. All recognition was local (`HF_HUB_OFFLINE=1`), the
+  injector was `null`, and the scratch dir (state file, logs) was removed on exit.
+
+---
+
+## 4. What was verified working (highlights, all from real command output)
+
+- **Generic dictation lifecycle on the real binary and real mic** (private instance): cold arm
+  2.1–3.1 s with the `loading models…` hint · 890 MiB resident while loaded (`nvidia-smi`, T6b) ·
+  `stop` immediate (68–219 ms) → `phase: idle`, models resident (T6c) · warm re-arm 66–142 ms ·
+  `quit` exits in 1.0–2.2 s with no orphaned recorder-host children and nothing left on the GPU ·
+  `start-block`/`start-stream` switch `output:` · `cancel` no-op while nothing is in flight ·
+  `session`/`recover` empty-state exit codes.
+- **Idle auto-stop and idle-unload** (short timers, earlier run while the room was silent):
+  `voice-typing auto-stop: 6.0s of no recognized speech; disarming` → `phase: idle`, models
+  resident; ~8 s later `voice-typing idle-unload: 8.0s disarmed; unloading models` → `phase:
+  unloaded`, GPU row gone; re-arm reloaded in 2.06 s; teardown bounded (T6d). In the final scripted
+  run the room was not silent, so the script correctly skipped these two checks (see WARN).
+- **Boot state**: ready in ~0.4 s, `listening: off` / `phase: unloaded` / `models_loaded: false`,
+  control dir `0700`, socket + state file `0600`, never touches the mic.
+- **Socket hardening** (§4.8.1 B): 32 KiB frame limit, invalid UTF-8, malformed/non-object JSON,
+  empty line, non-string cmd, unsupported version, malformed ids — all rejected with fixed-word
+  errors; daemon healthy afterwards; native ownership busy for `start`/`cancel`/competing start.
+- **Config contract**: shipped `config.toml` equals the built-in defaults and the README "Default"
+  column (24 keys); retired `bulk-text`, typos, wrong types, unknown keys/tables, retired
+  `final_model`, out-of-range values all rejected; legacy `backend="tmux"` loads as `ydotool`.
+- **Real-model decode** (offline `feed_audio`, no mic): PRD T1 (9/9 incl. the 3 s-pause file) and
+  T8 streaming (9/9) on `small.en`@CUDA.
+- **Real editors**: shipped Pi adapter 8/8 scenarios in upstream `pi` 1.7.0 and stock Pi-Bolt 1.4.0
+  (private PTYs, PATH-shim tripwire empty, no fallback when the daemon is absent); Neovim gate
+  incl. real libuv pipe and PTY undo proof.
+- **Docs**: 17/17 relative links and anchors resolve; `systemd-analyze verify` clean.
+
+---
+
+## 5. Not exercised (and why)
+
+| Item | Why not | Covering evidence that does exist |
+|---|---|---|
+| Speech → typed text through a real injector (T3 `tests/e2e_virtual_mic.sh`, T5) | Rebinds the global default audio source / types into the focused window — mutates the live desktop; PRD leaves T5 to the operator | `test_feed_audio.py` + `test_streaming.py` on the real model with a recording backend; mic open verified live; a real final was recognized and returned by `voicectl session` |
+| `tests/test_idle_and_gpu.sh`, `tests/d1_duck_evidence.sh`, `install.sh` | Stop/restart the live unit, register MPRIS players on the live bus, or reinstall the user's service | Private-instance lifecycle checks above; `test_ducking*.py` (unit); `test_systemd_unit.py` |
+| `voicectl session --copy`, Backspace-cancel via evdev, media ducking live | Write the clipboard / need real key presses / pause the user's players | `test_voicectl_session.py`, `test_key_listener.py`, `test_ducking*.py` |
+| Neovim adapter against the *real* daemon | Same daemon-side seed defect as Issue 1 applies (both adapters speak the same wire protocol; evidenced with a raw v1 client); an empty-buffer run would only re-show the passing empty-seed path | Neovim gate vs fake peer + real libuv pipe |
+| ≥2 min silent-idle hallucination/CPU guard (T4), systemd auto-restart | Time/intrusiveness | `test_daemon.py` hallucination filter tests; unit has `Restart=on-failure` (not triggered) |
+
+---
+
+## 6. PRD §7 acceptance criteria — status
+
+| # | Criterion | Status |
+|---|---|---|
+| 1 | T1–T4, T6 demonstrated | T1 ✓ (real model) · T2 ✓ · T3 not run (live desktop) · T4 not run · T6 ✓ (private instance) |
+| 2 | ≥3 s pause loses zero words | ✓ `utt_pause.wav` in `test_feed_audio.py` (real model) |
+| 3 | Live partials in `state.json` | ✓ state wiring verified; a live partial observed in `status` during the live tier |
+| 4 | Only the daemon's typed output reaches the target; nothing while off | ✓ unit + real-model T8; gates unchanged |
+| 5 | ≥2 min silence, no hallucination, trivial CPU | not run live; filter unit-tested |
+| 6 | CLI works; service starts un-armed/un-loaded; auto-restart | ✓ 12 of 13 documented/sanity command checks pass (the only miss is the README's non-existent `start-context` name, Issue 3); ✓ un-armed/un-loaded; restart not triggered |
+| 7 | Everything committed; README complete | ✓ committed at `3e5766d`; README has drift (Issue 3) |
+| 8 | No network at runtime | ✓ offline run loaded from cache with `HF_HUB_OFFLINE=1` |
+| 9 | Idle unload + bounded reload | ✓ (short-timer run; teardown 1.5–2.2 s, no 90 s hang) |
+| 10 | Lite mode | N/A — removed by Rev 2 (`mode: lite` constant) |
+| 11 | Streaming (T8a–g) | ✓ real-model suite; T8e physical Backspace remains manual (T5) |
+| 12 | Cancel fallback over socket | ✓ unit + live no-op path |
+| 13 | Stream/block share the injector; no clipboard; bulk retired | ✓ unit + live mode switch; `bulk-text` rejected at load |
+| 14 | Editor integrations: T10a–c pass, T10d reported | T10a–c ✓ (unit + 8/8 both editors) — **but the seeded path is broken on the real daemon (Issue 1)** and T10d is operator-run: **cannot be claimed complete** |
+
+---
+
+## 7. Re-running the gate
+
+```
+timeout 1800 ./validate.sh            # default tier: hermetic + real-model suites + real-daemon probes (~8 min)
+timeout 2100 ./validate.sh --live     # + real mic on a private instance (needs a quiet room for the auto-stop/unload checks)
+timeout 900  ./validate.sh --fast     # skip real-model suites and PTY journeys
+./validate.sh --phases "0 1 5c 5d"    # selected phases only
+```
+
+Exit code is 0 only when no check fails; today it is **1**, with the failing `[FAIL]` lines mapping
+to Issues 1, 2 and 3. Every check runs under an inner `timeout`, the live unit is never touched,
+and the scratch dir plus any private daemon process are torn down on every exit path (verified:
+no `/tmp/vt-validate.*`, `/tmp/vt-t10c.*` or stray children after any run).

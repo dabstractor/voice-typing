@@ -4326,8 +4326,12 @@ class VoiceTypingDaemon:
         """Single-path toggle (Rev 2 §4.2quater): disarm iff listening, arm otherwise.
         `streaming` only matters on the arm side (None = config default; see _arm).
 
-        P1.M1.T3.S4: the arm side returns the outcome — reason 'busy' while a native editor
-        session owns the mic (nothing reserved); the disarm side (toggle-off = a stop) is unchanged.
+        P1.M1.T3.S4: returns the outcome — reason 'busy' while a native editor session owns
+        the mic. §4.8.1 B (validation Issue 2): that busy fence covers the WHOLE toggle —
+        "all other start/toggle/cancel attempts (including legacy ones) return busy while
+        the native reservation exists" — so a global toggle hotkey can no longer silently
+        wind a live editor session down; the documented emergency stop for that is
+        `voicectl stop`.
 
         Pressing the key while idle arms the ONE recorder; pressing it while armed disarms. There
         is no cross-mode switching (the two-mode substrate is gone): a re-arm while the resident
@@ -4341,6 +4345,13 @@ class VoiceTypingDaemon:
         """
         with self._lock:
             listening = self._listening.is_set()
+            # §4.8.1 B (validation Issue 2): a live native reservation owns the mic — a
+            # legacy toggle is "another toggle attempt" and returns busy, never a silent
+            # owner wind-down (the generic listening flag is set by the native arm too, so
+            # WITHOUT this check the disarm branch below would stop the editor's session).
+            # _native_owner_live_locked reads state only — safe under _lock (CRITICAL #1).
+            if self._native_owner_live_locked():
+                return ArmOutcome(False, False, "busy", None, None, self._arm_seq)
         if listening:
             self._request_stop()  # armed → disarm
             return

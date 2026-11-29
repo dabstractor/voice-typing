@@ -601,11 +601,18 @@ def test_old_clients_during_owner_session(env):
     other.send({"cmd": "cancel"})
     reply = other.recv()
     assert reply["ok"] is False and "busy" in reply.get("error", ""), reply
-    # `toggle` under a live owner: the S4 contract fences only the ARM side; the disarm
-    # side (toggle-off = a stop) is UNCHANGED by design — the generic listening flag is set
-    # by the native arm, so a plain toggle is a graceful owner wind-down, not busy.
+    # `toggle` under a live owner: §4.8.1 B — "all other start/toggle/cancel attempts
+    # (including legacy ones) return busy while the native reservation exists" (validation
+    # Issue 2: the old disarm-side wind-down let a global toggle hotkey silently end the
+    # editor's session; that is `voicectl stop`'s documented emergency role, not toggle's).
+    # The reply is busy and the owner's event stream stays silent.
     other.send({"cmd": "toggle"})
-    other.recv()
+    reply = other.recv()
+    assert reply["ok"] is False and reply.get("busy") is True, reply
+    with pytest.raises(socket.timeout):
+        c.expect(timeout=1.0)  # no finishing/ended leaked to the owner — session untouched
+    # only the OWNER's own stop winds the session down (graceful, with drain)
+    c.send({"cmd": "stop", "id": SID})
     finishing = c.expect()
     assert finishing == {"event": "finishing", "id": SID}, finishing
     ended = c.expect()

@@ -96,10 +96,11 @@ in your own configuration.
   (`--copy` stages it to the Wayland clipboard).
 - `voicectl recover [ID]` prints an ENDED NATIVE EDITOR session's unconfirmed text — the
   recovery route for the editor integrations below (when a splice could not be verified,
-  the words stay on the daemon, never typed). `voicectl start-context --context-stdin
-  <file>` (alias of `start --context-stdin`) arms dictation with the context seeded from
-  stdin/a file instead of the focused editor — the CLI route for editors without an
-  adapter.
+  the words stay on the daemon, never typed). `voicectl start|start-block|start-stream
+  --context-stdin <file>` arms dictation with the context seeded from stdin/a file instead
+  of the focused editor — the CLI route for editors without an adapter (on the control
+  socket this rides the `start-context` wire command; that name has deliberately no CLI
+  spelling).
 - If the control socket stops responding, `systemctl --user stop voice-typing` bypasses it.
   This intentionally stops the service; run `systemctl --user start voice-typing` to resume.
 
@@ -547,6 +548,7 @@ Typical CUDA output while dictating:
 ```
 listening: on
 mode: lite
+output: stream
 phase: speaking
 partial: this is what i am say
 last: Previous sentence.

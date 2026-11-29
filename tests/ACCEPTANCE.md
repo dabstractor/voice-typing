@@ -345,28 +345,29 @@ test_on_final_streaming_pushes_context_prompt_to_host              test_on_final
 - **SKIPPED:** none (291 = 271 + 20, the whole file). Nothing removed; nothing to record
   separately.
 
-### Unresolved exception list (the honest reds this gate leaves open)
+### Exception record — both historical reds RESOLVED (updated 2026-11-28 @ `3e5766d`)
 
-1. `tests/test_systemd_unit.py::test_install_sh_usage_is_generic_and_names_out_of_band_stop`
-   — first failing frame `tests/test_systemd_unit.py:237`: `assert needle in text` — needle
-   `'toggle|start|stop|status|cancel|session|quit'` absent from install.sh, whose usage line
-   (:207) is the CURRENT 8-command enumeration `voicectl toggle|start|stop|status|cancel|session|recover|quit`.
-2. `tests/test_systemd_unit.py::test_install_sh_documents_cli_without_desktop_bindings`
-   — first failing frame `tests/test_systemd_unit.py:249`: same substring assert, same cause.
+The two entries below were this gate's "honest reds"; both now PASS and the section is
+kept as the classification trail (validation Issue 3: until the needle fix landed, this
+record over-stated the reds).
 
-   **Classification (both): stale landed test needles — NOT a runtime regression, NOT a
-   daemon/G1 matter.** The two tests did not exist at the sign-off HEAD `eb4cd58` (verified:
-   `git show eb4cd58:tests/test_systemd_unit.py` grep = 0); they landed in this delta's own
-   `f2dee54` ("Retire bulk-delivery from installer/CLI", P1.M1.T1.S4, 2026-11-28) asserting
-   the pre-`recover` 7-command enumeration, while the same delta's P1.M1.T5.S2 had already
-   added `recover` to the CLI — so install.sh's user-facing usage (the product surface) is
-   CORRECT and current, and the needles are stale by one command. **Blocking?** No — zero
-   behavioral code is exercised by the missing substring (pure documentation-pin asserts on
-   a correct surface); it is doc-pin drift to reconcile. **Owner:** the next code-side task
-   touching `tests/test_systemd_unit.py` / installer docs (e.g. alongside P1.M2.T4.S1's
-   README sync or S5's installer surface) — update the needles to the 8-command
-   enumeration. Deliberately NOT fixed here: this gate is run-and-record (no edit-to-green;
-   test expectations belong to the owning task).
+1. RESOLVED — `tests/test_systemd_unit.py::test_install_sh_usage_is_generic_and_names_out_of_band_stop`
+   (was: needle `'toggle|start|stop|status|cancel|session|quit'` absent from install.sh,
+   whose usage line (:207) is the 8-command enumeration
+   `voicectl toggle|start|stop|status|cancel|session|recover|quit`).
+2. RESOLVED — `tests/test_systemd_unit.py::test_install_sh_documents_cli_without_desktop_bindings`
+   (was: same substring assert at `tests/test_systemd_unit.py:249`, same cause).
+
+   **Classification (both, while they were red): stale landed test needles — NOT a runtime
+   regression, NOT a daemon/G1 matter.** The two tests did not exist at the sign-off HEAD
+   `eb4cd58` (verified: `git show eb4cd58:tests/test_systemd_unit.py` grep = 0); they
+   landed in this delta's own `f2dee54` ("Retire bulk-delivery from installer/CLI",
+   P1.M1.T1.S4, 2026-11-28) asserting the pre-`recover` 7-command enumeration, while the
+   same delta's P1.M1.T5.S2 had already added `recover` to the CLI — install.sh's
+   user-facing usage (the product surface) was CORRECT and current throughout; only the
+   test pins had drifted by one command. The needles now include `recover`
+   (`tests/test_systemd_unit.py:227,249`) and both tests PASS — verified 2/2 in the
+   2026-11-28 validation gate (full hermetic suite 1473/1473 @ HEAD `3e5766d`).
 
    Related good news recorded for accuracy: the long-standing flagged red
    `test_hypr_binds_use_portable_home_launcher` (ACCEPTANCE row 6 + sign-off flagged list)
@@ -450,11 +451,9 @@ to the app handler; adapted `src/ui/` files carry their attribution headers.
 
 **Honest observations (recorded, not fixed — no adapter source was touched):**
 
-1. NAMED BLOCKER for P1.M2.T1.S6 (attribution owner): the notices table names `editor.ts`
-   among the adapted surfaces (the `renderTopBorder` label/borderColor borrow), but
-   `editor.ts` carries no in-file pi-voice-stt header (the attribution lives in
-   THIRD_PARTY_NOTICES.md only). The static scan pins the DOCUMENTED state; the header
-   belongs to the owning task.
+1. RESOLVED (was a NAMED BLOCKER for P1.M2.T1.S6): `editor.ts` now carries the in-file
+   pi-voice-stt attribution header (source repo + commit + license pointer to
+   THIRD_PARTY_NOTICES.md) alongside the notices table.
 2. The visible notice for a target-loss revocation (user key / external chord / edit) is
    `voice-typing: dictation ended (target_lost).` (warning level, session.ts endMessage) —
    the guard's finer reason (`user_input`/`external_action`/`edit_and_return`) is internal;
