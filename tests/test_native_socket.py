@@ -36,6 +36,7 @@ from voice_typing.recorder_host import FinalClass, _CaptureBoundary, _RelayEvent
 
 import test_daemon as td  # noqa: E402 (repo convention: sibling-fake imports)
 from conftest import hermetic_cfg  # noqa: E402
+from test_native_teardown import _text_returned  # noqa: E402 (the run-loop tail)
 from test_native_lifecycle import (  # noqa: E402
     FakeClock,
     ManualTimers,
@@ -964,3 +965,294 @@ def test_no_arm_or_desktop_side_effect_in_generic_cases(env):
     assert env.d._host is None  # the recorder host was never even loaded (no spawn)
     assert env.d.is_listening() is False
     c.close()
+
+
+# ===========================================================================
+# P1.M1.T2.S2 — BUG-002: owner loss drains the in-flight final RECOVERY-ONLY
+# through the PRODUCTION pump (real ControlServer + pump threads + fake host).
+#
+# The contract (native_lifecycle.md §BUG-002): queue/protocol FAULTS terminate
+# immediately; INTENTIONAL loss (owner 'lost', EOF, lease) revokes delivery and
+# drains at most the in-flight utterance into recovery only via the bounded ASR
+# watchdog, then ends ONCE with recoverable per retained text. A loss during an
+# ACTIVE graceful drain reuses its bound; duplicates are inert; EOF is observed
+# via a NEW connection (a closed socket cannot receive 'ended').
+# ===========================================================================
+
+
+def _in_flight(e, uid=77):
+    """The bug report's in-flight recipe: an utterance inside text() with a fenced boundary."""
+    e.d._text_in_flight.set()
+    e.d._host.capture_boundary = _CaptureBoundary(3, 1, 1, uid)
+    e.d._host.relay_event = _ev(uid)
+
+
+def _no_end_or_offer_yet(c):
+    """No 'ended' and no 'offer' frame has ever been sent on this connection."""
+    assert not any(f.get("event") == "ended" for f in c.frames), c.frames
+    assert not any(f.get("event") == "offer" for f in c.frames), c.frames
+
+
+def _wait_ended(c, timeout=4.0):
+    """Actively READ frames until 'ended' (tolerating 'finishing'/pongs — the pump emits
+    'finishing' once on the first DRAINING tick; it is NOT the end). EOF without 'ended' →
+    assertion failure with the collected trace. (Client.frames only grows via recv() — a
+    passive frames-poll would never see the wire.)"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            obj = c.recv(timeout=1.0)
+        except socket.timeout:
+            continue
+        except OSError:
+            break  # closed transport
+        if obj is None:
+            break  # EOF before 'ended'
+        if obj.get("event") == "ended":
+            return obj
+    raise AssertionError(f"no 'ended' within {timeout}s; frames so far: {c.frames!r}")
+
+
+def _recover_via_new_client(e, text=None, *, present=True):
+    """editor-recover on a FRESH generic connection (the owner socket may be closed).
+    present=True → ok:true + the exact text + possibly_applied False; present=False →
+    the bounded not_found reply."""
+    c2 = Client(e.path)
+    c2.send({"cmd": "editor-recover", "id": SID})
+    reply = c2.recv(timeout=4.0)
+    if present:
+        assert reply.get("ok") is True, reply
+        assert reply.get("text") == text, reply
+        assert reply.get("possibly_applied") is False, reply
+    else:
+        assert reply.get("ok") is False and reply.get("error") == "not_found", reply
+    c2.close()
+    return reply
+
+
+def test_lost_in_flight_retains_final_through_pump(env):
+    """BUG-002 headline (production pump): loss with an utterance in flight must NOT end the
+    session on the next tick — the pump used to terminate on ANY revocation, so the words
+    vanished (recoverable:false, editor-recover → not_found). Now: ticks pass with no end/no
+    offer; the drain final is retained; exactly ONE ended{target_lost, recoverable:true};
+    the recovery reply returns the exact text with possibly_applied:false (no offer was ever
+    attempted); the tripwire backend saw zero typing."""
+    c = _owner_listening(env)
+    _in_flight(env)
+    c.send({"cmd": "lost", "id": SID})
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    q = env.d._native_queue
+    assert q is not None and q.revoked
+    assert q.revocation_origin == "external" and q.revocation_reason == "target_lost"
+    # Real pump ticks pass: NO early end, NO offer (a revoked queue's begin_offer is inert).
+    time.sleep(0.15)
+    _no_end_or_offer_yet(c)
+    assert env.d._drain is True  # the bounded ASR drain is active (not ended)
+
+    # The in-flight final lands (the relayed boundary matches the loss snapshot):
+    _emit_final(env, 77, "words that were in flight")
+    _text_returned(env.d)  # the run loop's drain-completion tail
+    ended = _wait_ended(c)
+    assert ended == {"event": "ended", "id": SID, "reason": "target_lost",
+                     "recoverable": True}, ended
+    assert c.recv() is None  # the owner connection closes after the end
+    _recover_via_new_client(env, text="words that were in flight")
+    assert env.be.typed == []  # tripwire: recovery-only drain never touches the typing backend
+
+
+def test_eof_in_flight_retains_and_status_via_new_connection(env):
+    """The EOF twin: a closed OWNER socket with an utterance in flight behaves daemon-side
+    exactly like 'lost'. The closed socket cannot receive 'ended' — status (reason
+    target_lost/disconnected-class) and editor-recover are observed via a NEW connection.
+    No assertion ever reads a frame from the closed connection (CRITICAL #6)."""
+    c = _owner_listening(env)
+    _in_flight(env)
+    c.close()  # transport EOF -> _native_on_loss -> native_lost('disconnected', ...)
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    q = env.d._native_queue
+    assert q is not None and q.revoked and q.revocation_origin == "external"
+    time.sleep(0.15)
+    assert env.d.native_last_end() is None  # no early end while the drain runs
+
+    _emit_final(env, 77, "eof words in flight")
+    _text_returned(env.d)
+    assert _until(lambda: env.d.native_last_end() is not None, timeout=4.0)
+    state = env.d.native_last_end()
+    assert state.reason in ("target_lost", "disconnected"), state  # the revocation reason wins
+    assert state.recoverable is True, state
+    _recover_via_new_client(env, text="eof words in flight")
+    assert _until(lambda: len(env.sessions) == 0, timeout=3.0)
+
+
+def test_loss_during_active_stop_drain_reuses_bound(env):
+    """Loss during an ACTIVE graceful-stop ASR drain REUSES its bound (the contract's 'reuse
+    its bound'): no second watchdog, no early end; exactly one end AFTER the final lands,
+    with the sticky-first revocation reason (the stop did not revoke; the loss did) and
+    recoverable:true."""
+    c = _owner_listening(env)
+    _in_flight(env)
+    c.send({"cmd": "stop", "id": SID})  # graceful drain #1: boundary + watchdog armed
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    assert env.d._drain is True
+    watchdog1 = env.d._drain_timer
+    c.send({"cmd": "lost", "id": SID})  # loss DURING the active drain → reuse
+    assert _until(lambda: env.d._native_queue is not None
+                  and env.d._native_queue.revoked, timeout=3.0)
+    assert env.d._drain_timer is watchdog1, "the active drain's watchdog must NOT be re-armed"
+    assert env.d._native.stage is vtd.Stage.DRAINING
+    time.sleep(0.15)
+    _no_end_or_offer_yet(c)
+
+    _emit_final(env, 77, "drain reuse words")
+    _text_returned(env.d)
+    ended = _wait_ended(c)
+    assert ended["event"] == "ended" and ended["recoverable"] is True, ended
+    assert ended["reason"] == "target_lost", ended  # sticky-first: the loss revoked the queue
+    assert env.d.native_last_end() is not None
+
+
+def test_duplicate_loss_during_drain_is_inert(env):
+    """A second 'lost' during the active drain changes nothing: sticky revoke returns without
+    effect, the boundary snapshot is idempotent, no re-arm, no early end; exactly one ended
+    with the FIRST reason. (The EOF-twist is test_duplicate_eof_during_drain_ends_once — a
+    closed transport cannot receive frames, CRITICAL #6.)"""
+    c = _owner_listening(env)
+    _in_flight(env)
+    c.send({"cmd": "lost", "id": SID})
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    q = env.d._native_queue
+    watchdog = env.d._drain_timer
+    c.send({"cmd": "lost", "id": SID})  # duplicate loss (sticky revoke → no-op)
+    time.sleep(0.15)
+    assert env.d._native.stage is vtd.Stage.DRAINING and env.d._drain is True
+    assert env.d._drain_timer is watchdog, "no watchdog re-arm on a duplicate loss"
+    _no_end_or_offer_yet(c)
+    reason_before = q.revocation_reason
+
+    _emit_final(env, 77, "first reason wins")
+    _text_returned(env.d)
+    ended = _wait_ended(c)
+    assert ended == {"event": "ended", "id": SID, "reason": reason_before,
+                     "recoverable": True}, ended
+
+
+def test_duplicate_eof_during_drain_ends_once_daemon_side(env):
+    """lost + an EOF on top, both during the active drain: inert while draining (no early end,
+    no re-arm); after the final lands the session ends EXACTLY ONCE with the FIRST loss
+    reason — asserted DAEMON-side, because the EOF'd transport cannot receive the frame
+    (CRITICAL #6: never read the closed owner socket)."""
+    c = _owner_listening(env)
+    _in_flight(env)
+    c.send({"cmd": "lost", "id": SID})
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    watchdog = env.d._drain_timer
+    c.close()  # EOF on top of the loss during the drain
+    time.sleep(0.15)
+    assert env.d._native.stage is vtd.Stage.DRAINING and env.d._drain is True
+    assert env.d._drain_timer is watchdog and env.d.native_last_end() is None
+
+    _emit_final(env, 77, "retained through eof too")
+    _text_returned(env.d)
+    assert _until(lambda: env.d.native_last_end() is not None, timeout=4.0)
+    state = env.d.native_last_end()
+    assert state.reason == "target_lost" and state.recoverable is True, state
+    assert env.d._native.live is False  # ended exactly once (the claim makes a 2nd inert)
+    _text_returned(env.d)  # a late duplicate drain-completion: must not double-end
+    assert env.d.native_last_end().reason == "target_lost"
+    _recover_via_new_client(env, text="retained through eof too")
+    assert _until(lambda: len(env.sessions) == 0, timeout=3.0)
+
+
+def test_wrong_boundary_final_during_loss_drain_is_dropped_and_watchdog_ends_once(env):
+    """A final of a DIFFERENT utterance during the loss drain is refused by the boundary gate
+    (_native_final_verdict → 'drain'): not retained, session still DRAINING; firing the ASR
+    watchdog then ends the session EXACTLY ONCE with target_lost and recoverable:false
+    (nothing was retained — unknown ≠ unavailable) and editor-recover → not_found."""
+    c = _owner_listening(env)
+    _in_flight(env, uid=77)
+    c.send({"cmd": "lost", "id": SID})
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    _emit_final(env, 78, "other utterance")  # WRONG boundary → verdict 'drain' → dropped
+    time.sleep(0.1)
+    _no_end_or_offer_yet(c)
+    assert env.d._native.stage is vtd.Stage.DRAINING
+
+    env.d._drain_timeout()  # fire the bounded ASR watchdog (the manual-timers equivalent)
+    _text_returned(env.d)
+    ended = _wait_ended(c)
+    assert ended == {"event": "ended", "id": SID, "reason": "target_lost",
+                     "recoverable": False}, ended
+    _recover_via_new_client(env, present=False)  # nothing retained → not_found
+    snap = env.d._native_recovery.recover(SID)
+    assert snap is None or not getattr(snap, "text", ""), "the wrong-boundary final must not retain"
+
+
+def test_queue_fault_still_terminates_fast_and_wins_over_loss(env):
+    """Queue self-faults keep their fast terminate (CRITICAL #12 preserved) — and sticky-first
+    origin means a fault BEFORE a loss still ends fast with cause 'queue-revoked' (a loss
+    cannot soften a delivery fault)."""
+    c = _owner_listening(env)
+    for i in range(9):  # MAX_UNSETTLED+1 finals with no ACKs → the queue revokes itself
+        _emit_final(env, 500 + i, f"final number {i}")
+    ended = c.expect(timeout=4.0)
+    assert ended == {"event": "ended", "id": SID, "reason": "delivery_failed",
+                     "recoverable": True}, ended
+
+
+def test_queue_fault_then_lost_still_terminates_fast(env):
+    """Variant: overflow FIRST, then 'lost' — origin stays queue_fault (sticky) → the pump's
+    fast terminate wins; the loss never delays or softens a delivery fault (CRITICAL #5)."""
+    c = _owner_listening(env)
+    for i in range(9):
+        _emit_final(env, 600 + i, f"final number {i}")
+    assert env.d._native_queue is not None \
+        and env.d._native_queue.revocation_origin == "queue_fault"
+    c.send({"cmd": "lost", "id": SID})  # AFTER the fault: sticky origin keeps queue_fault
+    ended = c.expect(timeout=4.0)
+    assert ended == {"event": "ended", "id": SID, "reason": "delivery_failed",
+                     "recoverable": True}, ended
+    assert "target_lost" != ended["reason"]
+
+
+def test_lost_with_nothing_in_flight_still_ends_immediately(env):
+    """Preserved: LISTENING with NOTHING in flight — the loss ends via the disarm tail right
+    away (the existing control test_owner_lost_command stays green; this pins the frame)."""
+    c = _owner_listening(env)
+    c.send({"cmd": "lost", "id": SID})
+    ended = c.expect(timeout=4.0)
+    assert ended == {"event": "ended", "id": SID, "reason": "target_lost",
+                     "recoverable": False}, ended
+    assert c.recv() is None
+
+
+def test_lost_during_starting_ends_immediately(tmp_path, monkeypatch):
+    """Preserved: STARTING loss ends at once (no capture ever opened) — mirror of the
+    stop-during-STARTING test with the owner 'lost' command."""
+    gate = threading.Event()
+    e = _build_env(tmp_path, monkeypatch, host_cls=lambda *a, **k: _GatedHost(*a, gate=gate, **k))
+    try:
+        c = _editor_start(e)
+        assert c.recv() == {"event": "starting", "id": SID}
+        c.send({"cmd": "lost", "id": SID})
+        ended = c.expect()
+        assert ended == {
+            "event": "ended",
+            "id": SID,
+            "reason": "target_lost",
+            "recoverable": False,
+        }, ended
+        assert c.recv() is None
+        gate.set()  # release the worker: its revalidate must lose quietly
+        assert _until(lambda: len(e.sessions) == 0, timeout=5.0)
+        assert all(f.get("event") != "listening" for f in c.frames)
+    finally:
+        gate.set()
+        e.srv.stop()
+        _until(lambda: len(e.sessions) == 0)
+

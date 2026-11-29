@@ -552,6 +552,7 @@ class _NativeSession:
             attempt = None if (q is None or due_finish) else q.begin_offer(now)
             revoked = bool(q.revoked) if q is not None else False
             revocation_reason = q.revocation_reason if revoked else None
+            origin = q.revocation_origin if revoked else None  # BUG-002: "queue_fault" | "external"
             outstanding = q.outstanding is not None if q is not None else False
         if due_finish:
             with self.lock:
@@ -571,7 +572,17 @@ class _NativeSession:
                 if qn is not None:
                     qn.check_deadline(d._native_clock())
             d.native_settle_kick(token=self.token)  # off-lock; without it `ended` waits
-        if revoked and live:  # CRITICAL #12: overflow/stale-ACK revoke while still live
+        if revoked and live and str(getattr(origin, "value", origin)) == "queue_fault":
+            # CRITICAL #12 (preserved, BUG-002 narrowed): only a CURRENT queue SELF-fault
+            # (overflow / stale or invalid ACK / failed or uncertain write / ACK deadline)
+            # terminates the session fast. An EXTERNAL revocation (native_lost / cancel /
+            # settle / pump lease) is intentional — terminating here would kill the recovery-
+            # only drain mid-utterance (the in-flight final ends recoverable:false and
+            # editor-recover → not_found). The stage machine finishes an external-revocation
+            # drain instead: the bounded ASR watchdog → _complete_drain → _disarm →
+            # _native_mic_closed_locked (q.revoked) ends ONCE with the revocation reason and
+            # recoverable per retained text. No ACK settlement, no offer on a revoked queue
+            # (S1: post-revoke begin_offer → None / ack → IGNORED / check_deadline → False).
             reason = (revocation_reason if revocation_reason in END_REASONS
                       else "delivery_failed")
             # native_lost() validates _LOSS_REASONS only — a queue revocation's reason
@@ -4155,11 +4166,28 @@ class VoiceTypingDaemon:
                     *, token: int | None = None) -> EndRecord | None:
         """§4.8.1 B: loss/disconnect — revoke delivery FIRST, then drain for recovery only.
 
-        STARTING / DRAINING → end at once (no capture / no settlement wait). LISTENING →
-        revoke + DRAINING(reason): at most the in-flight utterance drains INTO RECOVERY
-        ONLY (the queue is already revoked, so its enqueue returns REVOKED and the pump is
-        never woken — no ACK can arrive); then an immediate end, NO settle timer. Loss while
-        starting aborts without capture."""
+        Loss lifecycle (BUG-002 / P1.M1.T2.S2 — the bounded recovery-only loss vs the
+        immediate queue/protocol faults the owner pump still fast-terminates on):
+          STARTING                → end at once (no capture ever opened).
+          LISTENING               → revoke + DRAINING(reason): at most the in-flight utterance
+                                    drains INTO RECOVERY ONLY (the queue is already revoked,
+                                    so its enqueue returns REVOKED and the pump is never woken
+                                    — no ACK can arrive, NO final offer after an intentional
+                                    loss, no settle timer); then one end via the _disarm tail.
+          DRAINING + _drain set   → REUSE the active graceful ASR drain's bound (BUG-002's
+                                    second bug): delivery is already revoked above; refresh
+                                    the lock-free boundary snapshot to the utterance in
+                                    flight so the verdict still matches; NO second watchdog,
+                                    NO end here — _complete_drain → _disarm →
+                                    _native_mic_closed_locked ends ONCE with the (sticky-first)
+                                    revocation reason after the final lands.
+          DRAINING, no _drain     → end at once (ACK-only settlement: nothing to drain).
+
+        DUPLICATE loss/EOF/lease callbacks are INERT by construction: q.revoke is sticky
+        (a second revoke is a no-op that cannot change the first reason) and the boundary
+        refresh is a whole-value snapshot of the SAME utterance (idempotent). A loss during
+        STARTING aborts without capture. The pump (bugfix 002) no longer ends the session on
+        an external revocation — that is what makes the recovery-only drain reachable."""
         if reason not in _LOSS_REASONS:
             raise ValueError("unknown loss reason")
         timer_due = abort = flush = False
@@ -4170,10 +4198,24 @@ class VoiceTypingDaemon:
                 return None
             q = self._native_queue
             if q is not None:
-                q.revoke(reason)  # revoke delivery FIRST
+                q.revoke(reason)  # revoke delivery FIRST (sticky: a duplicate is a no-op)
                 q.clear_pending()
-            if r.stage is Stage.STARTING or r.stage is Stage.DRAINING:
+            if r.stage is Stage.STARTING:
                 rec = self._end_native_locked(reason, cause)
+                flush = True
+            elif r.stage is Stage.DRAINING and self._drain:
+                # BUG-002 (P1.M1.T2.S2): loss during an ACTIVE graceful ASR drain — REUSE its
+                # bound. Delivery is already revoked above (sticky). Refresh the lock-free
+                # boundary snapshot to the utterance in flight so _native_final_verdict still
+                # matches it; NO second watchdog, NO begin_drain, NO end here — the existing
+                # drain completes and _native_mic_closed_locked ends once with the queue's
+                # (sticky-first) revocation reason. Duplicate lost/EOF lands here inertly.
+                host = self._host
+                b = getattr(host, "capture_boundary", None) if host is not None else None
+                if b is not None and b.utterance_id is not None:
+                    self._native_drain_boundary = b
+            elif r.stage is Stage.DRAINING:
+                rec = self._end_native_locked(reason, cause)  # ACK-only settlement: nothing to drain
                 flush = True
             else:
                 r.begin_drain(reason)  # LISTENING: recovery-only drain of the in-flight utterance
@@ -4889,6 +4931,18 @@ class ControlServer:
                        invalid_request/busy/duplicate_id) then EOF, nothing reserved.
         old clients:   status/stop/quit stay served on their own connections; start/toggle/cancel
                        return busy while the owner holds the mic (§4.8.1 B).
+        Loss lifecycle (BUG-002 / P1.M1.T2.S2): queue/protocol FAULTS — overflow, a failed or
+                       uncertain offer write, an invalid/stale ACK, an expired ACK deadline —
+                       terminate the session IMMEDIATELY (cause "queue-revoked"; sticky origin:
+                       a fault before a loss still wins). INTENTIONAL loss — owner "lost",
+                       transport EOF/disconnect, lease expiry — revokes delivery and drains at
+                       most the already-in-flight utterance INTO RECOVERY ONLY through the
+                       bounded ASR watchdog, then ends ONCE with recoverable per retained text
+                       (no ACK settlement, no final offer on a revoked queue). A loss during an
+                       ACTIVE graceful drain reuses its bound (no second watchdog, no early
+                       end); duplicate loss callbacks are inert (sticky revoke + idempotent
+                       boundary snapshot). An EOF owner cannot receive "ended" — observe status
+                       (native_last_end) and editor-recover on a NEW connection.
 
     Framing (PRD §4.8.1 B; P1.M1.T3.S1): every request AND every reply/live event is ONE UTF-8
     JSON line bounded by 32 KiB INCLUDING the newline, enforced on raw bytes WHILE READING
