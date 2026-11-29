@@ -33,6 +33,9 @@ import {
 } from "./session.ts";
 import { TargetGuard } from "./src/guard.ts";
 import { registerMappings, type Mapping, type MappingHost } from "./src/ui/mappings.ts";
+// P1.M2.T1.S5: the editor-local callables + the status widget (the non-shortcut
+// route — no draft write, works from a nonempty draft).
+import { createActions, type ActionResult, type VoiceActions } from "./actions.ts";
 import type { CommandToken } from "./src/ui/command_stage.ts";
 import {
 	createShortcutArbiter,
@@ -67,6 +70,52 @@ const state = {
 // resetStateForTest. It holds no cross-turn state: the candidate window opens and
 // resolves inside one synchronous handleInput call.
 let shortcutArbiter: ShortcutArbiter | null = null;
+
+// P1.M2.T1.S5: the LIVE editor-local actions (built per session_start wave, bound
+// to the landed session.ts surface; disposed in session_shutdown). Exposed through
+// the voiceActions() accessor so an embedder/UI picker can invoke dictation without
+// a shortcut and without writing the draft.
+let liveActions: VoiceActions | null = null;
+
+/** The mounted extension's editor-local actions (start/stop/cancel), or null
+ * outside a live session_start wave. These are the NON-SHORTCUT invocation route:
+ * they act on the pinned editor through the native session path and never write
+ * the draft (the typed-slash-command caveat does not apply to them). */
+export function voiceActions(): VoiceActions | null {
+	return liveActions;
+}
+
+/** Map one landed runVoiceAction outcome onto the fixed ActionResult contract.
+ * The seed snapshot is the session layer's own target pin (S3 sendContext) — this
+ * adapter never reads the editor. Reason mapping (contract in actions.ts):
+ * start !sent ⇒ unsupported (no client) / busy (session live) / ineligible
+ * (no target or pin refusal); stop/cancel on an idle session are normal no-ops
+ * (ok=true, already_stopped / not_active — session.ts confirms with one info line). */
+function runMapped(
+	action: "start" | "stop" | "cancel",
+	source?: string,
+): ActionResult {
+	const before = currentVoiceClient();
+	const beforeState = before?.state ?? null;
+	const { sent } = runVoiceAction(action, source);
+	const id = currentVoiceClient()?.id ?? before?.id ?? undefined;
+	if (action === "start") {
+		if (sent) return { action, ok: true, reason: "started", id };
+		if (before === null) return { action, ok: false, reason: "unsupported", id };
+		if (beforeState !== null && beforeState !== "idle") {
+			return { action, ok: false, reason: "busy", id };
+		}
+		return { action, ok: false, reason: "ineligible", id };
+	}
+	if (action === "stop") {
+		return sent
+			? { action, ok: true, reason: "stopped", id }
+			: { action, ok: true, reason: "already_stopped", id };
+	}
+	return sent
+		? { action, ok: true, reason: "cancelled", id }
+		: { action, ok: true, reason: "not_active", id };
+}
 
 // P1.M3.T3.S3 (BUG-005): the eligible TYPED-command tokens — the two built-ins
 // are ON by default (they are only ever recognized in a live session's genuinely
@@ -107,6 +156,8 @@ export function resetStateForTest(): void {
 	state.unsubscribe = null;
 	shortcutArbiter = null; // P1.M3.T3.S2: the arbiter must not leak across tests
 	commandTokens = [...BUILTIN_TOKENS]; // P1.M3.T3.S3: staged tokens reset to the built-ins
+	liveActions?.dispose(); // P1.M2.T1.S5: the actions + widget must not leak across tests
+	liveActions = null;
 	resetSessionStateForTest();
 }
 
@@ -257,16 +308,60 @@ export function createVoiceTypingExtension(
 			// here (lazy connect on the first start; one session per lifetime).
 			setNotifySink((msg, level) => ctx.ui.notify(msg, level));
 			ensureVoiceClient();
+			// P1.M2.T1.S5: the editor-local callables + the status widget — the
+			// non-shortcut invocation route (PRD §4.8.1 D). Bound to the LANDED session
+			// surface; the widget follows the session-state registry feed. The notify
+			// dep is intentionally SILENT here: session.ts owns every user-facing line
+			// (the single-notice law — its sink IS ctx.ui.notify), so an actions-layer
+			// line would double it. The hint/refusal CONTRACT stays in actions.ts
+			// (unit-proven) for embedders whose session layer is silent, and for S6's
+			// UI pieces.
+			liveActions?.dispose(); // idempotent per wave (a swap wave rebuilds)
+			liveActions = createActions({
+				session: {
+					start: async (_seed, source) => runMapped("start", source),
+					stop: () => runMapped("stop"),
+					cancel: () => runMapped("cancel"),
+					onState: (cb) =>
+						onSessionState((s) => {
+							cb(s);
+						}),
+					onEnd: (cb) =>
+						onSessionState((s, d) => {
+							if (s !== "ended") return;
+							cb({
+								reason: d.reason ?? "unknown",
+								recoverable: d.recoverable ?? false,
+								id: currentVoiceClient()?.id ?? "",
+							});
+						}),
+				},
+				revokeLocal: () => {
+					// The S3 sticky invalidation — MUST complete before the cancel frame
+					// is written (the ordering law, test-pinned in actions.test.ts).
+					// "user_input": the user's explicit cancel (the guard's vocabulary has
+					// no dedicated cancel code; the sticky effect is what matters).
+					currentTargetGuard()?.revoke("user_input");
+				},
+				notify: () => {
+					/* silent in production — see the single-notice note above */
+				},
+				ui: { setWidget: (name, lines) => ctx.ui.setWidget(name, lines) },
+			});
 		} catch (err) {
 			// ONE error line; never break pi's session start.
 			console.error("voice-typing: session_start setup failed:", err);
 		}
 	});
 
-	pi.on("session_shutdown", (_event, _ctx) => {
+	pi.on("session_shutdown", (_event, ctx) => {
 		// Idempotent release: hooks/timers live on the editor instance (dropped with the
 		// wave); the native client's socket is closed by releaseVoiceClient below.
 		// Ownership state is module-level and survives.
+		// P1.M2.T1.S5: the actions + status widget die with the wave (the widget is
+		// cleared through the captured ctx.ui — idempotent).
+		liveActions?.dispose();
+		liveActions = null;
 		releaseVoiceClient(); // P1.M2.T1.S2: idempotent native-session release (revokes the pinned target: shutdown; P1.M2.T1.S6: state → idle)
 		// P1.M2.T1.S6: this wave's indicator is disposed — timer stopped, no further
 		// requestRender, no lingering tint; the state subscription is cancelled.

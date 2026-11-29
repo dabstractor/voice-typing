@@ -185,20 +185,178 @@ ctx.ui.setEditorComponent((tui, theme, keybindings) => {
   are the canonical `xdgControlSocketPath()` (`$XDG_RUNTIME_DIR/voice-typing/control.sock`)
   and `RuntimeSeamError`, consumed by `session.ts`'s lazy native dial.
 
-## Install (S5 will polish)
+## Install
 
-- Try without installing: `pi -e integrations/pi/index.ts` (from the repo root), or
-  `pi-bolt -e ...` for the Bolt build. This is the DEFAULT extension: it registers zero
-  shortcuts (no-default policy).
-- Want Stop/Cancel on keys? Install a wrapper extension instead — it imports the named
-  `createVoiceTypingExtension(pi, { mappings })` factory and passes your chords (see
-  "Shortcuts (opt-in, confirmed dispatch)" above for the recipe and the collision
-  behavior).
-- Install: copy/symlink this directory into `~/.pi/agent/extensions/` (global) or
-  `<project>/.pi/extensions/` (project-local, trust-gated). The `package.json` next to
-  `index.ts` pins the verified minimums as `peerDependencies`
-  (`@earendil-works/pi-coding-agent` 1.7.0, `@earendil-works/pi-tui` 1.7.0) — pi's jiti
-  resolves them from the running app. `/reload` hot-reloads after edits.
+Three ways to run this extension, from the least to the most permanent. The
+`package.json` next to `index.ts` pins the candidate minimums as
+`peerDependencies` (`@earendil-works/pi-coding-agent` 1.7.0, `@earendil-works/pi-tui`
+1.7.0) — pi's jiti resolves them from the running app, so no build step and no
+`npm install` are needed.
+
+1. **Try without installing** (from the repo root):
+
+   ```bash
+   timeout 300 pi -e integrations/pi/index.ts        # or: pi-bolt -e ...
+   ```
+
+   This is the DEFAULT extension: it registers **zero** shortcuts and **zero**
+   commands-by-default-policy beyond the three `voice-*` commands S2 wired
+   (those exist on the extension itself; no host keybindings are claimed).
+2. **Install (independent of this checkout's location):**
+
+   ```bash
+   integrations/pi/install.sh                # symlink into ~/.pi/agent/extensions/
+   integrations/pi/install.sh --dry-run      # print the plan, write nothing
+   integrations/pi/install.sh --copy         # frozen snapshot instead of a symlink
+   integrations/pi/install.sh --project /path/to/project   # project-local (trust-gated by pi)
+   PI_EXTENSIONS_DIR=/custom/extdir integrations/pi/install.sh
+   PI_AGENT_DIR=/custom/agentdir integrations/pi/install.sh
+   ```
+
+   The target resolves as `--dest` > `$PI_EXTENSIONS_DIR` > `--project` →
+   `<dir>/.pi/extensions` > `${PI_AGENT_DIR:-$HOME/.pi/agent}/extensions` (the
+   documented global form `<dir>/index.ts`). The entry is always named
+   `voice-typing-pi-integration`; an existing foreign directory at that path is
+   refused untouched (exit 3). Re-running is idempotent (replaces only our own
+   entry). `/reload` hot-applies symlinked edits. No daemon installer
+   dependency, no fixed paths, no compositor/display/tmux/systemd requirement.
+3. **Uninstall:**
+
+   ```bash
+   integrations/pi/uninstall.sh              # same target resolution as install.sh
+   integrations/pi/uninstall.sh --dest /custom/extdir
+   integrations/pi/uninstall.sh --dry-run
+   ```
+
+   Removes ONLY the entry named `voice-typing-pi-integration`; exits 0 when it
+   is already absent; refuses (exit 3) to remove a foreign directory. Reload pi
+   afterwards.
+
+## Actions (the non-shortcut route)
+
+Dictation is invoked through **editor-local callables** — exposed on the
+extension (`voiceActions()` from `integrations/pi/index.ts`) and reflected in
+the always-visible status widget:
+
+- `start(source)` — pins the live editor (S3), snapshots its pre-caret context,
+  and starts a native session. **Never mutates or submits the draft**: the first
+  thing that touches the draft is S4's verified splice, which lands as one
+  undoable edit. Works from a NONEMPTY draft.
+- `stop()` — graceful: the indicator shows `Finishing`, at most the in-flight
+  final lands, then the session ends. The editor stays the delivery sink until
+  `ended` (never revoked early).
+- `cancel()` — discards the pending utterance: the pinned target is invalidated
+  LOCALLY FIRST (sticky — queued callbacks and in-flight splices abort), then
+  the cancel frame is written. Completed edits stay.
+
+State → widget text (registered once per session, cleared on shutdown):
+
+| state | widget line |
+| --- | --- |
+| idle | `○ voice-typing: Start · Stop · Cancel` |
+| starting | `● Starting…` |
+| listening | `● Listening` |
+| finishing | `● Finishing` |
+| ended | (widget cleared) |
+
+**The typed-slash-command caveat** (architecture/editor_apis.md, verbatim
+spirit): a slash command typed into the pinned draft changes/submits it, so
+`/voice-stop` alone is not proof of an actionable native Stop, and a slash-only
+Start cannot use a nonempty draft. The widget/callables above are the primary
+route; typed commands are a convenience for the EMPTY-prompt case (S2's command
+descriptions say the same).
+
+## Optional user-owned mappings
+
+NOTHING is registered by default — no shortcuts, no default chords, no env
+opt-outs (PRD §4.10). To map keys or extra commands, write YOUR OWN tiny wrapper
+extension and pass `mappings` to the named factory:
+
+```ts
+// ~/.pi/agent/extensions/my-voice-keys/index.ts
+import { createVoiceTypingExtension } from "voice-typing-pi-integration/index.ts";
+export default function (pi) {
+	createVoiceTypingExtension(pi, {
+		mappings: [
+			{ action: "stop", shortcut: "ctrl+alt+v", command: "dictate-stop" },
+			{ action: "cancel", shortcut: "ctrl+alt+x" },
+		],
+	});
+}
+```
+
+Exactly the mappings you list are registered — each handler routes through the
+same callables (start mappings dispatch only from idle; stop/cancel chords pass
+the confirming-dispatch check, so a host that does not run our handler
+synchronously fails SHUT and the chord stays ordinary input). Keybinds are
+validated against pi 1.7.0's documented KeyId grammar (at least one modifier).
+
+## Privacy
+
+- The start seed is the editor's pre-caret context snapshot (≤4 KiB, S3) — read
+  once per Start, held only in daemon memory for the session, never written to
+  disk.
+- No transcript, seed, or raw frame text ever appears in the widget, the
+  indicator, the action results, or the hints: widget lines and hints carry
+  FIXED strings plus, at most, a reason code and the session id.
+- Recovery (`voicectl recover <id>`) reads daemon memory for THAT session id and
+  is only ever suggested as text for the user to run — never executed here, and
+  the hint wording stays conditional (this adapter cannot know what the daemon
+  retained).
+- Nothing persists after shutdown: no drafts, no state files, no logs beyond
+  pi's own console.
+
+## Warnings & recovery
+
+When a session ends abnormally, the widget clears and exactly ONE actionable
+notice appears (the session layer's loss/end wording — sanitized the same way:
+fixed reason code + session id, conditional recovery). The shared template this
+package's surfaces use (`actions.ts:recoveryHint`):
+
+```
+Dictation stopped: <reason>. Start again here. Unconfirmed text: `voicectl recover <id>`
+```
+
+- "Possibly applied" means: an edit was SENT for verification but its ACK did
+  not land before the loss — it may or may not be visible in the editor; check
+  before re-running recovery output. Verified inserts STAY in the editor (no
+  compensating rewrite is ever attempted).
+- There is NO automatic restart, retry, or handoff. After any loss, dictation
+  resumes only when YOU invoke Start again (fresh session, fresh id; a terminal
+  session is never resumed).
+- The daemon busy? Start reports a fixed `busy` reason and stops — nothing is
+  queued; retry when the other session is stopped.
+
+## Prerequisites
+
+Separate concerns — the adapter and the daemon install independently (PRD D:
+"independently installable with no daemon installer dependency"):
+
+- **Daemon** (voice-typing itself): Python + uv, CUDA or CPU ASR stack per the
+  repo README; runs the owner-only control socket at
+  `$XDG_RUNTIME_DIR/voice-typing/control.sock` (missing runtime dir ⇒ a clear
+  setup error — never a fallback path).
+- **Pi adapter** (this directory): a pi build exposing the 1.7.0 extension API
+  surface this package uses (`session_start/session_shutdown`, `ctx.ui.notify`,
+  `ctx.ui.setWidget`, `ctx.ui.get/setEditorComponent`, `pi.registerCommand`,
+  `pi.registerShortcut`). Node ships the test runner; no other runtime deps.
+
+## Versions (candidate ≠ verified)
+
+Candidate minimums (NOT verified claims): pi **1.7.0**, pi-bolt **1.7.0**
+(Pi-Bolt **1.3.2**). Verified status is recorded by P1.M2.T3.S2 (T10c) — until
+then these pins are what the peerDependencies declare and what the hermetic
+tests type-check against, nothing more.
+
+## Attribution
+
+The UI pieces this integration adapts come from
+[pi-voice-stt](https://github.com/cgarrot/pi-voice-stt) (MIT) — see
+`THIRD_PARTY_NOTICES.md` for the license text, the adapted-pieces table, and
+the statement that the reference checkout is NOT required at install or at
+runtime. The cancel wording/levels and the shortcut/command registration
+patterns are the two adaptations landed so far (P1.M2.T1.S6); S6 owns any
+further adaptation and keeps that table current.
 
 ## Development
 
@@ -330,8 +488,9 @@ never resends.
 
 ```bash
 cd integrations/pi
-timeout 180 npm test            # shared vectors + client laws + wrapper (BUG-008 contract: zero idle traffic, ONE native connection on Start) + runtime-double units + S3 target/guard + S4 splice + S6 UI (indicator/mappings/tripwire)
+timeout 180 npm test            # shared vectors + client laws + wrapper (BUG-008 contract: zero idle traffic, ONE native connection on Start) + runtime-double units + S3 target/guard + S4 splice + S6 UI (indicator/mappings/tripwire) + S5 actions/widget/opt-in seam
 timeout 120 npx tsc --noEmit -p .   # the type gate
+timeout 120 bash test/install_smoke.sh   # the install/uninstall matrix (tmp HOME; no fixed paths)
 ```
 
 ## Target pinning, context opt-out and target-loss triggers (P1.M2.T1.S3)
