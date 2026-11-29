@@ -167,10 +167,22 @@ export function lossMessage(reason: string, id: string, facts: LossFacts): strin
 	return `${head} ${status}${hint}`;
 }
 
-function endMessage(end: { reason: EndReason; recoverable: boolean }, id: string): string {
+export function endMessage(end: { reason: EndReason; recoverable: boolean }, id: string): string {
+	// BUG-003 / P1.M1.T4.S2: the daemon's end frame is authoritative. Shutdown NEVER advertises recovery
+	// (an older daemon may still send recoverable:true; the store is wiped at exit) and never claims the
+	// words were unapplied. target_lost visibly says dictation stopped + start again; the ID hint follows
+	// ONLY the authoritative flag — never a local offer count. Other reasons: unchanged S2 text.
+	if (end.reason === "shutdown") return SHUTDOWN_END;
+	if (end.reason === "target_lost")
+		return TARGET_LOST_END + (end.recoverable ? ` Unconfirmed text: \`voicectl recover ${id}\`.` : "");
 	if (!end.recoverable) return `voice-typing: dictation ended (${end.reason}).`;
 	return `voice-typing: dictation ended (${end.reason}) — recover the text with \`voicectl recover ${id}\`.`;
 }
+
+const SHUTDOWN_END =
+	"voice-typing: dictation ended (shutdown) — the daemon is stopping. Unconfirmed words from this session may or may not have reached the editor and cannot be recovered after the daemon exits.";
+const TARGET_LOST_END =
+	"voice-typing: dictation ended (target_lost) — the draft or caret changed, so dictation stopped here; start dictation again to continue.";
 
 function rejectMessage(code: string): string {
 	if (code === "unsupported") {

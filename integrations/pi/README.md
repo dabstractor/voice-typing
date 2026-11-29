@@ -328,6 +328,13 @@ Dictation stopped: <reason>. Start again here. Unconfirmed text: `voicectl recov
 - There is NO automatic restart, retry, or handoff. After any loss, dictation
   resumes only when YOU invoke Start again (fresh session, fresh id; a terminal
   session is never resumed).
+- The daemon's authoritative `ended` frame decides the terminal wording, per
+  reason: shutdown ends NEVER print a `voicectl recover` command (even against
+  an older daemon sending `recoverable: true` — the recovery store is wiped at
+  exit) and never claim the words were unapplied (they may be in the editor);
+  `target_lost` explains that dictation stopped (draft/caret changed) and to
+  start again; for every other reason the ID hint follows ONLY the daemon's
+  `recoverable` flag — never a local offer count.
 - The daemon busy? Start reports a fixed `busy` reason and stops — nothing is
   queued; retry when the other session is stopped.
 
@@ -465,6 +472,9 @@ closed — synchronously) and produces exactly ONE visible warning:
 > A `connect:` failure keeps its own setup line (the daemon never saw that session — no
 > id, no hint). The daemon-authoritative `ended {recoverable}` notice is a distinct,
 > unchanged path.
+>
+> A stale/older daemon's `recoverable: true` on an `ended {reason: "shutdown"}` frame is
+> IGNORED: shutdown never advertises recovery and never claims the words were unapplied.
 
 The notice states only what THIS adapter established (listening reached, verified
 inserts, uncertain edits). It never claims what the daemon retained, and once a passage

@@ -29,6 +29,7 @@ import type { Clock, SocketLike } from "../native-client.ts";
 import { TargetGuard } from "../src/guard.ts";
 import {
 	currentVoiceClient,
+	endMessage,
 	lossMessage,
 	releaseVoiceClient,
 	runVoiceAction,
@@ -430,6 +431,126 @@ test("wiring: ended{timeout, recoverable} keeps the UNCHANGED daemon-authoritati
 			"no LOSS notice on a daemon-authoritative end — the paths stay distinct",
 		);
 		assertProtocolOnly(r.transport.writes, "ended leg");
+	} finally {
+		r.cleanup();
+	}
+});
+
+// ===========================================================================
+// PART A2 — the pure `endMessage` table (P1.M1.T4.S2 / BUG-003): reason-specific,
+// daemon-authoritative end notices. Shutdown NEVER advertises recovery (an older
+// daemon may still send recoverable:true; the recovery store is wiped at exit) and
+// never claims the words were unapplied (they MAY be in the editor). target_lost
+// visibly explains that dictation stopped + says start again; the ID hint follows
+// ONLY the daemon's authoritative `recoverable` flag — never a local offer count
+// (the function takes no ledger, by design). Every other reason: byte-identical
+// to the S2 text (the wiring pin above stays green untouched).
+// ===========================================================================
+
+test("pure end: shutdown ignores a stale recoverable:true — no recover command, no 'nothing was typed'", () => {
+	const a = endMessage({ reason: "shutdown", recoverable: true }, "id-1");
+	const b = endMessage({ reason: "shutdown", recoverable: false }, "id-1");
+	assert.equal(a, b);
+	assert.doesNotMatch(a, /voicectl recover/);
+	assert.doesNotMatch(a, /nothing was (typed|inserted)/i);
+	assert.match(a, /dictation ended \(shutdown\)/);
+});
+
+test("pure end: target_lost explains + start again; hint ONLY on the authoritative flag", () => {
+	const t = endMessage({ reason: "target_lost", recoverable: true }, "id-2");
+	assert.match(t, /dictation ended \(target_lost\)/);
+	assert.match(t, /start dictation again/);
+	assert.match(t, /`voicectl recover id-2`/);
+	const f = endMessage({ reason: "target_lost", recoverable: false }, "id-2");
+	assert.doesNotMatch(f, /recover/);
+	assert.match(f, /dictation ended \(target_lost\)/);
+	assert.match(f, /start dictation again/);
+	assert.ok(t.startsWith(f), "recoverable:false is the same text minus the hint sentence");
+});
+
+test("pure end: every other reason is byte-identical to the S2 text", () => {
+	for (const reason of [
+		"stopped",
+		"idle",
+		"cancelled",
+		"disconnected",
+		"timeout",
+		"delivery_failed",
+		"load_failed",
+	] as const) {
+		assert.equal(
+			endMessage({ reason, recoverable: false }, "id-3"),
+			`voice-typing: dictation ended (${reason}).`,
+		);
+		assert.equal(
+			endMessage({ reason, recoverable: true }, "id-3"),
+			`voice-typing: dictation ended (${reason}) — recover the text with \`voicectl recover id-3\`.`,
+		);
+	}
+});
+
+// ===========================================================================
+// PART B2 — wiring for the reason-specific end notices (mirrors the :413 pin):
+// the REAL onEnded path (revoke guard → setSessionState → notifyUser with
+// endFeedbackLevel) over the FakeTransport rig. Exactly ONE end notice per end,
+// severity "warning", zero loss notices — the end/loss paths stay distinct.
+// ===========================================================================
+
+test("wiring: ended{shutdown, recoverable:true} — stale flag ignored: ONE warning, no recover command", async () => {
+	const r = rig();
+	try {
+		const id = await startToListening(r);
+		r.transport.pushJson({ event: "ended", id, reason: "shutdown", recoverable: true });
+		await waitFor(() => currentVoiceClient()?.state === "ended", 2000, "daemon end");
+
+		const ended = r.notes.filter(([m]) => m.startsWith("voice-typing: dictation ended"));
+		assert.equal(ended.length, 1, `exactly one end notice: ${JSON.stringify(r.notes)}`);
+		assert.equal(ended[0]![1], "warning");
+		assert.doesNotMatch(ended[0]![0], /voicectl recover/);
+		assert.doesNotMatch(ended[0]![0], /nothing was (typed|inserted)/i);
+		assert.equal(
+			r.notes.filter(([m]) => m.includes("dictation stopped")).length,
+			0,
+			"no LOSS notice on a daemon-authoritative end — the paths stay distinct",
+		);
+		assertProtocolOnly(r.transport.writes, "shutdown end leg");
+	} finally {
+		r.cleanup();
+	}
+});
+
+test("wiring: ended{target_lost, recoverable:true} — explains + the ID-keyed hint (zero local offers)", async () => {
+	const r = rig();
+	try {
+		const id = await startToListening(r); // no final pushed: no local offer facts at all
+		r.transport.pushJson({ event: "ended", id, reason: "target_lost", recoverable: true });
+		await waitFor(() => currentVoiceClient()?.state === "ended", 2000, "daemon end");
+
+		const ended = r.notes.filter(([m]) => m.startsWith("voice-typing: dictation ended"));
+		assert.equal(ended.length, 1, `exactly one end notice: ${JSON.stringify(r.notes)}`);
+		assert.equal(ended[0]![1], "warning");
+		assert.match(ended[0]![0], new RegExp("`voicectl recover " + id + "`"));
+		assert.match(ended[0]![0], /start dictation again/);
+		assert.match(ended[0]![0], /dictation ended \(target_lost\)/);
+		assertProtocolOnly(r.transport.writes, "target_lost end leg");
+	} finally {
+		r.cleanup();
+	}
+});
+
+test("wiring: ended{target_lost, recoverable:false} — same explanation, NO recover hint", async () => {
+	const r = rig();
+	try {
+		const id = await startToListening(r);
+		r.transport.pushJson({ event: "ended", id, reason: "target_lost", recoverable: false });
+		await waitFor(() => currentVoiceClient()?.state === "ended", 2000, "daemon end");
+
+		const ended = r.notes.filter(([m]) => m.startsWith("voice-typing: dictation ended"));
+		assert.equal(ended.length, 1, `exactly one end notice: ${JSON.stringify(r.notes)}`);
+		assert.equal(ended[0]![1], "warning");
+		assert.doesNotMatch(ended[0]![0], /voicectl recover/);
+		assert.match(ended[0]![0], /start dictation again/);
+		assertProtocolOnly(r.transport.writes, "target_lost end leg");
 	} finally {
 		r.cleanup();
 	}
