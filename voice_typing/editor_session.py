@@ -44,7 +44,6 @@ from dataclasses import dataclass
 from voice_typing.editor_protocol import (
     END_REASONS,
     MAX_FINAL_TEXT_BYTES,
-    START_CAP_S,
     ProtocolError,
     has_lone_surrogates,
     utf8_len,

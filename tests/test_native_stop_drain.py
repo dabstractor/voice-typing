@@ -355,6 +355,7 @@ def test_invalidate_while_finishing_no_apply_no_ack(
         driver.wait_phase("draining")
         driver.proceed()  # pytest: the drain final lands — the offer SURFACES (delivery alive)
         _emit_final(env, UID, DRAIN_TEXT)
+        _text_returned(env.d)  # run()'s text()-returned tail: complete the bounded ASR drain
         driver.wait_phase("offered")
         driver.proceed()  # the invalidation + the (refused) ack probe
         res = driver.result()
