@@ -1286,3 +1286,140 @@ def test_quit_with_unacked_final_ends_shutdown_not_recoverable(env):
         "recoverable": False, "hint": "none"}
     assert env.d._native_recovery.recover(SID) is None  # expired at exit — hence no promise
 
+
+
+# === BUG-005 (P1.M2.T2.S1): native-owner start-context denial → sibling envelope ====
+
+
+NATIVE_BUSY_REPLY = {
+    "ok": False,
+    "listening": False,
+    "busy": True,
+    "context_seeded": False,
+    "error": "busy: a native editor session owns the mic",
+}
+SIBLING_BUSY_REPLY = {
+    "ok": False,
+    "listening": False,
+    "busy": True,
+    "error": "busy: a native editor session owns the mic",
+}
+
+
+def _start_context_native_busy(e, owner, other, seed, caplog, *, mode=None,
+                               expect_owner_silent=True):
+    """Send start-context on `other` while `owner` holds the native reservation: assert
+    the EXACT sibling envelope plus FULL non-interference (no arm-seq bump, no session,
+    no second host spawn, no new prime) and privacy (the seed appears NOWHERE)."""
+    seq0 = e.d._arm_seq
+    host0 = e.d._host
+    prime0 = list(getattr(host0, "primed_seeds", []))
+    msg = {"cmd": "start-context", "context": seed}
+    if mode is not None:
+        msg["mode"] = mode
+    other.send(msg)
+    reply = other.recv()
+    assert reply == NATIVE_BUSY_REPLY, reply
+    assert e.d._arm_seq == seq0, "a denied context start must not bump the arm sequence"
+    assert len(e.sessions) == 1, "the owner's session is the only one"
+    assert e.d._host is host0, "no second recorder host was ever built"
+    assert list(getattr(host0, "primed_seeds", [])) == prime0, "start-context NEVER primed"
+    if expect_owner_silent:
+        with pytest.raises(socket.timeout):
+            owner.expect(timeout=1.0)  # the OWNER's event stream is silent
+    _assert_privacy(e, caplog, other.frames, secrets=(seed,))
+    return reply
+
+
+@pytest.mark.parametrize("mode", [None, "block", "stream"])
+def test_start_context_native_busy_while_listening(env, caplog, mode):
+    """LISTENING owner: start-context (mode omitted/block/stream) → the sibling busy
+    envelope; the owner is untouched and winds down normally afterwards."""
+    c = _owner_listening(env)
+    other = Client(env.path)
+    _start_context_native_busy(env, c, other, "some seed text", caplog, mode=mode)
+    # sibling parity: `start` keeps its own 4-key envelope (unchanged by this fix)
+    other.send({"cmd": "start"})
+    assert other.recv() == SIBLING_BUSY_REPLY
+    # the OWNER's own stop still winds down normally after the denial:
+    c.send({"cmd": "stop", "id": SID})
+    assert c.expect()["event"] == "finishing"
+    assert c.expect()["event"] == "ended"
+    assert c.recv() is None
+    assert _until(lambda: len(env.sessions) == 0, timeout=3.0)
+
+
+def test_start_context_native_busy_while_starting(tmp_path, monkeypatch, caplog):
+    """STARTING owner (gated spawn, reservation live): the denial fires with the same
+    envelope; releasing the gate lets the owner reach LISTENING normally (unaffected)."""
+    gate = threading.Event()
+    e = _build_env(tmp_path, monkeypatch, host_cls=lambda *a, **k: _GatedHost(*a, gate=gate, **k))
+    try:
+        c = _editor_start(e)
+        assert c.recv() == {"event": "starting", "id": SID}  # STARTING: spawn is gated
+        other = Client(e.path)
+        _start_context_native_busy(e, c, other, "some seed text", caplog)
+        gate.set()  # release the owner's load — it must proceed exactly as before
+        f = c.expect()
+        assert f == {
+            "event": "listening",
+            "id": SID,
+            "context_seeded": False,
+            "context_reason": "empty",
+        }, f
+        c.send({"cmd": "stop", "id": SID})
+        assert c.expect()["event"] == "finishing"
+        assert c.expect()["event"] == "ended"
+        assert c.recv() is None
+        assert _until(lambda: len(e.sessions) == 0, timeout=3.0)
+    finally:
+        gate.set()
+        e.srv.stop()
+        _until(lambda: len(e.sessions) == 0)
+
+
+def test_start_context_native_busy_while_draining(env, caplog):
+    """DRAINING owner (reservation STILL live): an in-flight final holds the bounded drain
+    open — stop → finishing → DRAINING — then start-context gets the sibling envelope; the
+    drain then completes normally (the in-flight final lands, NO offer, ended{stopped})."""
+    c = _owner_listening(env)
+    _in_flight(env)  # an utterance inside text() with a fenced boundary (uid 77)
+    c.send({"cmd": "stop", "id": SID})
+    assert c.expect()["event"] == "finishing"  # draining now; reservation still live
+    assert _until(lambda: env.d._native is not None and env.d._native.stage is vtd.Stage.DRAINING,
+                  timeout=3.0)
+    other = Client(env.path)
+    _start_context_native_busy(env, c, other, "some seed text", caplog)
+    # the drain completes normally: the in-flight final lands and IS offered (the drain
+    # delivers the tail); the owner ACKs it and gets its clean ended{stopped}:
+    _emit_final(env, 77, "words that were in flight")
+    f = c.expect()
+    assert f == {"event": "final", "id": SID, "seq": 1,
+                 "text": "words that were in flight"}, f
+    c.send({"cmd": "applied", "id": SID, "seq": 1})
+    _text_returned(env.d)
+    ended = _wait_ended(c)
+    assert ended == {"event": "ended", "id": SID, "reason": "stopped",
+                     "recoverable": False}, ended
+    assert c.recv() is None
+    assert _until(lambda: len(env.sessions) == 0, timeout=3.0)
+
+
+def test_start_context_generic_contention_keeps_shape(env, caplog):
+    """The GENERIC-contention shape must NOT gain busy:true: a generic session on A, a
+    start-context on B → ok:false, context_seeded:false, 'busy' in error, and NO busy key
+    (the discriminator did not leak onto the generic path)."""
+    a = Client(env.path)
+    a.send({"cmd": "start"})
+    ra = a.recv()
+    assert ra["ok"] is True, ra
+    b = Client(env.path)
+    b.send({"cmd": "start-context", "context": "some seed text"})
+    rg = b.recv()
+    assert rg["ok"] is False and rg["listening"] is False
+    assert rg["context_seeded"] is False
+    assert "busy" in rg["error"]
+    assert rg.get("busy") is None, rg  # THE generic-shape pin (BUG-005 non-leak)
+    _assert_privacy(env, caplog, b.frames, secrets=("some seed text",))
+    a.send({"cmd": "stop"})
+    assert ra["ok"] is True and _until(lambda: not env.d.is_listening(), timeout=3.0)

@@ -1,0 +1,1 @@
+Create a PRP for Subtask P1.M3.T1.S1 of the PRD (background research). PRP file: plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/P1M3T1S1/PRP.md. Research files: plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/P1M3T1S1/research/. Item title, description and PRD selectors: see P1.M3.T1.S1 in plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/tasks.json.

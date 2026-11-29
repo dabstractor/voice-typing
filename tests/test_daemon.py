@@ -6306,6 +6306,27 @@ def test_start_context_busy_while_draining():
             d._drain = False
 
 
+def test_start_fenced_native_owner_discriminator(monkeypatch):
+    """BUG-005 seam: _start_fenced carries WHY it said busy — native_busy is True ONLY
+    when the under-lock NATIVE-owner branch made the decision; generic contention keeps
+    native_busy False (and the start-context reply stays the generic shape, no busy key)."""
+    d, _fb = _make_lazy_daemon(host_factory=_primeable_factory())
+    seq0 = d._arm_seq
+    # (N) a live native owner (stubbed at the daemon's own seam — read UNDER the lock):
+    monkeypatch.setattr(d, "_native_owner_live_locked", lambda: True)
+    out = d._start_fenced(None, reject_busy=True)
+    assert out.ok is False and out.reason == "busy"
+    assert out.native_busy is True  # THE discriminator (BUG-005)
+    assert d._arm_seq == seq0  # nothing was ever reserved
+    # (G) generic contention: the SAME reason code, but NOT the native discriminator
+    monkeypatch.setattr(d, "_native_owner_live_locked", lambda: False)
+    assert d.start().ok is True
+    out = d._start_fenced(None, reject_busy=True)
+    assert out.reason == "busy" and out.native_busy is False
+    r = d.start_context(_CTX_SEED)
+    assert r["ok"] is False and "busy" in r["error"] and r.get("busy") is None
+
+
 def test_start_context_unconfirmed_seed_not_armed():
     """UNKNOWN prompt state (unconfirmed prime) -> ok:false, fixed error, NOT armed (§4.8.1 A:
     'If the child state is unknown, fail without arming')."""

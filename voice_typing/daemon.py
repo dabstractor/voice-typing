@@ -708,6 +708,14 @@ class ArmOutcome:
     context_seeded: bool | None
     tokens: int | None
     arm_seq: int
+    native_busy: bool = False
+    """BUG-005 (P1.M2.T2.S1): True ONLY when `reason == "busy"` was caused by a LIVE
+    NATIVE owner — decided INSIDE _start_fenced's `with self._lock:` block, so
+    _context_reply can emit the sibling native envelope WITHOUT re-reading owner state
+    outside the lock (a re-read could race the owner's lifetime: the owner can end
+    between the decision and the reply → mislabel). The generic-contention busy branch
+    and the toggle-path busy leave it False. Text-free — the sanitized-outcome contract
+    holds."""
 
 # D3.3 RE-LATCH CHAIN BOUND (P1.M1.T4.S1): max CONSECUTIVE dropped finals since the last
 # HEALTHY close (sentinel consume / timeout self-heal / this cap / fresh arm). Deliberately
@@ -3323,7 +3331,10 @@ class VoiceTypingDaemon:
                 if not self._native_can_commit_locked(native_tok):
                     return ArmOutcome(False, False, "superseded", None, None, self._arm_seq)
             elif self._native_owner_live_locked():   # P1.M1.T3.S4: never supersede/join a native owner
-                return ArmOutcome(False, False, "busy", None, None, self._arm_seq)
+                # BUG-005 (P1.M2.T2.S1): carry WHY from THIS under-lock decision so
+                # _context_reply can emit the sibling native envelope without a racy
+                # owner re-read outside the lock (the owner can end in between).
+                return ArmOutcome(False, False, "busy", None, None, self._arm_seq, native_busy=True)
             if reject_busy and (  # P1.M1.T2.S5: context starts REJECT instead of superseding
                 self._arming is not None  # an arm is in flight (a live reservation token)
                 or self._loading  # a recorder load is in flight
@@ -4339,6 +4350,14 @@ class VoiceTypingDaemon:
     def _context_reply(self, out: ArmOutcome, *, unseeded_reason: str | None) -> dict:
         """Sanitized reply for start-context. Fixed error text per ArmOutcome.reason; no request data."""
         if not out.ok:
+            if out.reason == "busy" and out.native_busy:
+                # BUG-005 (P1.M2.T2.S1): the NATIVE-owner denial only — the sibling busy
+                # envelope (== start/toggle) plus the start-context contract field, so a
+                # caller branching on `busy` sees "an editor session owns the mic". The
+                # discriminator was decided under _lock in _start_fenced (no re-read).
+                return {"ok": False, "listening": False, "busy": True,
+                        "context_seeded": False,
+                        "error": "busy: a native editor session owns the mic"}
             errors = {
                 "busy": "start-context rejected: busy (arming, listening or draining)",
                 "seed-unconfirmed": "start-context failed: context seed unconfirmed (not armed)",
@@ -4926,7 +4945,12 @@ class ControlServer:
                                       | {"ok":true,"context_seeded":false,
                                          "context_reason":"empty"|"disabled"|"unavailable",**status}
                                       | {"ok":false,"listening":false,"context_seeded":false,"error":"..."}
-                                      'busy' while arming/listening/draining; the seed is never echoed.
+                                        'busy' while arming/listening/draining (GENERIC contention);
+                                        the seed is never echoed.
+                                      | {"ok":false,"listening":false,"busy":true,"context_seeded":false,
+                                         "error":"busy: a native editor session owns the mic"}
+                                        while a NATIVE editor session OWNS the mic (BUG-005) — the
+                                        same envelope as start/toggle (+ context_seeded).
       malformed JSON (incl. empty/whitespace-only lines — BUG-005: silence would hang a
                                    client forever on this timeout-less socket)
                                    -> {"ok":false,"error":"malformed JSON: ..."}

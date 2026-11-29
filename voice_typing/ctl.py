@@ -664,7 +664,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--context-stdin",
         action="store_true",
         help="with start | start-block | start-stream: read the pre-caret seed (newest 4 KiB) "
-        "from stdin — piped/redirected only, never argv — and arm FOCUS-based dictation with it",
+        "from stdin — piped/redirected only, never argv — and arm FOCUS-based dictation with it; "
+        "while an editor session owns the mic the start is rejected with "
+        "busy: a native editor session owns the mic",
     )
     return parser
 

@@ -158,7 +158,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "Consistent validation and busy replies",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Fail early on invalid config and provide the documented machine-readable native-owner conflict on context starts.",
           "tasks": [
             {
@@ -221,14 +221,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Unify the context-start native-owner rejection (BUG-005)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Expose the native-owner busy flag without changing arbitration or generic rejection behavior.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Return the sibling native busy envelope on start-context",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; ctl.py maps all --context-stdin variants to cmd=start-context, not cmd=start with an extra field.\nINPUT: daemon.py _start_fenced()/ArmOutcome/_context_reply/ControlServer._dispatch and existing generic busy response.\nLOGIC: Carry the native-owner rejection as an internal busy discriminator inside the existing locked rejection before reservation; no second read/race. Return ok:false, listening:false, busy:true, context_seeded:false, error:'busy: a native editor session owns the mic' only for that case. Keep non-native contention, invalid modes/context, other errors and success unchanged; do not add a wire alias. Test real start-context requests through tests/test_native_socket.py in native STARTING/LISTENING/DRAINING with default/block/stream modes; prove no arm sequence, host prime, session or prompt-privacy change. Use tests/test_daemon.py generic-context controls and retain existing dispatch/CLI routing tests.\nMOCKING: Use production ControlServer on a private socket with fake host/fences; no system daemon, mic, CUDA or desktop.\nOUTPUT: Stable native busy fields for all three focus-based seeded CLI variants; no protocol-v1 change.\nDOCS: [Mode A] Update ControlServer's start-context wire docstring and voice_typing/ctl.py --context-stdin help to describe native-owner denial.",
@@ -261,7 +261,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Build the bounded private production-control test fixture",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T1.S1",
