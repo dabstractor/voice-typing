@@ -11,7 +11,7 @@
           "type": "Milestone",
           "id": "P1.M1",
           "title": "Reliable seeded starts and native termination",
-          "status": "Ready",
+          "status": "Complete",
           "description": "Fit realistic seeds, recover a fenced in-flight final after target loss, and report only recovery the daemon can actually provide.",
           "tasks": [
             {
@@ -107,7 +107,7 @@
               "type": "Task",
               "id": "P1.M1.T4",
               "title": "Surface truthful loss and shutdown notices in both editors",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Show users when to restart or recover while distinguishing authoritative daemon ends from uncertain local transport loss.",
               "subtasks": [
                 {
@@ -134,7 +134,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T4.S2",
                   "title": "Give Pi reason-specific terminal warnings",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T2.S2",

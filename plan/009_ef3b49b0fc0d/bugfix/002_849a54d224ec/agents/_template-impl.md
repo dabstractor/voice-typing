@@ -65,6 +65,7 @@ The following files and directories are managed by the orchestration pipeline an
 
 ### NEVER MODIFY:
 - The resolved PRD — `PRD.md` plus every companion doc below (READ-ONLY, owned by humans; the pipeline hashes all of it):
+  - `PRD.md` — PRD component (READ-ONLY, owned by humans; part of the resolved PRD)
 
 - `plan/` - The entire plan directory and all contents (owned by orchestrator)
 - `**/tasks.json` - Any tasks.json file anywhere (owned by orchestrator)
