@@ -254,14 +254,14 @@
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Exercise both shipped clients against the production socket",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Add a shared deterministic test seam and two real-client journeys that cover startup, verified delivery and stop/cancel/loss semantics.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Build the bounded private production-control test fixture",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T1.S1",
@@ -281,7 +281,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S2",
                   "title": "Drive the shipped Neovim adapter through a real PTY",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S1",
@@ -301,7 +301,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S3",
                   "title": "Drive the real Pi client and net transport against the daemon",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S1",
