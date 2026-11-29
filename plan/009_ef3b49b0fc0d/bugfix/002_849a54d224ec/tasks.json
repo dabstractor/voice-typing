@@ -49,7 +49,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T2.S1",
                   "title": "Preserve first revocation provenance in OfferQueue",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/native_lifecycle.md; deadline and external lease revocation both use timeout, so reason alone is ambiguous.\nINPUT: voice_typing/editor_session.py OfferQueue, NativeRecovery, caller-held daemon lock and existing revoke(reason) call sites.\nLOGIC: Record first revocation origin alongside reason: internal enqueue/offer/failed write/invalid or stale ACK/ACK deadline => queue_fault; ordinary lifecycle revoke(reason) => external. Keep sticky first reason/origin, retain-before-offer, post-revoke no offer/no settlement, and the existing close behavior. Include queue unit coverage in tests/test_editor_offer_queue.py for both timeout origins, stickiness, and retained finals.\nMOCKING: Use in-memory NativeRecovery and fake clock; no sockets, recorder or editor.\nOUTPUT: Read-only OfferQueue.revocation_origin (None | queue_fault | external) with unchanged revoked/revocation_reason and wire shape for P1.M1.T2.S2.\nDOCS: [Mode A] Document the new internal property and caller-lock/first-write rule in OfferQueue's docstrings; no public schema change.",

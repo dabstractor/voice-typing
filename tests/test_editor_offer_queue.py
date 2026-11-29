@@ -7,12 +7,15 @@ T4.S4 (enqueue), T4.S5 (drain/cancel) and T4.S7 (ack via on_command, the pump
 timer for deadlines, send_line_capped as the write) will drive it.
 """
 
+import pytest
+
 from voice_typing.editor_session import (
     ACK_TIMEOUT_S,
     MAX_UNSETTLED,
     AckOutcome,
     EnqueueOutcome,
     OfferQueue,
+    RevocationOrigin,
 )
 from voice_typing.session_recovery import NativeRecovery
 
@@ -87,11 +90,13 @@ def test_only_exact_ack_settles():
     assert q.begin_offer() is not None  # outstanding seq 1
     assert q.ack(applied(2)) is AckOutcome.REVOKED  # stale/future seq
     assert q.revoked and q.revocation_reason == "delivery_failed"
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT
 
     q2, _rec2, _clock2 = mk()
     q2.enqueue("one")
     assert q2.begin_offer() is not None
     assert q2.ack(applied(1, sid=OTHER_ID)) is AckOutcome.REVOKED  # foreign id
+    assert q2.revocation_origin == RevocationOrigin.QUEUE_FAULT
 
     q3, _rec3, _clock3 = mk()
     q3.enqueue("one")
@@ -105,6 +110,8 @@ def test_only_exact_ack_settles():
     q5.enqueue("one")
     assert q5.begin_offer() is not None
     assert q5.ack({"cmd": "applied", "id": SID}) is AckOutcome.REVOKED  # missing seq
+    for bad in (q3, q4, q5):  # malformed/stale ACKs are the queue faulting on ITSELF
+        assert bad.revocation_origin == RevocationOrigin.QUEUE_FAULT
 
 
 def test_duplicate_last_ack_is_harmless():
@@ -134,6 +141,7 @@ def test_deadline_revokes_timeout():
     assert q.revoked is False
     assert q.check_deadline(5.0) is True
     assert q.revoked is True and q.revocation_reason == "timeout"
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT  # the QUEUE-owned ACK deadline
     snap = rec.recover(SID)
     assert snap is not None and snap.final_count == 1 and snap.possibly_applied is True
 
@@ -146,6 +154,7 @@ def test_failed_write_revokes_unless_already_settled():
     assert q.begin_offer() is not None
     q.finish_offer(False)
     assert q.revoked is True and q.revocation_reason == "delivery_failed"
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT
 
     q2, _rec2, _clock2 = mk()
     q2.enqueue("one")
@@ -165,6 +174,7 @@ def test_overflow_retains_and_revokes():
     assert snap9 is not None and snap9.final_count == MAX_UNSETTLED
     assert q.enqueue("f9") is EnqueueOutcome.REVOKED  # capacity exceeded
     assert q.revocation_reason == "delivery_failed"
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT
     snap = rec.recover(SID)
     assert snap is not None and snap.final_count == 9  # the 9th retained for recovery
     assert snap.text.split(" ") == [f"f{i}" for i in range(1, 10)]  # texts intact
@@ -178,6 +188,7 @@ def test_oversize_and_invalid_text_revoke():
     q, rec, _clock = mk()
     assert q.enqueue("x" * 4097) is EnqueueOutcome.REVOKED
     assert q.revocation_reason == "delivery_failed"
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT
     snap = rec.recover(SID)
     assert snap is not None and snap.final_count == 1  # full text retained, untruncated
     assert snap.text == "x" * 4097
@@ -192,8 +203,10 @@ def test_revoke_is_sticky_and_close_blocks_enqueue():
     q, rec, _clock = mk()
     q.enqueue("a")
     assert q.revoke("cancelled") == "cancelled"
+    assert q.revocation_origin == RevocationOrigin.EXTERNAL  # lifecycle revoke → external
     assert q.revoke("timeout") is None  # first reason wins
     assert q.revocation_reason == "cancelled"
+    assert q.revocation_origin == RevocationOrigin.EXTERNAL  # origin sticky too
     assert q.enqueue("b") is EnqueueOutcome.REVOKED
     assert rec.counts()[1] == 2  # 'b' still retained for recovery
     assert q.begin_offer() is None  # sticky: no offers
@@ -221,3 +234,116 @@ def test_clear_pending_and_drain_pending():
     assert q.clear_pending() == 1
     assert q.drain_pending() is False
     assert rec.counts()[1] == 2  # recovery untouched by clear_pending ('b' + 'c' held)
+
+
+# ---------------------------------------------------------------------------
+# First-revocation provenance (P1.M1.T2.S1, BUG-002): revocation_origin — queue_fault vs
+# external — recorded atomically with the sticky reason; the two "timeout" paths become
+# distinguishable (ACK-deadline expiry = queue fault; lifecycle revoke("timeout") = external).
+# ---------------------------------------------------------------------------
+
+
+def test_fresh_queue_has_no_origin():
+    """A fresh queue carries no provenance: origin and reason are both None until the
+    first revocation lands (atomically, together)."""
+    q, _rec, _clock = mk()
+    assert q.revoked is False
+    assert q.revocation_reason is None
+    assert q.revocation_origin is None
+
+
+def test_ack_deadline_timeout_is_queue_fault():
+    """check_deadline's expiry (the queue's OWN ACK deadline) is a queue SELF-revocation:
+    ('timeout', queue_fault) — the pump may fail-fast on this one (BUG-002)."""
+    q, _rec, clock = mk()
+    q.enqueue("one")
+    assert q.begin_offer() is not None
+    clock.advance(ACK_TIMEOUT_S)
+    assert q.check_deadline() is True
+    assert (q.revocation_reason, q.revocation_origin) == (
+        "timeout",
+        RevocationOrigin.QUEUE_FAULT,
+    )
+    assert q.revocation_origin == "queue_fault"  # str-backed: S2 can compare literals
+
+
+def test_lifecycle_timeout_is_external():
+    """The pump lease loss calls revoke('timeout') — a LIFECYCLE caller: ('timeout',
+    external). Same reason string as the ACK deadline, distinguishable ONLY by origin —
+    exactly the BUG-002 ambiguity this closes. The settle-deadline "timeout"
+    (daemon.py:4103) is the same shape: the caller's timer deciding to end, not a fault."""
+    q, _rec, _clock = mk()
+    assert q.revoke("timeout") == "timeout"
+    assert (q.revocation_reason, q.revocation_origin) == ("timeout", RevocationOrigin.EXTERNAL)
+    assert q.revocation_origin == "external"
+
+
+def test_origin_is_sticky_first_wins():
+    """First-write-wins on BOTH fields: a queue-fault keeps queue_fault even when the
+    lifecycle revokes afterwards (arch precedence rule); an external revocation keeps
+    external even when later faults fire (they are inert on a revoked queue anyway)."""
+    q, _rec, clock = mk()  # fault first, then lifecycle revoke:
+    q.enqueue("one")
+    assert q.begin_offer() is not None
+    q.finish_offer(False)
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT
+    assert q.revoke("target_lost") is None  # sticky: later revoke changes nothing
+    assert q.revocation_reason == "delivery_failed"
+    assert q.revocation_origin == RevocationOrigin.QUEUE_FAULT  # NOT flipped to external
+
+    q2, _rec2, clock2 = mk()  # external first, then a fault attempt (sticky-inert on revoked):
+    q2.enqueue("one")
+    assert q2.begin_offer() is not None
+    assert q2.revoke("target_lost") == "target_lost"
+    clock2.advance(ACK_TIMEOUT_S)
+    # The deadline tick still REPORTS expiry (unchanged pre-existing semantics: the guard is
+    # outstanding+deadline, not revoked) — but the inner fault revoke is a sticky no-op:
+    assert q2.check_deadline() is True
+    assert q2.ack(applied(1)) is AckOutcome.IGNORED  # post-revoke ACK ignored
+    assert q2.revocation_reason == "target_lost"
+    assert q2.revocation_origin == RevocationOrigin.EXTERNAL  # NOT flipped to queue_fault
+
+
+def test_unknown_reason_raises_and_records_nothing():
+    """Validation precedes ANY state write: an unknown reason raises ValueError and leaves
+    revoked=False, reason=None, origin=None — a rejected call must not half-record provenance."""
+    q, _rec, _clock = mk()
+    with pytest.raises(ValueError):
+        q.revoke("bogus_reason")
+    assert q.revoked is False
+    assert q.revocation_reason is None
+    assert q.revocation_origin is None
+    # the queue remains fully usable afterwards:
+    q.enqueue("one")
+    assert q.begin_offer() is not None
+    assert q.ack(applied(1)) is AckOutcome.SETTLED
+
+
+def test_retained_finals_survive_revocation_of_both_origins():
+    """Retention semantics are origin-blind: retain-before-offer keeps the final across
+    queue_fault AND external revocations (mark-before-write: possibly_applied reflects only
+    whether the offer was ATTEMPTED — False for retained-only finals, True once offered);
+    post-revoke enqueue is retain-only, begin_offer is None, ack is IGNORED — unchanged."""
+    for reason in ("target_lost", "timeout"):  # external lifecycle codes
+        q, rec, clock = mk()
+        assert q.enqueue("in-flight words") is EnqueueOutcome.QUEUED
+        assert q.revoke(reason) == reason
+        snap = rec.recover(SID)
+        assert snap is not None and snap.final_count == 1
+        assert snap.possibly_applied is False  # retained only — never offered, never attempted
+        assert q.enqueue("late final") is EnqueueOutcome.REVOKED  # retained only
+        assert rec.counts()[1] == 2
+        assert q.begin_offer() is None
+        assert q.ack(applied(1)) is AckOutcome.IGNORED
+
+    # queue-fault origin retains identically — and the ATTEMPTED final keeps its
+    # possibly_applied uncertainty forever (a lost ACK ≈ an unapplied edit):
+    q2, rec2, clock2 = mk()
+    q2.enqueue("one")
+    assert q2.begin_offer() is not None
+    clock2.advance(ACK_TIMEOUT_S)
+    assert q2.check_deadline() is True  # ('timeout', queue_fault)
+    snap2 = rec2.recover(SID)
+    assert snap2 is not None and snap2.final_count == 1 and snap2.possibly_applied is True
+    assert q2.enqueue("late") is EnqueueOutcome.REVOKED
+    assert rec2.counts()[1] == 2

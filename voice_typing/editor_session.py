@@ -167,6 +167,27 @@ ACK_TIMEOUT_S: float = 5.0  # §4.8.1: offer ACK deadline (code constant, not co
 MAX_UNSETTLED: int = 8  # eight finals total INCLUDING the one outstanding
 
 
+class RevocationOrigin(str, enum.Enum):
+    """WHO revoked an OfferQueue — the first-revocation provenance, recorded atomically with
+    the sticky reason (P1.M1.T2.S1, BUG-002; INTERNAL contract only — never a wire field).
+
+    QUEUE_FAULT -> the queue revoked ITSELF: invalid/oversize enqueue, enqueue overflow, an
+        invalid offer event, a failed/uncertain write, a malformed/foreign/stale ACK, or the
+        queue-owned ACK deadline expiring (check_deadline). The screen state cannot be
+        trusted — the owner pump may fail-fast.
+    EXTERNAL -> a LIFECYCLE caller invoked revoke(reason): native_lost, native_cancel,
+        settle (including the settle deadline's "timeout" — the caller's timer deciding to
+        end, not a delivery fault), or the pump's external lease loss ("timeout").
+        Intentional — the session should keep DRAINING so in-flight words land in recovery.
+
+    The two "timeout" paths are distinguishable ONLY by this origin: check_deadline's
+    ACK-deadline expiry is queue_fault; revoke("timeout") is external.
+    """
+
+    QUEUE_FAULT = "queue_fault"
+    EXTERNAL = "external"
+
+
 class EnqueueOutcome(str, enum.Enum):
     """Result of OfferQueue.enqueue — QUEUED, REVOKED (retained if possible, sticky
     revoke), or CLOSED (the session ended; nothing retained)."""
@@ -262,6 +283,7 @@ class OfferQueue:
         self._last_ack = 0
         self._revoked = False
         self._reason: str | None = None
+        self._origin: RevocationOrigin | None = None
         self._closed = False
 
     # -- read-only state -----------------------------------------------------------
@@ -282,6 +304,24 @@ class OfferQueue:
     @property
     def revocation_reason(self) -> str | None:
         return self._reason
+
+    @property
+    def revocation_origin(self) -> RevocationOrigin | None:
+        """WHO made the FIRST revocation — None until any revocation, then sticky forever.
+
+        "queue_fault" = the queue revoked ITSELF (invalid/overflow enqueue, invalid offer
+        event, failed/uncertain write, invalid/stale ACK, ACK-deadline expiry);
+        "external" = a lifecycle caller called revoke(reason) (loss / cancel / settle /
+        the pump's external lease loss "timeout"). Recorded ATOMICALLY with the sticky
+        reason by the single writer _revoke(); later revokes never rewrite either — in
+        particular an existing queue_fault keeps its precedence even if native_lost calls
+        revoke() afterwards (P1.M1.T2.S2 restricts fail-fast to queue faults).
+
+        CALLER-LOCK / FIRST-WRITE RULE: OfferQueue is a lock-free leaf — every revoke path
+        runs under the CALLER's daemon _lock; the first revocation's reason+origin are
+        written together and win. Internal contract only: never a wire/protocol field.
+        """
+        return self._origin
 
     @property
     def last_ack_seq(self) -> int:
@@ -313,10 +353,10 @@ class OfferQueue:
         if self._revoked:
             return EnqueueOutcome.REVOKED  # sticky: retain-only from here on
         if invalid or not retained:
-            self.revoke("delivery_failed")
+            self._revoke_fault("delivery_failed")
             return EnqueueOutcome.REVOKED
         if len(self._pending) + (1 if self._outstanding is not None else 0) >= self._max_unsettled:
-            self.revoke("delivery_failed")  # retained above — recoverable, never dropped
+            self._revoke_fault("delivery_failed")  # retained above — recoverable, never dropped
             return EnqueueOutcome.REVOKED
         self._pending.append(_Item(seq, stripped))
         return EnqueueOutcome.QUEUED
@@ -339,7 +379,7 @@ class OfferQueue:
         try:
             validate_event(attempt.event())
         except ProtocolError:
-            self.revoke("delivery_failed")
+            self._revoke_fault("delivery_failed")
             return None
         self._outstanding = attempt
         self._deadline = attempt.deadline
@@ -351,7 +391,7 @@ class OfferQueue:
         verified ACK already settled the offer between begin and finish (the ACK wins;
         nothing to revoke)."""
         if not ok and self._outstanding is not None:
-            self.revoke("delivery_failed")
+            self._revoke_fault("delivery_failed")
 
     def ack(self, obj: object, now: float | None = None) -> AckOutcome:
         """Settle ONLY the exact ACK ({"cmd":"applied","id":sid,"seq":outstanding.seq}):
@@ -365,13 +405,13 @@ class OfferQueue:
         try:
             validate_request(obj)
         except ProtocolError:
-            self.revoke("delivery_failed")
+            self._revoke_fault("delivery_failed")
             return AckOutcome.REVOKED
         assert isinstance(obj, dict)  # validate_request guarantees a validated dict
         if obj["cmd"] != "applied":
             return AckOutcome.IGNORED
         if obj["id"] != self._sid:
-            self.revoke("delivery_failed")
+            self._revoke_fault("delivery_failed")
             return AckOutcome.REVOKED
         seq = obj["seq"]
         if self._outstanding is not None and seq == self._outstanding.seq:
@@ -382,7 +422,7 @@ class OfferQueue:
             return AckOutcome.SETTLED
         if seq == self._last_ack:
             return AckOutcome.DUPLICATE
-        self.revoke("delivery_failed")  # stale: settled-older, never-offered, or future
+        self._revoke_fault("delivery_failed")  # stale: settled-older, never-offered, or future
         return AckOutcome.REVOKED
 
     def check_deadline(self, now: float | None = None) -> bool:
@@ -391,11 +431,34 @@ class OfferQueue:
         caller owns the clock."""
         n = self._clock() if now is None else now
         if self._outstanding is not None and self._deadline is not None and n >= self._deadline:
-            self.revoke("timeout")
+            self._revoke_fault("timeout")  # the QUEUE-owned ACK deadline: a queue fault
             return True
         return False
 
     # -- teardown / wind-down (T4.S5) -----------------------------------------------
+
+    def _revoke(self, reason: str, origin: RevocationOrigin) -> str | None:
+        """THE single revocation writer (P1.M1.T2.S1): reason + origin land ATOMICALLY in
+        one call — a revoke can never carry a reason without provenance (the ambiguity
+        BUG-002 closes). Validated FIRST: an unknown reason raises ValueError BEFORE any
+        state write, so a rejected call leaves revoked=False and origin=None. Sticky,
+        first-write-wins: after the first revocation neither the reason nor the origin is
+        ever rewritten; later calls return None. Runs under the CALLER's daemon _lock
+        (the queue is a lock-free leaf)."""
+        if reason not in END_REASONS:
+            raise ValueError("unknown end reason")
+        if self._revoked:
+            return None
+        self._revoked = True
+        self._reason = reason
+        self._origin = origin
+        return reason
+
+    def _revoke_fault(self, reason: str) -> str | None:
+        """The QUEUE-FAULT revocation path — internal errors only (invalid/overflow enqueue,
+        invalid offer event, failed/uncertain write, invalid/stale ACK, ACK-deadline expiry).
+        Lifecycle callers use the public revoke() (origin EXTERNAL)."""
+        return self._revoke(reason, RevocationOrigin.QUEUE_FAULT)
 
     def revoke(self, reason: str) -> str | None:
         """REVOKE the queue — sticky, first reason wins (later calls return None). The
@@ -404,14 +467,13 @@ class OfferQueue:
         `reason` is an END_REASONS code ("timeout" | "delivery_failed" | "cancelled" | a loss
         reason). P1.M1.T4.S5 callers: native_cancel ("cancelled"), native_lost (the loss
         reason, BEFORE the drain), _native_settle_step_locked ("timeout" at the settle
-        deadline) — always under the daemon's _lock."""
-        if reason not in END_REASONS:
-            raise ValueError("unknown end reason")
-        if self._revoked:
-            return None
-        self._revoked = True
-        self._reason = reason
-        return reason
+        deadline) — always under the daemon's _lock.
+
+        Lifecycle callers (loss/cancel/settle/pump lease loss) record origin EXTERNAL —
+        including revoke("timeout"): the caller's timer deciding to end is intentional, not
+        a delivery fault. Only the queue's OWN internal errors (via _revoke_fault) record
+        QUEUE_FAULT — see revocation_origin()."""
+        return self._revoke(reason, RevocationOrigin.EXTERNAL)
 
     def clear_pending(self) -> int:
         """Drop the UNATTEMPTED pending finals (native_cancel / native_lost invalidate the
