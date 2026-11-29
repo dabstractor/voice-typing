@@ -1,0 +1,14 @@
+h1.0 Bug Fix Requirements
+ h2.0 Overview
+ h2.1 Critical Issues (Must Fix)
+  h3.0 Issue 1: Seeded native Start still fails closed (ended: load_failed) whenever the pre-caret seed exceeds the model prompt budget — i.e. for realistic editor content in both adapters
+ h2.2 Major Issues (Should Fix)
+  h3.1 Issue 1: Target loss / disconnect while an utterance is in flight ends the native session immediately — the in-flight words are NOT drained into recovery (ended: target_lost, recoverable:false; voicectl recover → not_found)
+ h2.3 Minor Issues (Nice to Fix)
+  h3.2 Issue 1: Daemon quit with an unacknowledged final reports ended{shutdown, recoverable:true} and the adapters tell the user to run voicectl recover <id> — but recovery is wiped at exit, so the hint can never succeed
+  h3.3 Issue 2: Config loader still accepts mistyped values that surface as runtime failures instead of load-time errors (feedback.state_file non-string; NaN/inf/negative floats; negative filter.min_chars)
+  h3.4 Issue 3: start-context returns its native-busy rejection in a different wire shape than every sibling arm command (no busy:true flag)
+ h2.4 Testing Summary
+ h2.5 Recommendations
+---
+para:19 list:2
