@@ -100,7 +100,17 @@ in your own configuration.
   --context-stdin <file>` arms dictation with the context seeded from stdin/a file instead
   of the focused editor — the CLI route for editors without an adapter (on the control
   socket this rides the `start-context` wire command; that name has deliberately no CLI
-  spelling).
+  spelling). Seed handling is bounded and fail-closed: the adapter/CLI reads at most the
+  newest 4 KiB before your caret, and the daemon trims that to the model's prompt budget
+  (223 tokens for `small.en`), keeping the NEWEST suffix without cutting mid-sentence; if
+  the seed cannot be proven to fit the budget, the start FAILS with `load_failed`
+  (`recoverable:false`) and nothing is armed — retry without context
+  (`send_context=false`, or omit `--context-stdin`). While a native editor session owns
+  the mic, EVERY start route — `start`, `start-block`, `start-stream`, `toggle`,
+  `toggle-block`, `toggle-stream`, `toggle-lite`, `cancel`, and the `start-context` wire
+  command — is rejected with the same native-busy envelope:
+  `{ok:false, listening:false, busy:true, error:"busy: a native editor session owns the
+  mic"}` (the context route adds `context_seeded:false`).
 - If the control socket stops responding, `systemctl --user stop voice-typing` bypasses it.
   This intentionally stops the service; run `systemctl --user start voice-typing` to resume.
 
@@ -112,13 +122,20 @@ the daemon seeds the session with the text before your caret, splices every acce
 at the live caret with a per-final undo boundary, and — if a splice cannot be VERIFIED —
 refuses to write and keeps the words recoverable via `voicectl recover`.
 
-In a native editor session the Stop semantics differ from the generic route above:
+In a native editor session the release semantics differ from the generic route above:
 **Stop** always drains — the daemon emits `finishing`, offers the in-flight final, and
 the adapter splices + ACKs it (one native undoable edit) before the session ends
-normally — regardless of `asr.graceful_stop`. **Cancel** and **target loss** apply
-nothing: the unconfirmed words stay recoverable with `voicectl recover <id>`, and loss
-notices are conditional on what the session actually inserted ("if the daemon still
-holds unconfirmed words…"), keyed to the session id.
+`stopped` — regardless of `asr.graceful_stop`. **Cancel** applies nothing and DISCARDS
+the in-flight utterance: it is not retained, nothing is recoverable, and the session
+ends `cancelled` (`recoverable:false`) — prior edits are untouched. **Target loss /
+disconnect** revokes delivery first, then drains the in-flight words RECOVERY-ONLY
+(nothing is inserted): the session ends `target_lost`/`disconnected` with
+`recoverable:true`, and `voicectl recover <id>` returns those words exactly. **Daemon
+shutdown** (quit or `systemctl --user stop`) during a session ends it
+`shutdown`/`recoverable:false` with NO recover hint: recovery was memory-only and is
+wiped at exit — unconfirmed words do NOT survive a restart; start again. End-of-session
+notices are daemon-authoritative (the `recoverable` flag + session id; they never claim
+what was or was not typed), keyed to the session id.
 
 - **`integrations/pi`** — the [Pi](https://github.com/earendil-works/pi) coding agent:
   an opt-in extension loaded with `pi -e integrations/pi/index.ts` (or `pi-bolt`;
@@ -372,8 +389,8 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `asr.auto_stop_idle_seconds` | `30.0` | auto-disarm (stop listening) after this many seconds with no recognized speech — partials reset the clock while you talk, so it only fires when you truly go silent (a forgotten hot-mic guard, not a mid-thought cut). `0` disables. Fires the normal `Recording Stopped` toast + a journal line. |
 | `asr.auto_unload_idle_seconds` | `1800.0` | after this many seconds DISARMED (models loaded, not listening), tear down the recorder to free VRAM (~0). The clock starts on disarm (manual stop, toggle-off, or the 30s auto-stop) and resets on any arm; time listening doesn't count. `0` disables (models then stay resident until `quit`). The next arm reloads (~1-3s). See [Model lifecycle & VRAM](#model-lifecycle--vram). |
 | `asr.device` | `"cuda"` | `"cuda"` or `"cpu"`. Auto-falls-back to `cpu` if no CUDA device is visible. |
-| `asr.compute_type` | `"float16"` | ctranslate2 compute type on the CUDA path. `"float16"` = Ampere+ native (~2x faster decode than float32 on large models). `"float32"` = for cards without usable fp16 (e.g. Maxwell 940MX). Always `"int8"` on the CPU path (config value ignored there). |
-| `asr.language` | `"en"` | ISO-639-1 code. |
+| `asr.compute_type` | `"float16"` | ctranslate2 compute type on the CUDA path: one of the CTranslate2 4.8.1 spellings (`default`, `auto`, `int8`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`, plus the `float` alias) — anything else is rejected at config load with `ValueError`. `"float16"` = Ampere+ native (~2x faster decode than float32 on large models). `"float32"` = for cards without usable fp16 (e.g. Maxwell 940MX). Always `"int8"` on the CPU path (config value ignored there). |
+| `asr.language` | `"en"` | a faster-whisper 1.2.1 language code (the full multilingual set, e.g. `en`, `de`, `yue` — broader than ISO-639-1) or `""` for auto-detection; anything else is rejected at config load with `ValueError`. |
 | `output.backend` | `"wtype"` | Legacy name for the system-wide keyboard injector: `"wtype"` (Wayland virtual keyboard), `"ydotool"` (uinput), or `"null"` (no typing). `wtype` can fall back to `ydotool`. Old `"tmux"` values load as `"ydotool"`; no tmux detection or paste. |
 | `output.append_space` | `true` | append one trailing space after each commit. |
 | `output.streaming` | `true` | type stabilized partials live + revise in place as the utterance grows. `false` = append-only finals (rollback hatch to the pre-Rev-2 typing behavior). |
@@ -419,7 +436,15 @@ got str`); the guarded keys include `asr.graceful_stop`, `output.append_space`,
 `feedback.hypr_notify`, and `feedback.notify_on_final` (the four that used to load
 silently). Numeric ranges are validated as well: `asr.post_speech_silence_duration` /
 `asr.lite_post_speech_silence_duration` must be finite and ≥ 0, and `audio.duck_volume_pct`
-must be an integer percentage 0..100.
+must be an integer percentage 0..100. The same load-time contract covers the remaining
+guarded fields: all five `[asr]` duration fields (the two above plus
+`realtime_processing_pause`, `auto_stop_idle_seconds`, `auto_unload_idle_seconds`) must be
+finite numbers ≥ 0 (`nan`/`inf`/negative rejected with `ValueError`, non-numbers with
+`TypeError`); `filter.min_chars` must be an int ≥ 0 (non-int → `TypeError`, negative →
+`ValueError`); `feedback.state_file` must be a string (`""` = resolved lazily from
+`$XDG_RUNTIME_DIR`); and the value-set fields `asr.compute_type` / `asr.language` accept
+only the spellings listed in the table above. Every rejection names the field, so a bad
+value fails fast at startup instead of crash-looping later.
 
 ## CPU-only mode
 
@@ -634,4 +659,33 @@ and is expected to pass CLEAN (291 passed / 0 failed as of 2026-11-28): the form
 lazy-separator expectations were all fixed (the named inventory is in `tests/G1_BASELINE.md`,
 closed by its dated 2026-11-28 note), so any FAILED name there is a new failure. Run one test file per call under
 GNU `timeout`, e.g. `timeout 300 .venv/bin/python -m pytest tests/test_daemon.py -q`; there is
-no ruff/mypy gate — pytest is the gate.
+no ruff/mypy gate — pytest is the gate. Never run bare `pytest` (full discovery collects the
+GPU/audio suites).
+
+### Hermetic CI and adapter suites
+
+`.github/workflows/native-editor-hermetic.yml` runs three REAL-stack legs hermetically on
+every PR/push (Linux, `timeout-minutes: 20`, concurrency-cancelled per ref; Python 3.12,
+Node v24.22.0, Neovim v0.12.6 pinned with a sha256-verified download; a fresh `uv venv`
+with ONLY `pytest`, `evdev`, and `tokenizers` at their `uv.lock` versions — no `uv sync`,
+no ASR stack, no GPU, mic, desktop, or model cache; a missing or mismatched tool FAILS the
+job — it can never skip-green). Every leg runs under `timeout -k 30s 300s` with
+`-p no:cacheprovider`, writes junit XML, and a final junit gate FAILS the job on any
+skipped test or a short pass count (expected: 3 + 1 + 1):
+
+```bash
+# leg 1 — raw tokenizer regression (real in-memory HF tokenizers; the over-budget seed fit):
+timeout -k 30s 300s .venv/bin/python -m pytest tests/test_prompt_engine.py -q -k raw_hf -p no:cacheprovider
+# leg 2 — the shipped Neovim Lua adapter over a real PTY vs the production ControlServer:
+VT_NVIM_PTY=1 timeout -k 30s 300s .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k neovim -p no:cacheprovider
+# leg 3 — the real Pi client over node:net (spawns integrations/pi/test/journey-driver.ts):
+VT_PI_NET=1 timeout -k 30s 300s .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k pi_net_client -p no:cacheprovider
+```
+
+The same three commands reproduce the CI legs locally from the repo root (the env flags
+are opt-in by design: unset, the journey tests skip). SCOPE: these journeys qualify the
+REAL clients (Neovim + the Pi net client) against the PRODUCTION `ControlServer` with a
+fake recorder host and a tripwire typing backend — they do NOT exercise a microphone,
+CUDA, models, or the full Pi/Pi-Bolt TUI; hardware qualification stays with the guarded
+E2E scripts. Adapter unit suites: `cd integrations/pi && timeout 180 npm test` and
+`timeout 150 sh integrations/neovim/tests/run.sh`.

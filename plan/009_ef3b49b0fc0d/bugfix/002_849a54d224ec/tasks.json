@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Native dictation bug-fix release",
-      "status": "Ready",
+      "status": "Complete",
       "description": "Fix the five reported defects without changing protocol v1, introducing generic fallback, or depending on mic, CUDA, or a desktop. Qualify both shipped clients against the production control socket before release.",
       "milestones": [
         {
@@ -247,7 +247,7 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Qualify the production stack and synchronize documentation",
-          "status": "Ready",
+          "status": "Complete",
           "description": "Make the real editor-client journeys a required hermetic CI check and reconcile the repository overview with the implemented release.",
           "tasks": [
             {
@@ -356,14 +356,14 @@
               "type": "Task",
               "id": "P1.M3.T3",
               "title": "Sync changeset-level documentation",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Reconcile the root overview only after the implementation and its directly touched docs are complete.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T3.S1",
                   "title": "Reconcile README release behavior and hermetic test guidance",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",
