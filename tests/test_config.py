@@ -1092,3 +1092,104 @@ def test_all_durations_have_no_upper_bound():
         auto_stop_idle_seconds=86400.0,
         auto_unload_idle_seconds=1e9,
     )
+
+
+# ---------------------------------------------------------------------------
+# asr.compute_type / asr.language enum validation (BUG-004 part 4 / P1.M2.T1.S3):
+# version-sourced static vocabularies — CTranslate2 4.8.1 compute types (docs +
+# the runtime parser alias `float`) and faster-whisper 1.2.1 _LANGUAGE_CODES
+# (verbatim, incl. `yue`) ∪ {""} for auto-detection. A typo is a valid str (it
+# passes the type guard above) that used to fail at FIRST ARM inside
+# faster-whisper/CTranslate2 — far from the config mistake. Reject at load with a
+# field-named ValueError (TYPE correct, VALUE not — the asr.device precedent),
+# AFTER the TypeError guards. No trimming, no case-folding, no `auto` language
+# alias: "" is the only auto-detection spelling (prompt_engine forwards
+# `language or None`).
+# ---------------------------------------------------------------------------
+
+
+def test_compute_type_valid_spellings_load():
+    """All 11 CTranslate2 4.8.1 compute-type spellings load, incl. the docs-omitted
+    runtime parser alias `float`."""
+    for good in (
+        "default",
+        "auto",
+        "int8",
+        "int8_float32",
+        "int8_float16",
+        "int8_bfloat16",
+        "int16",
+        "float16",
+        "float32",
+        "bfloat16",
+        "float",
+    ):
+        cfg = VoiceTypingConfig.from_toml({"asr": {"compute_type": good}})
+        assert cfg.asr.compute_type == good
+
+
+def test_compute_type_invalid_values_rejected():
+    """A mistyped/unknown compute_type is rejected at load with a ValueError naming
+    [asr] compute_type (bounded hint — a few examples, not the whole list). No
+    trimming, no case-folding."""
+    for bad in ("float8", "zzz", "float16 ", "Float16", "fp16", ""):
+        with pytest.raises(ValueError, match=r"\[asr\] compute_type"):
+            VoiceTypingConfig.from_toml({"asr": {"compute_type": bad}})
+
+
+def test_language_valid_codes_load():
+    """faster-whisper 1.2.1 language codes load (incl. `yue`, which ISO-639-1-only
+    lists omit); "" is valid = auto-detection and round-trips verbatim."""
+    for good in ("en", "yue", "de", "af", "zh", ""):
+        cfg = VoiceTypingConfig.from_toml({"asr": {"language": good}})
+        assert cfg.asr.language == good
+
+
+def test_language_invalid_values_rejected():
+    """A non-code language value is rejected at load with a ValueError naming
+    [asr] language. No `auto` alias, no trimming, no case-folding."""
+    for bad in ("zzz", "auto", "EN", " en", "english"):
+        with pytest.raises(ValueError, match=r"\[asr\] language"):
+            VoiceTypingConfig.from_toml({"asr": {"language": bad}})
+
+
+def test_enum_value_errors_cite_source_versions():
+    """The bounded hints name the source versions (CTranslate2 4.8.1 /
+    faster-whisper 1.2.1) so an operator knows which vocabulary applies."""
+    with pytest.raises(ValueError, match=r"CTranslate2 4\.8\.1"):
+        VoiceTypingConfig.from_toml({"asr": {"compute_type": "float8"}})
+    with pytest.raises(ValueError, match=r"faster-whisper 1\.2\.1"):
+        VoiceTypingConfig.from_toml({"asr": {"language": "zzz"}})
+
+
+def test_type_errors_still_precede_enum_value_errors():
+    """(c) ORDER: a non-str value for either field still raises the existing
+    TypeError (the type guard loop) — never the new ValueError."""
+    with pytest.raises(TypeError, match="compute_type"):
+        VoiceTypingConfig.from_toml({"asr": {"compute_type": 123}})
+    with pytest.raises(TypeError, match="language"):
+        VoiceTypingConfig.from_toml({"asr": {"language": None}})
+
+
+def test_config_validation_imports_no_asr_packages(monkeypatch):
+    """CRITICAL #4: load-time validation uses STATIC tables — faster_whisper /
+    ctranslate2 must never be imported to discover vocabulary (valid AND
+    invalid loads both stay import-pure)."""
+    import sys
+
+    for bad in ({"compute_type": "float8"}, {"language": "zzz"}, {"compute_type": "float16"}):
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        try:
+            VoiceTypingConfig.from_toml({"asr": dict(bad)})
+        except ValueError:
+            pass  # the rejection path must stay import-pure too
+    assert "faster_whisper" not in sys.modules
+    assert "ctranslate2" not in sys.modules
+
+
+def test_shipped_config_toml_passes_enum_validation():
+    """(d) PARITY: the repo's shipped config.toml (en + float16) loads unchanged
+    under the new guards."""
+    cfg = VoiceTypingConfig.from_toml_file(cfgmod._repo_config_path())
+    assert cfg.asr.language == "en"
+    assert cfg.asr.compute_type == "float16"

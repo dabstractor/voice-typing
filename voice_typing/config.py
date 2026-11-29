@@ -47,6 +47,45 @@ from typing import Any, Mapping
 # Sub-config dataclasses (PRD §4.5 — defaults mirror config.toml EXACTLY)
 # ---------------------------------------------------------------------------
 
+# BUG-004 part 4 (P1.M2.T1.S3): version-sourced static vocabularies for the two
+# free-form [asr] enums. PURE tables — no faster_whisper/ctranslate2 import, no
+# network/model/device probing at config load (test-pinned via sys.modules).
+# BUMP BOTH TABLES when uv.lock bumps the pins (the versions are cited below).
+_CT2_COMPUTE_TYPES: frozenset[str] = frozenset(
+    {
+        # CTranslate2 4.8.1 docs/quantization.md ("Quantize a model" table):
+        "default",
+        "auto",
+        "int8",
+        "int8_float32",
+        "int8_float16",
+        "int8_bfloat16",
+        "int16",
+        "float16",
+        "float32",
+        "bfloat16",
+        # + the runtime parser alias `float` — accepted by str_to_compute_type in
+        # CTranslate2 4.8.1 src/types.cc but OMITTED by the docs.
+        "float",
+    }
+)
+_FW_LANGUAGE_CODES: frozenset[str] = frozenset(
+    {
+        # faster-whisper 1.2.1 faster_whisper/tokenizer.py `_LANGUAGE_CODES`, copied
+        # VERBATIM (the multilingual set — NOT ISO-639-1-only; `yue` is here).
+        "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo",
+        "br", "bs", "ca", "cs", "cy", "da", "de", "el", "en", "es",
+        "et", "eu", "fa", "fi", "fo", "fr", "gl", "gu", "ha", "haw",
+        "he", "hi", "hr", "ht", "hu", "hy", "id", "is", "it", "ja",
+        "jw", "ka", "kk", "km", "kn", "ko", "la", "lb", "ln", "lo",
+        "lt", "lv", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "mt",
+        "my", "ne", "nl", "nn", "no", "oc", "pa", "pl", "ps", "pt",
+        "ro", "ru", "sa", "sd", "si", "sk", "sl", "sn", "so", "sq",
+        "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl",
+        "tr", "tt", "uk", "ur", "uz", "vi", "yi", "yo", "zh", "yue",
+    }
+)
+
 @dataclass
 class AsrConfig:
     """[asr] — ASR model + device settings. `device` may be overridden by cuda_check."""
@@ -54,9 +93,15 @@ class AsrConfig:
     lite_model: str = "small.en"            # Rev 2 single-mode: THE model — loads once and is
                                           # used for both partials + finals (the old two-model
                                           # pair is gone; PRD §4.2quater collapse)
-    language: str = "en"
+    language: str = "en"  # faster-whisper 1.2.1 language code (see _FW_LANGUAGE_CODES —
+                          # the multilingual set incl. `yue`) or "" for auto-detection
+                          # (prompt_engine forwards `language or None`). Load-time validated:
+                          # anything else raises a field-named ValueError (BUG-004 part 4).
     device: str = "cuda"  # "cuda" | "cpu" (daemon may override via cuda_check at startup)
-    compute_type: str = "float16"  # ctranslate2 compute type on the CUDA path. "float16" =
+    compute_type: str = "float16"  # ctranslate2 compute type on the CUDA path — one of
+                                   # _CT2_COMPUTE_TYPES (CTranslate2 4.8.1 docs set + the
+                                   # `float` parser alias); load-time validated (BUG-004
+                                   # part 4). "float16" =
                                    # Ampere+ native (~2x faster decode than float32 — the
                                    # measured difference between usable and laggy live partials
                                    # on large models). "float32" = legacy cards without usable
@@ -172,6 +217,28 @@ class AsrConfig:
         if self.device not in ("cuda", "cpu"):
             raise ValueError(
                 f'[asr] device must be "cuda" or "cpu", got {self.device!r}'
+            )
+        # BUG-004 part 4 (P1.M2.T1.S3): VALUE validation for the two free-form [asr]
+        # enums — LAST in __post_init__ (after the device check, after both TypeError
+        # guards: the TYPE is correct by here, so these are pure VALUE errors). A typo
+        # such as compute_type="float8" or language="zzz" used to sail through and fail
+        # at FIRST ARM inside faster-whisper/CTranslate2 — far from the config mistake.
+        # Vocabulary comes from the STATIC version-pinned tables above (never an eager
+        # ASR import, network, device, or model-capability probe). No trimming, no
+        # case-folding, no aliases: "" is the ONLY auto-detection spelling for language
+        # (prompt_engine forwards `language or None`); "auto" as a language is REJECTED.
+        # Model-name/language combinations and hardware capability stay out of scope
+        # (cuda_check's CPU int8 fallback is untouched — compute_type is only consulted
+        # on the CUDA path).
+        if self.compute_type not in _CT2_COMPUTE_TYPES:
+            raise ValueError(
+                f"[asr] compute_type must be a CTranslate2 4.8.1 compute type "
+                f"(e.g. float16, int8, auto, float), got {self.compute_type!r}"
+            )
+        if self.language != "" and self.language not in _FW_LANGUAGE_CODES:
+            raise ValueError(
+                f"[asr] language must be a faster-whisper 1.2.1 language code "
+                f"(e.g. en, de, yue) or \"\" for auto-detection, got {self.language!r}"
             )
 
 
