@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Native dictation bug-fix release",
-      "status": "Planned",
+      "status": "Ready",
       "description": "Fix the five reported defects without changing protocol v1, introducing generic fallback, or depending on mic, CUDA, or a desktop. Qualify both shipped clients against the production control socket before release.",
       "milestones": [
         {
@@ -247,14 +247,14 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Qualify the production stack and synchronize documentation",
-          "status": "Planned",
+          "status": "Ready",
           "description": "Make the real editor-client journeys a required hermetic CI check and reconcile the repository overview with the implemented release.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Exercise both shipped clients against the production socket",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Add a shared deterministic test seam and two real-client journeys that cover startup, verified delivery and stop/cancel/loss semantics.",
               "subtasks": [
                 {
@@ -301,7 +301,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S3",
                   "title": "Drive the real Pi client and net transport against the daemon",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S1",
@@ -324,14 +324,14 @@
               "type": "Task",
               "id": "P1.M3.T2",
               "title": "Make the hermetic journeys run in CI",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Provide repeatable Linux CI coverage with pinned tool versions, enforced bounds, and no skipped editor in CI.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T2.S1",
                   "title": "Add the pinned Linux native-editor workflow",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",
@@ -356,14 +356,14 @@
               "type": "Task",
               "id": "P1.M3.T3",
               "title": "Sync changeset-level documentation",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Reconcile the root overview only after the implementation and its directly touched docs are complete.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T3.S1",
                   "title": "Reconcile README release behavior and hermetic test guidance",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",

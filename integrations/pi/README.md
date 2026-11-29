@@ -383,6 +383,10 @@ timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --
 timeout 240 env PI_WRAPPER_SMOKE=1 .venv/bin/python tests/pi_wrapper_smoke.py --bin pi-bolt
 ```
 
+> The production-stack journey (`node test/journey-driver.ts`, driven by
+> `tests/test_native_editor_journeys.py`) is documented under [Tests](#tests) — it is
+> the only Pi suite that talks to the real daemon.
+
 NOTE for `npm install`: the `@earendil-works/*` peers resolve to the globally installed Pi
 via `node_modules/@earendil-works/*` symlinks (npm normalizes them to relative links on
 install). If the links are missing, recreate:
@@ -506,6 +510,42 @@ timeout 180 npm test            # shared vectors + client laws + wrapper (BUG-00
 timeout 120 npx tsc --noEmit -p .   # the type gate
 timeout 120 bash test/install_smoke.sh   # the install/uninstall matrix (tmp HOME; no fixed paths)
 ```
+
+### Production-net-client journey (P1.M3.T1.S3 — real `session.ts` + `node:net`, production daemon)
+
+The `npm test` suites above are **fake-peer** suites: `FakeTransport` + `FakeClock` behind
+`setVoiceIoForTest`. The real-TUI Pi/Pi-Bolt PTY suites (`tests/pi_t10c_pty.py` with its
+scripted peer `tests/pi_t10c_fake_daemon.mjs`, and `tests/pi_wrapper_smoke.py`) qualify the
+editor binaries. The case below is a third class — **opt-in locally**:
+
+```sh
+VT_PI_NET=1 timeout 300 .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k pi_net_client
+```
+
+- **Real:** `runVoiceAction` and the session callbacks (`session.ts`), `NativeSessionClient`,
+  the `node:net` transport (`connectNativeSocket`), the `TargetGuard`, `applySplice`, real
+  timers (ping/pong, 5 s ACK deadline), the canonical `$XDG_RUNTIME_DIR/voice-typing/control.sock`
+  resolved by `xdgControlSocketPath()`, the **production** `VoiceTypingDaemon` + `ControlServer`
+  (`tests/native_editor_harness.py`), and the real tokenizer for one over-budget seed prime.
+  Driver: `test/journey-driver.ts` (Node **24.22.0**, type stripping; not in `npm test`).
+- **Controlled:** the editor object (a `MockEditor` subclass behind the `SpliceEditor` surface
+  and the guard's observation hooks — not Pi's editor component), the notification sink,
+  ASR/audio/desktop/typing (the fixture's fakes and tripwires). `setVoiceIoForTest` is never
+  called; `index.ts`/`editor.ts` are never imported.
+- **Proves:** seeded Start → `listening — context seeded`; a byte-exact Unicode final spliced
+  at the caret with a verified ACK on the wire; **Stop** with an utterance in flight delivers
+  the drained final and ends `stopped`; **Cancel** discards it (`editor-recover` → `not_found`);
+  a user-style draft mutation observed by the **real guard** ends `target_lost` with ONE
+  warning naming `voicectl recover <id>`, nothing inserted, and `editor-recover` returning the
+  exact drain words — with zero generic typing/desktop calls.
+- **Skips** (never fails) when `VT_PI_NET` is unset or `node` is absent; CI makes it mandatory
+  and asserts the Node pin. Bounds: JSON-lines IPC with 64 KiB line cap and bounded queues,
+  10 s per request, 60 s journey deadline and driver watchdog → SIGKILL of the process group,
+  teardown on every path.
+- **Limits:** finals arrive through the fixture's production `on_final` relay (no microphone);
+  this qualifies the Pi **client** against the daemon — it does **not** replace `npm test`,
+  the Pi/Pi-Bolt TUI PTY suites, or the EOF/protocol-fault/shutdown coverage in
+  `tests/test_native_socket.py`.
 
 ## Target pinning, context opt-out and target-loss triggers (P1.M2.T1.S3)
 

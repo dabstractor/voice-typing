@@ -174,6 +174,7 @@ Store the PRP and documentation at the path specified in your instructions.
 
 ### NEVER MODIFY:
 - The resolved PRD — `PRD.md` plus every companion doc below (READ-ONLY, owned by humans; the pipeline hashes all of it):
+  - `PRD.md` — PRD component (READ-ONLY, owned by humans; part of the resolved PRD)
 
 - `**/tasks.json` - Any tasks.json file anywhere (owned by orchestrator)
 - `**/prd_snapshot.md` - Any PRD snapshots (owned by orchestrator)
@@ -290,7 +291,7 @@ _Before writing this PRP, validate: "If someone knew nothing about this codebase
   pattern: [Brief description of what pattern to extract]
   gotcha: [Known constraints or limitations to avoid]
 
-- docfile: [plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/ai_docs/domain_specific.md]
+- docfile: [plan/009_ef3b49b0fc0d/ai_docs/domain_specific.md]
   why: [Custom documentation for complex library/integration patterns]
   section: [Specific section if document is large]
 ```
