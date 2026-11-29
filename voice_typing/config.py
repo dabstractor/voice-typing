@@ -94,6 +94,13 @@ class AsrConfig:
         models load, before systemd loops), mirroring the existing unknown-key rejection (also
         TypeError). bool is rejected even for numeric fields: bool is an int subclass in Python but
         is not a valid config value here.
+
+        BUG-004 / P1.M2.T1.S2 — the uniform duration contract: ALL FIVE durations take an int or
+        float (bool excluded), FINITE and NONNEGATIVE, with NO upper bound; zero is valid (0
+        disables the idle clocks). Wrong type → field-named TypeError (the loop above); bad value
+        → field-named ValueError (the loop below). Finiteness is INT-AWARE — an int is finite by
+        definition, so a very large TOML integer loads (never math.isfinite on an int, which would
+        raise OverflowError).
         """
         # Numeric fields: accept int or float, reject bool (int subclass) + everything else.
         for _name in (
@@ -109,15 +116,25 @@ class AsrConfig:
                     f"[asr] {_name} expects a number (int or float), "
                     f"got {type(_v).__name__}: {_v!r}"
                 )
-        # Duration RANGE validation (bugfix Issue 2 / BUG-007, P1.M2.T2.S2): the two post-speech
-        # silence durations are SECONDS fed to the recorder's endpointer. A correct TYPE with an
-        # invalid VALUE (negative, or inf/nan from a computed config) would poison the VAD far
-        # from the config mistake. ValueError (TYPE is correct, VALUE is not — the asr.device
-        # precedent). NO upper bound (an intentionally long gate is legitimate); zero is valid.
-        # The lite duration is the active endpointer; the legacy value stays loadable + validated.
-        for _name in ("post_speech_silence_duration", "lite_post_speech_silence_duration"):
+        # Duration RANGE validation (BUG-004 / P1.M2.T1.S2 — consolidates BUG-007's two-field guard):
+        # ALL FIVE durations are SECONDS fed deep into the runtime (the endpointer, RealtimeSTT's
+        # processing pause, the idle clocks). A correct TYPE with an invalid VALUE is poisonous far
+        # from the config mistake: nan makes every idle comparison false-y (_maybe_auto_stop disarms
+        # on its first tick), a negative pause goes to RealtimeSTT's sleep, inf never fires.
+        # ValueError (TYPE is correct, VALUE is not — the asr.device precedent). NO upper bound (an
+        # intentionally long gate/idle is legitimate); zero is valid (0 disables the idle clocks).
+        # INT-AWARE finiteness: an int is finite BY DEFINITION — calling math.isfinite on a very
+        # large TOML integer would raise OverflowError (int too large to convert to float), so
+        # isfinite runs ONLY on floats. The type loop above guarantees int|float with bool excluded.
+        for _name in (
+            "post_speech_silence_duration",
+            "lite_post_speech_silence_duration",
+            "realtime_processing_pause",
+            "auto_stop_idle_seconds",
+            "auto_unload_idle_seconds",
+        ):
             _v = getattr(self, _name)
-            if not math.isfinite(_v) or _v < 0:
+            if (isinstance(_v, float) and not math.isfinite(_v)) or _v < 0:
                 raise ValueError(
                     f"[asr] {_name} must be a finite nonnegative number of seconds, got {_v!r}"
                 )

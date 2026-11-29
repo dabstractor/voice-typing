@@ -937,18 +937,24 @@ def test_defaults_unchanged_by_range_validation():
 
 
 def test_disabled_sentinels_untouched():
-    """auto_stop_idle_seconds=0 / auto_unload_idle_seconds=0 ('disabled') still load;
-    a negative auto-stop is NOT newly rejected (out of scope — documented boundary)."""
+    """auto_stop_idle_seconds=0 / auto_unload_idle_seconds=0 ('disabled') still load. A NEGATIVE
+    auto-stop is now rejected: BUG-004 (P1.M2.T1.S2) consolidated the five-duration range guard
+    — this test previously pinned the old 'no check' boundary; the boundary moved with the PRD
+    (a typo'd -1 must surface loudly at load, not as a runtime failure)."""
     AsrConfig(auto_stop_idle_seconds=0, auto_unload_idle_seconds=0)
-    AsrConfig(auto_stop_idle_seconds=-1)  # no new check — the PRD scoped it out
+    with pytest.raises(ValueError, match="auto_stop_idle_seconds"):
+        AsrConfig(auto_stop_idle_seconds=-1)
 
 
 def test_realtime_processing_pause_still_typed_not_ranged():
-    """realtime_processing_pause keeps its type guard only (S2's cadence constant is a
-    code-level override; no new range rule lands on it here)."""
+    """realtime_processing_pause keeps its type guard, and since BUG-004 (P1.M2.T1.S2) it ALSO
+    carries the uniform five-duration range guard (finite, >= 0 — the earlier task's 'no range
+    rule here' boundary moved when the consolidation landed; the TYPE check is unchanged)."""
     AsrConfig(realtime_processing_pause=0.15)
     with pytest.raises(TypeError, match="realtime_processing_pause"):
         AsrConfig(realtime_processing_pause="0.15")
+    with pytest.raises(ValueError, match="realtime_processing_pause"):
+        AsrConfig(realtime_processing_pause=-0.15)
 
 
 # ---------------------------------------------------------------------------
@@ -1007,3 +1013,82 @@ def test_state_file_and_min_chars_repro_through_toml_file(tmp_path):
         _load("[filter]\nmin_chars = -1\n")
     ok = _load('[feedback]\nstate_file = ""\n[filter]\nmin_chars = 0\n')
     assert ok.feedback.state_file == "" and ok.filter.min_chars == 0
+
+
+# --- BUG-004 (P1.M2.T1.S2): ALL five ASR durations are finite nonnegative ----------------------
+# The two post-speech silence fields were already guarded (BUG-007); the three cadence/idle
+# fields were not — realtime_processing_pause = -0.15 / auto_stop_idle_seconds = nan /
+# auto_unload_idle_seconds = inf all LOADED and failed at runtime (nan makes every idle
+# comparison false-y → immediate auto-stop). One uniform contract: int or float (bool excluded
+# — the type loop above), FINITE and NONNEGATIVE, no upper bound; zero is valid (0 disables the
+# idle clocks). Finiteness is INT-AWARE: an int is finite by definition, so a very large TOML
+# integer must load (math.isfinite(10**400) would raise OverflowError).
+
+_ALL_DURATIONS = (
+    "post_speech_silence_duration",
+    "lite_post_speech_silence_duration",
+    "realtime_processing_pause",
+    "auto_stop_idle_seconds",
+    "auto_unload_idle_seconds",
+)
+
+
+@pytest.mark.parametrize("key", _ALL_DURATIONS)
+@pytest.mark.parametrize("bad", [-0.5, -1, float("inf"), float("-inf"), float("nan")])
+def test_all_durations_reject_negative_inf_nan(key, bad):
+    """A correct TYPE with a bad VALUE → field-named ValueError, direct AND from_toml (BUG-004 item 2)."""
+    with pytest.raises(ValueError, match=key):
+        AsrConfig(**{key: bad})
+    with pytest.raises(ValueError, match=key):
+        VoiceTypingConfig.from_toml({"asr": {key: bad}})
+
+
+@pytest.mark.parametrize("key", _ALL_DURATIONS)
+@pytest.mark.parametrize("literal", ["nan", "inf", "-inf", "-0.5"])
+def test_all_durations_reject_through_real_toml_file(tmp_path, key, literal):
+    """The ACTUAL from_toml_file boundary: TOML-native nan/inf/-inf and a negative literal are rejected."""
+    p = tmp_path / "c.toml"
+    p.write_text(f"[asr]\n{key} = {literal}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        VoiceTypingConfig.from_toml_file(p)
+
+
+@pytest.mark.parametrize("key", _ALL_DURATIONS)
+def test_duration_type_guard_precedes_range(key):
+    """bool/str (and None, direct only) raise the EXISTING field-named TypeError — never reach the range check."""
+    for bad in (True, "thirty", None):
+        with pytest.raises(TypeError, match=key):
+            AsrConfig(**{key: bad})
+    for bad in (True, "thirty"):  # None is not a TOML value
+        with pytest.raises(TypeError, match=key):
+            VoiceTypingConfig.from_toml({"asr": {key: bad}})
+
+
+@pytest.mark.parametrize("key", _ALL_DURATIONS)
+def test_all_durations_accept_zero_positive_int_and_float(key):
+    """0 (idle-disable), 0.0, 1, 2.5, 3600, 1800.0 load; int values stay int (never coerced)."""
+    for good in (0, 0.0, 1, 2.5, 3600, 1800.0):
+        asr = AsrConfig(**{key: good})
+        assert getattr(asr, key) == good and type(getattr(asr, key)) is type(good)
+    assert VoiceTypingConfig.from_toml({"asr": {key: 0}}).asr.__dict__[key] == 0  # zero-disable kept
+
+
+def test_duration_very_large_int_loads_without_overflow_error(tmp_path):
+    """architecture/prompt_and_config.md: 'Very large int conversion should not leak an unexpected
+    OverflowError' — an int is finite BY DEFINITION; math.isfinite(10**400) would raise OverflowError."""
+    huge = 10 ** 400
+    assert AsrConfig(auto_unload_idle_seconds=huge).auto_unload_idle_seconds == huge  # direct
+    p = tmp_path / "c.toml"
+    p.write_text(f"[asr]\nauto_unload_idle_seconds = {huge}\n", encoding="utf-8")  # real TOML integer
+    assert VoiceTypingConfig.from_toml_file(p).asr.auto_unload_idle_seconds == huge
+
+
+def test_all_durations_have_no_upper_bound():
+    """An intentionally long gate/idle is legitimate — only finiteness + nonnegativity are checked."""
+    AsrConfig(
+        post_speech_silence_duration=3600.0,
+        lite_post_speech_silence_duration=7200,
+        realtime_processing_pause=10.0,
+        auto_stop_idle_seconds=86400.0,
+        auto_unload_idle_seconds=1e9,
+    )
