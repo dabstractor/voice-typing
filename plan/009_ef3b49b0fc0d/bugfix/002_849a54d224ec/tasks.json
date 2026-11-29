@@ -11,7 +11,7 @@
           "type": "Milestone",
           "id": "P1.M1",
           "title": "Reliable seeded starts and native termination",
-          "status": "Planned",
+          "status": "Ready",
           "description": "Fit realistic seeds, recover a fenced in-flight final after target loss, and report only recovery the daemon can actually provide.",
           "tasks": [
             {
@@ -107,14 +107,14 @@
               "type": "Task",
               "id": "P1.M1.T4",
               "title": "Surface truthful loss and shutdown notices in both editors",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Show users when to restart or recover while distinguishing authoritative daemon ends from uncertain local transport loss.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T4.S1",
                   "title": "Use daemon-authoritative recovery in Neovim warnings",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T2.S2",
@@ -134,7 +134,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T4.S2",
                   "title": "Give Pi reason-specific terminal warnings",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T2.S2",
@@ -172,7 +172,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "Validate state-file type and minimum character range",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "RESEARCH: Read plan/009_ef3b49b0fc0d/bugfix/002_849a54d224ec/architecture/prompt_and_config.md; __post_init__ runs through both direct construction and VoiceTypingConfig.from_toml_file().\nINPUT: voice_typing/config.py FeedbackConfig.state_file/resolved_state_file() and FilterConfig.min_chars.\nLOGIC: Reject non-string state_file values (including falsey booleans/arrays/numbers) with a field-named TypeError. Keep empty-string lazy XDG resolution and nonempty string paths unchanged. Reject negative min_chars with field-named ValueError after the existing non-bool int guard; zero remains valid. Exercise invalid TOML and valid controls in tests/test_config.py; preserve tests/test_config_repo_default.py.\nMOCKING: pytest tmp_path and monkeypatched XDG env only; no Feedback writer or live desktop.\nOUTPUT: Existing loaded config types with early errors and unchanged lazy resolved_state_file() for valid inputs.\nDOCS: [Mode A] Update config.toml state_file/min_chars inline comments and FeedbackConfig/FilterConfig validation docstrings.",

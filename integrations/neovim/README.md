@@ -161,7 +161,9 @@ manual edit incl. undo/redo/history completion (`changedtick` inequality is THE 
 undo still moves it; a restored-text edit reports `edit_and_return` but is equally a
 loss), mode change / InsertLeave (`mode_change`; entering visual reports `selection`),
 window or buffer switch / buffer unload (`replaced` — after `bdelete!` `is_valid` stays
-true while `is_loaded` goes false, so liveness pairs BOTH), editor exit (`shutdown`).
+true while `is_loaded` goes false, so liveness pairs BOTH), editor exit (`shutdown`). A
+daemon `ended{target_lost, …}` is NEVER silent — the controller warns even when nothing is
+recoverable.
 
 Revocation is IDEMPOTENT and STICKY: mark dead → clear the checkpoint → detach the hooks
 (attach callbacks return `true` — `nvim_buf_detach` does not exist; `on_changedtick`
@@ -200,10 +202,37 @@ guard's own observers take the same path) — one terminal frame per generation,
 guard-initiated revoke is a no-op. Release is `guard:detach()` (never `revoke`, which writes a lost
 frame), exactly once on `ended` / loss / error / `close()`. Statusline callbacks, the controller's
 handlers and user `callbacks` (`on_start`/`on_end`/`on_loss`/`on_error`/`on_refused`) are fanned out
-explicitly per callback — never `tbl_extend`ed. Warnings are conditional (a `voicectl recover <id>`
-hint only when an offer was seen; never the transcript). No fallback, retry or resume: a second
+explicitly per callback — never `tbl_extend`ed. Warnings follow the daemon's authoritative
+`ended` frame: `target_lost` always warns ("draft or caret changed. Start again here.") and
+appends `voicectl recover <id>` when the daemon reports `recoverable:true` — even with zero
+offers (the drain-after-loss final goes straight to recovery); `shutdown` shows a separate
+notice with no recovery command and no claim that words were definitely unapplied; only the
+transport-local `on_loss` path keeps an offer-conditional hint (uncertainty, not a retention
+claim). Never the transcript. No fallback, retry or resume: a second
 `start()` on a live generation refuses. The public `setup()`/`:VoiceTyping`/`<Plug>` surface is the
 next task (P1.M3.T2.S2) — `actions.new()` is internal until then.
+
+#### Authoritative end & shutdown warnings (P1.M1.T4.S1)
+
+On the daemon's authoritative `ended` frame the controller warns from the frame, never from
+local offer bookkeeping (after a target loss the in-flight final is drained straight into
+recovery, so the first recovery-only final arrives with ZERO offers):
+
+- `target_lost`, `recoverable:true` — ONE warning: "voice-typing: dictation stopped — draft or
+  caret changed. Start again here. Unconfirmed text: `voicectl recover <id>`".
+- `target_lost`, `recoverable:false` — ONE warning: "voice-typing: dictation stopped — draft or
+  caret changed. Start again here." (target loss is never silent).
+- `shutdown` (either flag) — ONE notice: "voice-typing: dictation stopped — the voice-typing
+  daemon shut down. Start the daemon and start dictation again. Unconfirmed text is not
+  recoverable; it may or may not have been typed." — no recovery command, and no claim that
+  the words were definitely unapplied.
+- any other reason with `recoverable:true` — the recovery hint; `recoverable:false` — silent
+  (a clean end).
+
+Exactly one warning per generation (a duplicate terminal frame changes nothing). The
+transport-local `on_loss` path is unchanged: an offer-conditional hint only — uncertainty,
+never a retention claim. Callback shapes are unchanged (`on_end(reason, recoverable)`,
+`on_loss(reason)`).
 
 ## Splice verification — one byte-exact, undoable final (P1.M2.T2.S3)
 
@@ -257,7 +286,8 @@ feedkeys/paste, no `:write`, no Pi temp-file access, no target switch. READ-BACK
 THE ONLY TRUTH: a thrown `set_text` whose read-back exactly matches is `applied`; a
 successful call whose read-back differs is `uncertain` (the tick must have advanced
 by exactly 1 — anything else means a concurrent edit). Text stays as it is; recovery
-is the daemon's: `voicectl recover <id>`.
+is the daemon's: `voicectl recover <id>`. The controller surfaces that command from the
+daemon's end frame — not from local bookkeeping — and prints no command for `shutdown` ends.
 
 **The verification API.** `apply(guard, client, offer, deps)` returns a `SpliceOutcome`:
 `{kind="applied", seq, caret={row, col}}` · `{kind="zero_diff", seq}` ·

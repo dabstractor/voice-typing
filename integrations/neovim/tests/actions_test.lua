@@ -703,6 +703,88 @@ case("state_and_toggle_compat", function()
 end)
 
 -- ---------------------------------------------------------------------------
+-- 12. daemon-authoritative end warnings (P1.M1.T4.S1): the ended frame's recoverable flag is
+--     the retention truth (zero-offer drain after T2.S2; shutdown is always false after T3.S1).
+-- ---------------------------------------------------------------------------
+
+case("authoritative_zero_offer_target_loss_is_recoverable", function()
+  local s, _, user, actions = build()
+  actions.start()
+  local c = s.clients[1]
+  c:emit("state", "ended")
+  c:emit("ended", "target_lost", true) -- the T2.S2 drain: retained, ZERO offers seen
+  flush(s)
+  eq(#s.warnings, 1, "exactly ONE warning for a zero-offer recoverable loss")
+  ok(s.warnings[1]:find("Start again here", 1, true) ~= nil, "loss notice present")
+  ok(s.warnings[1]:find("voicectl recover", 1, true) ~= nil, "command present despite zero offers")
+  ok(s.warnings[1]:find(s.clients[1]:id(), 1, true) ~= nil, "command carries THIS session's id")
+  eq(#user.ends, 1, "on_end once")
+  eq(user.ends[1][1], "target_lost", "reason")
+  eq(user.ends[1][2], true, "recoverable")
+end)
+
+case("authoritative_zero_offer_target_loss_not_recoverable_still_warns", function()
+  local s, _, user, actions = build()
+  actions.start()
+  local c = s.clients[1]
+  c:emit("state", "ended")
+  c:emit("ended", "target_lost", false) -- nothing in flight, nothing retained
+  flush(s)
+  eq(#s.warnings, 1, "target loss is NEVER silent")
+  ok(s.warnings[1]:find("Start again here", 1, true) ~= nil, "loss notice present")
+  ok(s.warnings[1]:find("voicectl recover", 1, true) == nil, "no command when nothing is recoverable")
+  eq(user.ends[1][2], false, "recoverable=false passed through")
+end)
+
+case("shutdown_notice_has_no_command_and_no_unapplied_claim", function()
+  local s, _, user, actions = build()
+  actions.start()
+  local c = s.clients[1]
+  c:emit("offer", { seq = 1, text = " words" }) -- an offer WAS seen (the old code would hint)
+  flush(s)
+  c:emit("state", "ended")
+  c:emit("ended", "shutdown", false) -- T3.S1: always false
+  flush(s)
+  eq(#s.warnings, 1, "exactly ONE shutdown warning")
+  ok(s.warnings[1]:find("shut down", 1, true) ~= nil, "explains the shutdown")
+  ok(s.warnings[1]:find("voicectl recover", 1, true) == nil, "no recovery command at shutdown")
+  ok(s.warnings[1]:find("not recoverable", 1, true) ~= nil, "says recovery is unavailable")
+  ok(s.warnings[1]:find("definitely", 1, true) == nil, "no 'definitely unapplied' claim")
+  eq(#user.ends, 1, "on_end once")
+  eq(user.ends[1][1], "shutdown", "reason")
+  eq(user.ends[1][2], false, "recoverable")
+  -- exactly-once: a duplicate terminal frame changes nothing
+  c:emit("ended", "shutdown", false)
+  flush(s)
+  eq(#s.warnings, 1, "no second warning")
+  eq(#user.ends, 1, "no second on_end")
+end)
+
+case("shutdown_wins_over_a_stale_recoverable_flag", function()
+  local s, _, _, actions = build() -- defensive: a pre-T3.S1 daemon sends recoverable:true
+  actions.start()
+  local c = s.clients[1]
+  c:emit("state", "ended")
+  c:emit("ended", "shutdown", true)
+  flush(s)
+  eq(#s.warnings, 1, "one warning")
+  ok(s.warnings[1]:find("voicectl recover", 1, true) == nil, "shutdown NEVER prints a command")
+end)
+
+case("transport_loss_with_zero_offers_stays_silent_and_distinct", function()
+  local s, _, user, actions = build() -- the unchanged transport-local path (on_loss)
+  actions.start()
+  local c = s.clients[1]
+  c:emit("state", "lost")
+  c:emit("loss", "mode_change")
+  flush(s)
+  eq(#s.warnings, 0, "uncertain transport loss: no retention claim, no warning")
+  eq(#user.losses, 1, "on_loss fired")
+  eq(#user.ends, 0, "on_end NOT fired for transport loss")
+  eq(actions.state().reason, "mode_change", "reason recorded")
+end)
+
+-- ---------------------------------------------------------------------------
 -- Report (ui_test style)
 -- ---------------------------------------------------------------------------
 

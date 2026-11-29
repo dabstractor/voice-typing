@@ -34,8 +34,10 @@
 -- CALLBACK FAN-OUT is explicit: every client callback invokes the statusline callback
 -- (if any) AND the controller handler AND the user lifecycle callback — never a shallow
 -- tbl_extend (duplicate names would silently drop one side's cleanup or UI). Warnings
--- are conditional: a recovery hint only when an offer was seen this generation (text may
--- have been in flight), never the transcript. No fallback, no auto-retry, no resume.
+-- follow the daemon's authoritative `ended` frame (recoverable flag + reason), never
+-- local offer bookkeeping; only the transport-local `on_loss` path keeps an
+-- offer-conditional hint (uncertainty, not a retention claim). Never the transcript.
+-- No fallback, no auto-retry, no resume.
 
 local guard_mod = require("voice_typing.guard")
 local splice = require("voice_typing.splice")
@@ -44,6 +46,15 @@ local statusline = require("voice_typing.statusline")
 local M = {}
 
 local RECOVER_HINT = "voice-typing: unconfirmed text may be recoverable with `voicectl recover %s`"
+-- Daemon-authoritative end notices (P1.M1.T4.S1). The `ended` frame's `recoverable` flag IS the
+-- retention truth (daemon native_end_hint; shutdown is always false after P1.M1.T3.S1); the
+-- controller never infers retention from offers_seen on an authoritative end — the first
+-- recovery-only final arrives with ZERO offers (P1.M1.T2.S2 drains it straight into recovery).
+local LOSS_NOTICE = "voice-typing: dictation stopped — draft or caret changed. Start again here."
+local LOSS_RECOVER_NOTICE = LOSS_NOTICE .. " Unconfirmed text: `voicectl recover %s`"
+local SHUTDOWN_NOTICE = "voice-typing: dictation stopped — the voice-typing daemon shut down. "
+  .. "Start the daemon and start dictation again. Unconfirmed text is not recoverable; "
+  .. "it may or may not have been typed."
 
 -- deps (ALL injectable; tests pass fakes for everything vim-touching):
 --   vim                  the vim globals table (schedule / notify / api); default _G.vim
@@ -118,8 +129,17 @@ function M.new(deps)
     rec.reason = reason
     release(rec)
     if kind == "ended" then
-      if recoverable and rec.offers_seen > 0 then
-        warn(string.format(RECOVER_HINT, session_id(rec)))
+      -- AUTHORITATIVE end: warn from the daemon's flags, not from local offer bookkeeping.
+      if reason == "shutdown" then
+        -- PRD §4.8.1 B/C: shutdown promises no recoverable drain; never print a command and never
+        -- claim the words were definitely unapplied (an offer write may have been attempted).
+        warn(SHUTDOWN_NOTICE)
+      elseif recoverable and reason == "target_lost" then
+        warn(string.format(LOSS_RECOVER_NOTICE, session_id(rec))) -- zero-offer recovery-only final
+      elseif recoverable then
+        warn(string.format(RECOVER_HINT, session_id(rec))) -- authoritative, offers irrelevant
+      elseif reason == "target_lost" then
+        warn(LOSS_NOTICE) -- visible even if nothing is recoverable
       end
       fire("on_end", reason, recoverable)
     elseif kind == "loss" then
