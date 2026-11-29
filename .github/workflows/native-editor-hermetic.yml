@@ -1,0 +1,169 @@
+# .github/workflows/native-editor-hermetic.yml — the required-in-workflow Linux leg (P1.M3.T2.S1).
+#
+# Runs the three real-stack legs hermetically on every PR/push — NO GPU, mic, desktop, model cache
+# or ASR install:
+#   1. raw tokenizer regression  (tests/test_prompt_engine.py -k raw_hf)          — P1.M1.T1.S1
+#   2. real Neovim PTY journey   (VT_NVIM_PTY=1 … -k neovim)                      — P1.M3.T1.S2
+#   3. real Pi client over net   (VT_PI_NET=1 … -k pi_net_client)                 — P1.M3.T1.S3
+# Both journeys SKIP (green) without their env/binary, so this workflow sets the env, FAILS on a
+# missing/mismatched tool, and FAILS on any skipped test (junit gate). A missing tool can never
+# produce a green job.
+#
+# LOCAL EQUIVALENT (from the repo root; GNU timeout is mandatory — AGENTS.md two-timeout rule):
+#   uv venv .venv && for n in pytest evdev tokenizers; do
+#     uv pip install --python .venv/bin/python \
+#       "$n==$(.venv/bin/python -c "import tomllib;print(next(p['version'] for p in tomllib.load(open('uv.lock','rb'))['package'] if p['name']=='$n'))")"
+#   done                                                        # or: .venv/bin/python -m pytest with the dev env
+#   timeout -k 30s 300 .venv/bin/python -m pytest tests/test_prompt_engine.py -q -k raw_hf
+#   VT_NVIM_PTY=1 timeout -k 30s 300 .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k neovim
+#   VT_PI_NET=1   timeout -k 30s 300 .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k pi_net_client
+# Pinned tools: Python 3.12, Node v24.22.0, Neovim v0.12.6 (official nvim-linux-x86_64.tar.gz, digest
+# verified on every run — env.NVIM_SHA256 below).
+# Scope guards: only these three selectors (never bare `pytest`); never install.sh, systemd
+# start/stop, or the hardware E2E scripts; the harness owns XDG/HOME isolation + process reaping.
+
+name: native-editor-hermetic
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-editor-hermetic-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "24.22.0"
+  NVIM_VERSION: "0.12.6"
+  # Digest of the official nvim-linux-x86_64.tar.gz release asset, pinned from a ONE-TIME verified
+  # download (extracted + `nvim --version` asserted v0.12.6). PROVENANCE NOTE: Neovim publishes no
+  # shasum.txt / .sha256sum asset for the v0.12.6 tag (both return 404), so the PRP's stated
+  # fallback applies — the digest was captured once from the official URL below and is re-verified
+  # against every CI download here (`sha256sum -c`). Re-pin it on version bumps the same way.
+  NVIM_SHA256: "474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87"
+  LEG_TIMEOUT: "300s"
+
+jobs:
+  native-editor-hermetic:
+    name: Native editor journeys (Neovim PTY + Pi net) + raw tokenizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pinned Neovim (digest + version verified)
+        run: |
+          set -euo pipefail
+          url="https://github.com/neovim/neovim/releases/download/v${NVIM_VERSION}/nvim-linux-x86_64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/nvim" && cd "$RUNNER_TEMP/nvim"
+          curl -fsSL --retry 3 --max-time 120 -o nvim.tar.gz "$url"
+          echo "${NVIM_SHA256}  nvim.tar.gz" | sha256sum -c -
+          tar -xzf nvim.tar.gz --strip-components=1
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
+
+      - name: Tool preflight (missing or mismatched tool FAILS the job)
+        run: |
+          set -euo pipefail
+          py="$(python -c 'import sys;print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+          [ "$py" = "3.12" ] || { echo "FAIL: python $py != 3.12"; exit 1; }
+          [ "$(node --version)" = "v${NODE_VERSION}" ] || { echo "FAIL: node $(node --version) != v${NODE_VERSION}"; exit 1; }
+          nv="$(nvim --version | head -n1 | awk '{print $2}')"
+          [ "$nv" = "v${NVIM_VERSION}" ] || { echo "FAIL: nvim $nv != v${NVIM_VERSION}"; exit 1; }
+          command -v uv >/dev/null || { echo "FAIL: uv missing"; exit 1; }
+          echo "preflight OK: python $py, node $(node --version), nvim $nv, uv $(uv --version | awk '{print $2}')"
+
+      - name: Install the three locked lightweight deps (no uv sync, no ASR stack)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq build-essential >/dev/null
+          uv venv .venv --python "${PYTHON_VERSION}"
+          pins() { .venv/bin/python - "$1" <<'PY'
+          import sys, tomllib
+          name = sys.argv[1]
+          with open("uv.lock", "rb") as fh:
+              lock = tomllib.load(fh)
+          print(next(p["version"] for p in lock["package"] if p["name"] == name))
+          PY
+          }
+          for name in pytest evdev tokenizers; do
+            uv pip install --python .venv/bin/python "${name}==$(pins "$name")"
+          done
+          .venv/bin/python -c "import pytest, evdev, tokenizers; print('deps OK')"
+
+      - name: Leg 1 — raw tokenizer regression (P1.M1.T1.S1; never skipped)
+        run: |
+          set -euo pipefail
+          timeout -k 30s "${LEG_TIMEOUT}" .venv/bin/python -m pytest tests/test_prompt_engine.py \
+            -q -k raw_hf -p no:cacheprovider -rsx --junitxml="$RUNNER_TEMP/junit-tokenizer.xml"
+
+      - name: Leg 2 — real Neovim PTY journey vs the production ControlServer (P1.M3.T1.S2)
+        run: |
+          set -euo pipefail
+          VT_NVIM_PTY=1 timeout -k 30s "${LEG_TIMEOUT}" .venv/bin/python -m pytest \
+            tests/test_native_editor_journeys.py -q -k neovim -p no:cacheprovider -rsx \
+            --junitxml="$RUNNER_TEMP/junit-neovim.xml"
+
+      - name: Leg 3 — real Pi client over node:net vs the production ControlServer (P1.M3.T1.S3)
+        run: |
+          set -euo pipefail
+          VT_PI_NET=1 timeout -k 30s "${LEG_TIMEOUT}" .venv/bin/python -m pytest \
+            tests/test_native_editor_journeys.py -q -k pi_net_client -p no:cacheprovider -rsx \
+            --junitxml="$RUNNER_TEMP/junit-pi.xml"
+
+      - name: Junit gate — 0 skipped and the exact pass counts (a skip is a failure)
+        if: always()
+        run: |
+          .venv/bin/python - "$RUNNER_TEMP" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET
+          rt = pathlib.Path(sys.argv[1])
+          expect = {"junit-tokenizer.xml": 3, "junit-neovim.xml": 1, "junit-pi.xml": 1}
+          failed = False
+          for name, minimum in expect.items():
+              path = rt / name
+              if not path.exists():
+                  print(f"GATE FAIL: {name} missing (the leg did not run)"); failed = True; continue
+              root = ET.parse(path).getroot()
+              cases = list(root.iter("testcase"))
+              skipped = [c for c in cases if c.find("skipped") is not None]
+              errors = [c for c in cases if c.find("error") is not None or c.find("failure") is not None]
+              passed = len(cases) - len(skipped) - len(errors)
+              print(f"{name}: passed={passed} skipped={len(skipped)} failed={len(errors)}")
+              if skipped:
+                  print("GATE FAIL: skipped tests (a tool was missing or the env unset):",
+                        [c.get("name") for c in skipped]); failed = True
+              if errors or passed < minimum:
+                  print(f"GATE FAIL: expected >= {minimum} passed"); failed = True
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Upload junit (bounded)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-editor-junit
+          path: ${{ runner.temp }}/junit-*.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Cleanup (no stray sockets/children)
+        if: always()
+        run: |
+          pkill -KILL -f 'nvim|journey-driver' 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP"/junit-*.xml "$RUNNER_TEMP/nvim"

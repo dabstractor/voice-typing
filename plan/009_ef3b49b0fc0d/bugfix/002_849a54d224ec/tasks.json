@@ -324,14 +324,14 @@
               "type": "Task",
               "id": "P1.M3.T2",
               "title": "Make the hermetic journeys run in CI",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Provide repeatable Linux CI coverage with pinned tool versions, enforced bounds, and no skipped editor in CI.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T2.S1",
                   "title": "Add the pinned Linux native-editor workflow",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",
