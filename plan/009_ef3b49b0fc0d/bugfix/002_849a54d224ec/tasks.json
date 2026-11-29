@@ -281,7 +281,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S2",
                   "title": "Drive the shipped Neovim adapter through a real PTY",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M3.T1.S1",

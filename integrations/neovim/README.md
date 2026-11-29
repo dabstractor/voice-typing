@@ -106,6 +106,34 @@ timeout 120 integrations/neovim/tests/run.sh
 
 Run under `timeout` (AGENTS.md two-timeout rule). The Lua side never modifies the fixture.
 
+### Production-stack PTY journey (P1.M3.T1.S2 — real Neovim, production daemon)
+
+Levels 1–3 above are **fake-peer** suites: no production daemon, a fake transport/peer. The
+production-stack case is different and **opt-in locally**:
+
+```sh
+VT_NVIM_PTY=1 timeout 300 .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k neovim
+```
+
+- **What is real:** a Neovim **0.12.6** TUI on a fresh PTY (not `--headless`, not `feedkeys` — the
+  invalidating edit is a typed `x`), the **shipped** `require('voice_typing').setup/start/stop/cancel`
+  over an isolated `package.path`, the **production** `VoiceTypingDaemon` + `ControlServer` on the
+  canonical `$XDG_RUNTIME_DIR/voice-typing/control.sock` (`tests/native_editor_harness.py`), and the
+  **real tokenizer** for one over-budget seed prime.
+- **What is faked:** ASR/audio (host seams), desktop notifications, and generic typing (tripwires that
+  raise) — no mic, CUDA, model load, or user desktop.
+- **What it proves:** seeded Start → `listening` (`context_seeded: true`); a byte-exact Unicode final
+  spliced at the caret with Insert preserved and ONE undoable edit/ACK; **Stop drains and inserts** the
+  in-flight final; **Cancel discards** it; a real keystroke mid-utterance **revokes before the final**,
+  leaves exactly the user edit, warns with the ID-keyed `voicectl recover <id>`, and `editor-recover`
+  returns the exact drain text.
+- **Skips** (never fails) when `VT_NVIM_PTY` is unset or `nvim` is absent; CI makes it mandatory and
+  asserts the pinned version. Bounds: 60 s nvim watchdog → SIGKILL of the process group, bounded PTY
+  reads, predicate + pump-turn gating (no long sleeps), teardown on every path.
+- **Limits:** finals arrive through the fixture's production `on_final` relay (no microphone); the Pi
+  client leg is a sibling case in the same module; EOF/protocol-fault/shutdown status coverage stays in
+  `tests/test_native_socket.py`.
+
 ## Sibling boundaries
 
 - **S2** — Insert-mode target pinning/invalidation: calls `start(context)`, `lost()`.
