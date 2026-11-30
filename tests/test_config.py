@@ -350,7 +350,9 @@ def test_cancel_unknown_key_raises():
 # ---------------------------------------------------------------------------
 
 def test_duck_mode_rejects_unknown_value():
-    with pytest.raises(TypeError, match="duck_mode"):
+    # validation Issue 5 (2026-11-29): a correct TYPE with an invalid VALUE raises
+    # ValueError (the asr.device / output.backend precedent), not TypeError.
+    with pytest.raises(ValueError, match="duck_mode"):
         VoiceTypingConfig.from_toml({"audio": {"duck_mode": "loud"}})
 
 def test_duck_mode_accepts_all_three_values():

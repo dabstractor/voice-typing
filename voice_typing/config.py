@@ -360,7 +360,10 @@ class CancelConfig:
                 f"{type(self.on_backspace).__name__}: {self.on_backspace!r}"
             )
         if self.keypress_action not in ("disarm", "freeze"):
-            raise TypeError(
+            # validation Issue 5 (2026-11-29): ValueError, not TypeError — the TYPE is
+            # correct, the VALUE is not (the asr.device / output.backend precedent; the
+            # module's own comment at asr.device states the rule and README documents it).
+            raise ValueError(
                 f"[cancel] keypress_action expects 'disarm' or 'freeze', got "
                 f"{self.keypress_action!r}"
             )
@@ -389,7 +392,10 @@ class AudioConfig:
     def __post_init__(self) -> None:
         """Validate at construction = load time (mirrors CancelConfig's guards)."""
         if self.duck_mode not in ("off", "mpris", "volume"):
-            raise TypeError(
+            # validation Issue 5 (2026-11-29): ValueError, not TypeError — the TYPE is
+            # correct, the VALUE is not (the duck_volume_pct range check below and the
+            # asr.device precedent both follow the same rule).
+            raise ValueError(
                 f"[audio] duck_mode expects 'off', 'mpris', or 'volume', got "
                 f"{self.duck_mode!r}"
             )

@@ -44,6 +44,14 @@ logger = logging.getLogger(__name__)
 # be watched — see module docstring. Matched case-insensitively against the device NAME.
 _EXCLUDE_NAME_RE = re.compile(r"(?i)(uinput|ydotool)")
 
+# Supervisor cadence (VT-011; validation Issue 2, 2026-11-29): the PERIODIC re-enumeration
+# that catches NEW devices (docks, KVM switches, suspend resume). A DEAD device does NOT
+# wait for this poll — its reader thread's exit sets the wake event and the supervisor
+# re-enumerates immediately (the poll-only recovery left keypress protection — HALT /
+# Backspace-cancel — lost for up to one poll period after a keyboard re-enumeration;
+# measured 11.2 s on the live daemon).
+_RESUPERVISE_S: float = 10.0
+
 # Bare modifier presses are NOT user typing: they insert no text and they are the ARM
 # HOTKEY's own chord (Ctrl+Super/Alt+D) — counting them would make every arm instantly
 # self-disarm/halt. Caps/Num/Scroll lock likewise insert nothing. VT-010 (2026-10).
@@ -257,6 +265,10 @@ class KeyListener:
             threading.Lock()
         )  # guards start()/stop() idempotency ONLY (never held across callbacks)
         self._stop_event = threading.Event()
+        # validation Issue 2 (2026-11-29): reader-death → immediate supervisor wake. Set by
+        # every reader-thread exit (and by stop(), so the supervisor wakes promptly); the
+        # supervisor's refresh is what actually reopens dead devices.
+        self._resupervise_evt = threading.Event()
         self._started = False
         self._watched: list[str] = []
         self._opened: list["evdev.InputDevice"] = []
@@ -323,7 +335,8 @@ class KeyListener:
         # SUPERVISOR (VT-011, 2026-10): a reader thread used to die silently (DEBUG) on device
         # replug / KVM switch / suspend re-enumeration, and keypress protection was LOST until
         # the next daemon restart. The supervisor re-enumerates every _RESUPERVISE_S and
-        # reopens anything dead or new.
+        # reopens anything dead or new; a reader thread's exit ALSO wakes it immediately
+        # (validation Issue 2) so protection is restored in milliseconds, not at the next poll.
         supervisor = threading.Thread(
             target=self._supervise,
             name="voice-typing-key-supervisor",
@@ -333,8 +346,13 @@ class KeyListener:
         return list(watched)
 
     def _supervise(self) -> None:
-        """Keep watch alive: periodically re-enumerate + reopen dead/new keyboards. Never raises."""
-        while not self._stop_event.wait(10.0):
+        """Keep watch alive: reopen dead keyboards IMMEDIATELY (a reader thread's exit sets
+        _resupervise_evt) and re-enumerate every _RESUPERVISE_S for NEW devices. Never raises."""
+        while True:
+            self._resupervise_evt.wait(_RESUPERVISE_S)  # reader death OR the poll tick
+            self._resupervise_evt.clear()
+            if self._stop_event.is_set():
+                return  # stop() also sets the wake event, so this fires promptly
             try:
                 self._refresh_devices()
             except Exception:  # pylint: disable=broad-except — supervision must survive
@@ -390,6 +408,7 @@ class KeyListener:
             self._opened = []
             self._threads = []
         self._stop_event.set()
+        self._resupervise_evt.set()  # wake a parked supervisor so it sees the stop
         for dev in opened:
             try:
                 dev.close()  # unblocks the reader's read_loop (it then exits quietly)
@@ -422,6 +441,18 @@ class KeyListener:
                 other_key_cb=self._other_key_cb,
                 is_active=_gate,
             )
+        except OSError as exc:
+            # validation Issue 3 (2026-11-29): the expected device-death path — ENODEV/EIO
+            # (device unplugged / re-enumerated) or EBADF (stop() closed the fd) — is the
+            # DOCUMENTED recovery route (the supervisor reopens it). One line, NO traceback:
+            # the full stack per device per incident (10 tracebacks in ~100 min on the live
+            # daemon) hid real errors. Unexpected exceptions keep the full stack below.
+            logger.warning(
+                "key-listener: device reader exited — keypress protection LOST for this "
+                "keyboard until the supervisor reopens it: %s (%s)",
+                path,
+                exc,
+            )
         except Exception:  # pylint: disable=broad-except — a dying device exits its thread
             logger.warning(
                 "key-listener: device reader exited — keypress protection LOST for this "
@@ -429,3 +460,8 @@ class KeyListener:
                 path,
                 exc_info=True,
             )
+        finally:
+            # validation Issue 2: ANY reader exit (device death or shutdown) wakes the
+            # supervisor NOW — protection is restored in milliseconds, not at the next
+            # _RESUPERVISE_S poll. The refresh itself no-ops once stop() has run.
+            self._resupervise_evt.set()

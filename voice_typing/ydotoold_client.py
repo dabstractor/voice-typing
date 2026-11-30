@@ -39,6 +39,11 @@ _MSG = struct.Struct("<6I")  # 24 bytes: 4 zero u32 + [code<<16|type] + value
 _BACKSPACE = 14  # evdev KEY_BACKSPACE keycode
 _CHAR_GAP_S = 0.012  # Rev 3d/3e: inter-char (release -> next press); 18 ms/char with the contact gap.
 _CONTACT_GAP_S = 0.006  # P1.M1.T2.S2 (PRD §8 protocol finding): press->release contact time.
+_SOCK_TIMEOUT_S = 2.0  # validation Issue 4 (2026-11-29): every socket op bounded — PRD §4.8.1 B
+#   2 s write cap parity. Unbounded, a sendall on a wedged ydotoold/compositor blocked the
+#   recorder reader thread forever (holding the daemon's typing path). On timeout the
+#   socket raises socket.timeout (an OSError) -> _key closes and re-raises -> the backend
+#   falls back to the paced CLI path, which has its own spawn timeout.
 #   EXPERIMENT 2026-11-25 (commit ccaf08b) cut both to 0.001 to let bursts outrun forward
 #   typing, with the retreat clause "drop chars from coalescing = revert". REVERTED 2026-11-28:
 #   1 ms gaps are the sub-2 ms press/release burst class PRD Rev 3(3d) forbids (the compositor
@@ -66,6 +71,7 @@ class YdotoolClient:
             # Errno 91. Each sendall() on the connected DGRAM socket is one
             # datagram — the per-message framing ydotoold's recv loop expects.
             s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            s.settimeout(_SOCK_TIMEOUT_S)  # validation Issue 4: bound connect AND sendall
             s.connect(self._path)
             self._sock = s
         return self._sock

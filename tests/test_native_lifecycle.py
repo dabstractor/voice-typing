@@ -451,6 +451,104 @@ def test_cancel_without_text_in_flight_never_touches_the_host():
     assert host.recorder.aborts == 0
 
 
+# === (e2) validation Issue 1 (2026-11-29): the cancel RACE — native_cancel ends the
+# session BEFORE it disarms, so a straggler final/partials can land in the window where
+# the fence is already None but _listening is still set. The native-ended drop latch
+# (_native_ended_gate, set by _end_native_locked before the fence clears, cleared by the
+# next _arm) must make on_final/_on_partial drop such stragglers — before the fix they
+# were committed through the GENERIC streaming path (keystrokes typed for a cancelled
+# utterance; PRD §4.8.1 B / acceptance #14; the 3/16 flakes of the required pi_net CI leg).
+
+
+def _mid_cancel_window(d, ends, host):
+    """Drive the daemon to the EXACT mid-cancel state: native_cancel's lock hold ran
+    revoke + _end_native_locked (fence cleared, latch set) and is ABOUT to disarm —
+    _listening still set, this is the state the reader thread can observe mid-window.
+    Returns the owner token (the session is already ENDED)."""
+    tok = _listening_native(d, host, ends)
+    _in_flight(d, host, 7)
+    with d._lock:
+        q = d._native_queue
+        q.revoke("cancelled")
+        q.clear_pending()
+        d._end_native_locked("cancelled", "cancel")
+        # deliberately NOT disarming yet — this is the window
+    d._flush_native_end()
+    return tok
+
+
+def test_cancel_window_straggler_final_drops_and_never_types():
+    d, fc, mt, rec, be = _make()
+    ends = tes._Ends()
+    host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
+    tok = _mid_cancel_window(d, ends, host)
+
+    # the reader's exact view mid-window: the listening gate passes, the fence is gone,
+    # and the latch is the ONLY thing between this final and the generic typing path
+    assert d._listening.is_set() is True
+    assert d._native_fence is None
+    assert d._native_ended_gate is True
+
+    host.relay_event = _ev(7)
+    d.on_final("scratch that")  # must DROP (the _NoBackend tripwire fails if it types)
+
+    # closed utterance lifecycle exactly like a rejected native final (run()/drain never
+    # wait for a final that will not come); nothing retained, nothing recovered
+    assert d._final_pending is False
+    assert d._utterance_finalized is True
+    assert d._native_rejects.get("ended") == 1
+    assert d._native_recovery.counts() == (0, 0)
+
+    # the SAME window for partials: must not mirror into the generic stream engine
+    d._on_partial("scratch th")  # tripwire fails if it reaches the engine/backend
+
+    # complete the wind-down exactly as native_cancel's same lock hold does next
+    with d._lock:
+        d._disarm()
+    d._flush_native_end()
+    assert d._listening.is_set() is False
+    assert len(ends.records) == 1 and ends.records[0].reason == "cancelled"
+
+
+def test_native_cancel_and_every_end_set_the_latch_before_returning():
+    d, fc, mt, rec, be = _make()
+    ends = tes._Ends()
+    host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
+    tok = _listening_native(d, host, ends)
+    _in_flight(d, host, 7)
+
+    d.native_cancel(token=tok)
+
+    # the ordering invariant, observed at the real entry point: after native_cancel
+    # returns, the fence is cleared AND the latch is set (it was set BEFORE the clear —
+    # a reader can never see fence=None with latch=False for this arm generation)
+    assert d._native_fence is None
+    assert d._native_ended_gate is True
+    assert d._listening.is_set() is False
+
+
+def test_latch_clears_on_the_next_arm_generic_finals_flow_again():
+    d, fb, rec, be = td._make_daemon(backend=td._FakeBackend())
+    fc, mt = FakeClock(), ManualTimers()
+    d._native_clock, d._native_timers = fc.now, mt
+    ends = tes._Ends()
+    host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
+    tok = _mid_cancel_window(d, ends, host)
+    assert d._native_ended_gate is True
+
+    with d._lock:
+        d._disarm()  # finish the wind-down, then arm a GENERIC session (no native owner)
+    d._flush_native_end()
+    with d._lock:
+        d._arm()
+
+    # a fresh arm re-opens generic admission — the latch must never survive into it
+    assert d._native_ended_gate is False
+    assert d._listening.is_set() is True
+    d.on_final("fresh words")  # a generic final must TYPE now (streaming commit, glued space)
+    assert be.typed == ["fresh words "]
+
+
 # === (f) loss: revoke first, recovery-only drain, no settlement wait ================
 
 

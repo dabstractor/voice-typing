@@ -57,15 +57,36 @@ _SPAWN_LOCK = threading.Lock()
 _LAST_SPAWN = [0.0]
 _MIN_SPAWN_GAP_S = 0.025
 
+# INJECTION TIMEOUT (validation Issue 4, 2026-11-29): every injector spawn is bounded.
+# Unbounded, a hung wtype/ydotool (compositor not flushing, wedged ydotoold) blocked the
+# recorder reader thread FOREVER while holding _SPAWN_LOCK — stalling all typing AND
+# cancel() (voicectl cancel only returned at VOICECTL_TIMEOUT as "daemon wedged"). The
+# bound scales with the payload (batched backspace bursts are n×2 events at the Rev-3d
+# pace) and is generous: a healthy ~80-char batch is ~150 ms (external_deps.md), so the
+# 5 s floor alone is >30x headroom — a timeout firing means the injector is genuinely
+# wedged. On expiry subprocess.run kills the child and raises subprocess.TimeoutExpired,
+# which unwinds OUTSIDE the _SPAWN_LOCK (the `with` releases it) — the fallback wrapper
+# treats it like any other wtype failure and the ydotool path freezes via _safe_type.
+_INJECT_TIMEOUT_FLOOR_S = 5.0
+_INJECT_TIMEOUT_PER_CHAR_S = 0.05  # ~4x the 12 ms/char pace — generous headroom
 
-def _paced_run(cmd: list[str]) -> None:
-    """subprocess.run serialized + floored: one injector at a time, >=25 ms apart."""
+
+def _inject_timeout(length: int) -> float:
+    """Bounded wall-clock budget for one injector spawn of `length` chars/keys."""
+    return _INJECT_TIMEOUT_FLOOR_S + _INJECT_TIMEOUT_PER_CHAR_S * max(0, length)
+
+
+def _paced_run(cmd: list[str], *, length: int = 0) -> None:
+    """subprocess.run serialized + floored + BOUNDED (validation Issue 4): one injector at
+    a time, >=25 ms apart, and never longer than _inject_timeout(length) — a wedged child
+    is killed and raises instead of holding _SPAWN_LOCK (and the reader thread) forever.
+    `length` is the payload size in chars (type_text) or keys (batched backspace)."""
     with _SPAWN_LOCK:
         gap = _MIN_SPAWN_GAP_S - (time.monotonic() - _LAST_SPAWN[0])
         if gap > 0:
             time.sleep(gap)
         _LAST_SPAWN[0] = time.monotonic()
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, timeout=_inject_timeout(length))
 from abc import ABC, abstractmethod
 
 from voice_typing.config import OutputConfig
@@ -107,7 +128,8 @@ class WtypeBackend(TypingBackend):
         # -d 12: 12 ms between key events = the PRD Rev 3(3d) ~12 ms/char MUST.
         # (The 2026-11-25 experiment that cut this to 1 ms was REVERTED 2026-11-28:
         # 1 ms events are exactly the sub-2 ms burst class the compositor drops.)
-        _paced_run(["wtype", "-d", "12", "--", text])
+        # length=text: the bounded budget (validation Issue 4) scales with the payload.
+        _paced_run(["wtype", "-d", "12", "--", text], length=len(text))
 
     def press_backspace(self, n: int) -> None:
         # ONE batched invocation: repeated "-k Backspace" pairs are verified to repeat
@@ -115,7 +137,7 @@ class WtypeBackend(TypingBackend):
         # all args are options (there is no positional text to separate).
         if n <= 0:
             return
-        _paced_run(["wtype", "-d", "12"] + ["-k", "Backspace"] * n)
+        _paced_run(["wtype", "-d", "12"] + ["-k", "Backspace"] * n, length=n)
 
 
 class YdotoolBackend(TypingBackend):
@@ -132,8 +154,9 @@ class YdotoolBackend(TypingBackend):
         # delays under sustained bursts; 12 ms still types ~80 chars/s, faster than
         # any fragment needs). The 2026-11-25 experiment that cut this to 1 ms was
         # REVERTED 2026-11-28 (sub-2 ms burst class; retreat clause triggered).
+        # length=text: the bounded budget (validation Issue 4) scales with the payload.
         _paced_run(
-            ["ydotool", "type", "--key-delay", "12", "--", text]
+            ["ydotool", "type", "--key-delay", "12", "--", text], length=len(text)
         )
 
     def press_backspace(self, n: int) -> None:
@@ -152,7 +175,9 @@ class YdotoolBackend(TypingBackend):
             # -d 6 = 6ms/event, 2 events/char = 12ms/char — same pace as type (Rev 3d).
             # (The 2026-11-25 experiment that cut this to -d 0 — a 0 ms press->release
             # contact, the exact burst class Rev 3d forbids — was REVERTED 2026-11-28.)
-            ["ydotool", "key", "-d", "6"] + ["14:1", "14:0"] * n
+            # length=n: the bounded budget (validation Issue 4) scales with the burst.
+            ["ydotool", "key", "-d", "6"] + ["14:1", "14:0"] * n,
+            length=n,
         )
 
 
@@ -188,10 +213,15 @@ class _WtypeWithFallback(TypingBackend):
     def type_text(self, text: str) -> None:
         try:
             self._primary.type_text(text)
-        except (subprocess.CalledProcessError, OSError) as exc:
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,  # validation Issue 4: hung injector = failed wtype
+            OSError,
+        ) as exc:
             # OSError covers FileNotFoundError (binary missing) and PermissionError
-            # (binary not executable); CalledProcessError covers nonzero exit. A
-            # bug raising, e.g., TypeError is NOT caught here — let it surface.
+            # (binary not executable); CalledProcessError covers nonzero exit;
+            # TimeoutExpired covers a hung injector (the child is already killed).
+            # A bug raising, e.g., TypeError is NOT caught here — let it surface.
             logger.warning(
                 "wtype typing failed (%s); retrying once via ydotool", exc
             )
@@ -202,10 +232,14 @@ class _WtypeWithFallback(TypingBackend):
             return  # guard BEFORE the try: n=0 must not try wtype nor log a WARNING
         try:
             self._primary.press_backspace(n)
-        except (subprocess.CalledProcessError, OSError) as exc:
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,  # validation Issue 4: hung injector = failed wtype
+            OSError,
+        ) as exc:
             # Same superset as type_text: OSError covers FileNotFoundError and
-            # PermissionError; CalledProcessError covers nonzero exit. TypeError is
-            # NOT caught here — let it surface.
+            # PermissionError; CalledProcessError covers nonzero exit; TimeoutExpired
+            # covers a hung injector. TypeError is NOT caught here — let it surface.
             logger.warning(
                 "wtype backspace failed (%s); retrying once via ydotool", exc
             )

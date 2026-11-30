@@ -166,8 +166,11 @@ Rev 2 collapsed the two ASR modes into one streaming model, and the CLI shrank t
 commands: `toggle`, `start`, `stop`, `status`, `cancel`, `quit` (Rev 4 later added
 `session` — prints the last completed dictation; see
 [Session recovery](#session-recovery-voicectl-session) — and the native editor
-integration added `recover` plus the `start-context`/`--context-stdin` route: eight
-commands in total, see [Dictation commands](#dictation-commands-and-optional-shortcuts)
+integration added `recover` plus the `start-context`/`--context-stdin` route, and the
+per-session mode commands `toggle-block`/`toggle-stream`/`start-block`/`start-stream`
+landed: twelve commands in total (`toggle`, `start`, `toggle-block`, `toggle-stream`,
+`start-block`, `start-stream`, `stop`, `status`, `quit`, `cancel`, `session`,
+`recover`), see [Dictation commands](#dictation-commands-and-optional-shortcuts)
 and [Editor dictation](#editor-dictation-integrationspi-integrationsneovim)). If you have
 custom shortcuts that predate the change:
 
@@ -384,6 +387,7 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | --- | --- | --- |
 | `asr.lite_model` | `"small.en"` | the SINGLE transcription model (Rev 2): loaded once, used for BOTH the live typed partials AND the committed finals. |
 | `asr.lite_post_speech_silence_duration` | `0.8` | THE silence gate — seconds of silence before the commit/correction pass. Under streaming this only delays the commit (words are already typed live), so 0.8 halves mid-thought cuts for +0.3 s commit latency. `0.5` = razor-snappy (may split a brief pause); `1.0` = near-zero cuts. |
+| `asr.post_speech_silence_duration` | `0.6` | UNCONSUMED legacy key (kept so old configs load): the daemon never reads it — the `lite_` key above is THE silence gate, so tuning this changes nothing. Must be a finite number ≥ 0 or config load fails. |
 | `asr.context_prompt` | `true` | condition every decode on the rolling committed context (back to the last sentence boundary, ~200-token cap) so continuations read coherently. `false` = decode each utterance blind. |
 | `asr.realtime_processing_pause` | `0.15` | cadence of the live partial previews. Lower is more responsive; higher uses less CPU. |
 | `asr.auto_stop_idle_seconds` | `30.0` | auto-disarm (stop listening) after this many seconds with no recognized speech — partials reset the clock while you talk, so it only fires when you truly go silent (a forgotten hot-mic guard, not a mid-thought cut). `0` disables. Fires the normal `Recording Stopped` toast + a journal line. |
@@ -402,6 +406,7 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `cancel.devices` | `[]` | keyboard device node(s) to watch for the Backspace gesture, e.g. `["/dev/input/event3"]`. Empty list = auto-detect keyboards exposing KEY_BACKSPACE (uinput/ydotool virtual devices always excluded). Nothing readable → one journal warning at the first arm; `voicectl cancel` still works (bind it yourself — no bindings ship). |
 | `audio.duck_mode` | `"mpris"` | `"mpris"` = pause playing MPRIS players at arm, resume-at-stop only what we paused and only if still paused; `"volume"` = duck the default sink to `duck_volume_pct`; `"off"` = pre-ducking behavior, no audio subprocess. See [Media ducking while listening](#media-ducking-while-listening). |
 | `audio.duck_volume_pct` | `15` | target sink volume % for the `"volume"` tier. Restore is compare-before-restore — a manual mid-dictation change wins. |
+| `feedback.state_file` | `""` | path of the JSON state file (`voicectl status` reads it; editor integrations poll it). `""` resolves lazily at write time to `$XDG_RUNTIME_DIR/voice-typing/state.json`. Must be a string or config load fails. |
 | `feedback.notify_on_final` | `true` | also pop a hyprctl popup with each commit's text (`✔ <text>`). Set `false` to keep only the brief `Recording` / `Recording Stopped` toasts — the text is already typed into the focused window, so the popup is redundant. |
 | `feedback.notify_ms` | `2500` | how long hyprctl popups stay on screen (ms). Lower for a brief start/stop flash. |
 | `feedback.hypr_notify` | `true` | master on/off for ALL hyprctl popups. `false` suppresses the start/stop toasts too (`notify_on_final` only adds the per-final ✔ popup; this is the global kill switch). |

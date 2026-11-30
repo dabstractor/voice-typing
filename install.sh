@@ -141,14 +141,16 @@ fi
 # Offline regression guard (bugfix Issue 1 / Issue 4): launch_daemon.sh now exports
 # HF_HUB_OFFLINE=1 + TRANSFORMERS_OFFLINE=1 (P1.M1.T1.S1), so the restarted daemon must load
 # models from cache with ZERO network calls to huggingface.co. Wait for the control socket to
-# answer (it binds AFTER recorder construction in main() -> any HF HTTP call is already logged),
+# answer (it binds at BOOT, before any model load — loading is lazy since §4.2bis and models
+# come up on the first arm — so a bind proves the unit is up; the offline exports make HF
+# HTTP calls impossible regardless, and the sleep below still lets journald flush),
 # flush journald, then grep the post-restart journal and WARN (stderr, NOT fatal) on any match.
 # The hard config gate is tests/test_systemd_unit.py::test_launch_daemon_exports_offline_vars;
 # this is the install-time runtime surface. set-e-safe: the grep pipeline is in an `if`
 # condition (errexit-exempt); a journalctl failure yields no match -> clean branch, no abort
 # (same idiom as the cuda-smoke `if !` above).
-for _ in $(seq 1 60); do                  # up to ~30s for cold CUDA init + 2 model loads
-  if "$REPO/.venv/bin/voicectl" status >/dev/null 2>&1; then break; fi
+for _ in $(seq 1 60); do                  # up to ~30s for boot; models lazy-load on the
+  if "$REPO/.venv/bin/voicectl" status >/dev/null 2>&1; then break; fi   # first arm (§4.2bis)
   sleep 0.5
 done
 sleep 2                                   # let journald flush the startup HTTP lines

@@ -1481,6 +1481,16 @@ class VoiceTypingDaemon:
         self._native_queue: OfferQueue | None = None
         self._native_offer_evt = threading.Event()
         self._native_rejects: dict[str, int] = {}
+        # validation Issue 1 (2026-11-29): the native-ENDED drop latch. Set by
+        # _end_native_locked BEFORE the fence clears (every end cause funnels there),
+        # cleared by _arm on every fresh arm (the single _listening.set() site).
+        # on_final/_on_partial consult it when the fence is already None: a straggler of
+        # a native session in the fence-cleared→_disarm window (native_cancel orders the
+        # end BEFORE the disarm) must never reach the generic output path — that typed a
+        # cancelled utterance's text into the focused window (PRD §4.8.1 B / #14). A
+        # whole-flag read on this reader thread is atomic in CPython (same sentinel
+        # discipline as _native_fence above).
+        self._native_ended_gate = False
         # Boot lifecycle phase (delta D2/D3): 'idle' if a recorder was injected (loaded), else 'unloaded' (the lazy
         # boot state). _load_host() drives loading->idle; a failed load returns to 'unloaded'. (The feedback
         # models_loaded FIELD + status_snapshot/ctl exposure is P1.M2.T2.S1; T1 tracks the daemon-side
@@ -1970,6 +1980,24 @@ class VoiceTypingDaemon:
             if self._native_fence is not None:
                 self._native_on_final(text)
                 return
+            # validation Issue 1 (2026-11-29): a native session ended THIS arm — a straggler
+            # final must drop here, NEVER fall through to generic output. The fence sentinel
+            # is cleared by _end_native_locked BEFORE native_cancel's _disarm clears
+            # _listening; a final landing in that window passed the gate above with no fence
+            # and was committed by the generic streaming path — keystrokes typed for an
+            # utterance the user just cancelled (PRD §4.8.1 B "no new recognition accepted
+            # or inserted after cancellation" / acceptance #14). Set by EVERY native end
+            # cause, cleared on the next arm, so generic sessions are unaffected.
+            if self._native_ended_gate:
+                if self._streaming_now() and self._pending_tail_len() > 0:
+                    # defensive (same shape as the cancel-suppression window): absorb any
+                    # stale generic tail so this drop can never rewind+retype it later
+                    self._stream.freeze(
+                        "native ended (straggler final dropped)", session=True,
+                    )
+                    self._stream.reset_boundary()
+                self._native_reject_final("ended")
+                return
             # P1.M2.T7.S1 cancel window: while the flag is set, EVERY final is dropped — the real
             # final that raced the cancel AND the marked sentinel itself. The sentinel (relayed
             # with the "cancelled" mark) closes the window: consume_cancel_mark() True re-arms
@@ -2316,6 +2344,8 @@ class VoiceTypingDaemon:
         native arm fence AFTER the mic opens (fail-closed: no fence → no capture).
         """
         self._listening.set()
+        self._native_ended_gate = False  # validation Issue 1: a fresh arm re-opens generic
+        # admission — the native-ended drop latch must never survive into THIS session.
         # P1.M1.T4.S4: generic-session setup ONLY — a native arm skips the engine output-mode
         # pin and the generic recovery draft (§4.8.1 B: no stream-engine session state, no
         # generic SessionRecovery for native; the lifecycle stores below run for BOTH routes).
@@ -2520,6 +2550,9 @@ class VoiceTypingDaemon:
             return  #   post-disarm partial must neither type nor count into latency
         if self._native_fence is not None:  # P1.M1.T4.S4: native partials are lifecycle-only
             return  # (the paired 'speech' event drives _touch_speech; nothing generic runs)
+        if self._native_ended_gate:  # validation Issue 1: a straggler partial of an ENDED
+            return  # native session (fence-cleared→_disarm window) must not mirror into
+        #   the generic stream engine — same race window as on_final's gate above.
         self._stream.on_partial(text)
         # P1.M6.T2.S2 (R.6): the engine tail is now current — newest visible fragment wins.
         # Defensive getattr (the _pending_tail_len seam style): minimal stream doubles in the
@@ -3795,6 +3828,11 @@ class VoiceTypingDaemon:
         # P1.M1.T4.S4: the capture is over on EVERY end cause — clear the fence + close the
         # offer queue in this same lock hold (a late final can no longer be routed native;
         # a later enqueue would return CLOSED without retaining — no session resurrection).
+        # validation Issue 1: the drop latch MUST be set BEFORE the fence clears — it is
+        # what makes on_final/_on_partial drop a straggler that lands in the fence-cleared→
+        # _disarm window (native_cancel orders the end BEFORE the disarm) instead of
+        # committing it through the generic output path. Cleared by the next _arm.
+        self._native_ended_gate = True
         self._native_close_capture_locked()
         handle, self._native_timer = self._native_timer, None
         if handle is not None:
@@ -4173,7 +4211,10 @@ class VoiceTypingDaemon:
         clear fence) → mic off in the SAME hold → [off-lock] host.cancel() (gated on
         _text_in_flight, exactly like _safe_abort: cancel BLOCKS forever unless a thread is
         inside text()) to discard the utterance's audio and unblock text(). A late final is
-        neither retained nor typed (the fence is cleared by the end)."""
+        neither retained nor typed: the fence is cleared by the end, and the native-ended
+        drop latch (set by _end_native_locked BEFORE the fence clears — validation Issue 1)
+        drops any straggler that lands in the fence-cleared→_disarm window instead of
+        letting it commit through the generic output path."""
         rec = None
         with self._lock:
             r = self._native
