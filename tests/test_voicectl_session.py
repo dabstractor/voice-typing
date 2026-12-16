@@ -284,8 +284,9 @@ def test_main_session_incomplete_reply_fails_clean(monkeypatch, tmp_path, capsys
 
 
 def test_main_session_none_reply_unchanged(monkeypatch, tmp_path, capsys):
-    """(c) The no-session reply rides the SAME bounded branch — existing message,
-    exit 1, clipboard untouched."""
+    """(c) The no-session reply rides the SAME bounded branch — the fixed message, exit 1,
+    clipboard untouched — and (Issue 2) the error rides STDERR with stdout EMPTY, so
+    `voicectl session | wl-copy` can never copy an error string."""
     calls: list[str] = []
     monkeypatch.setattr(_ctl, "_copy_session_to_clipboard", lambda t: calls.append(t))
     path = _session_wire(monkeypatch, tmp_path)
@@ -293,9 +294,10 @@ def test_main_session_none_reply_unchanged(monkeypatch, tmp_path, capsys):
     t = _serve_one(path, payload, [])
     code = _ctl.main(["session"])
     t.join(timeout=5)
-    out = capsys.readouterr().out
+    out, err = capsys.readouterr()
     assert code == 1
-    assert out == "error: no completed session yet\n"
+    assert out == ""                                          # stdout purity (Issue 2): nothing to copy
+    assert err == "error: no completed session yet\n"          # the SAME fixed message, on stderr
     assert calls == []
 
 
