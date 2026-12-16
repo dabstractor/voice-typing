@@ -64,6 +64,8 @@ from collections.abc import Iterable
 
 import fcntl
 
+from voice_typing.textproc import has_unsafe_controls  # P1.M4.T3.S1: the ONE definition of the unsafe set
+
 SCHEMA_VERSION = 1
 
 # Fixed error codes (the set is part of the contract; see module docstring).
@@ -146,11 +148,16 @@ def _clean_field(value, field_name: str) -> str:
 
     str, single-line, non-empty after strip; internal whitespace runs collapsed.
     Multi-line is rejected (a term is one line); ``"  a   b  "`` → ``"a b"``.
+    Control and bidi characters (ESC/NUL/BEL, zero-width, bidi overrides — the set
+    defined by ``textproc.has_unsafe_controls``) are REJECTED with a fixed-words
+    message; a user-taught term is never silently stripped. Tabs are controls.
     """
     if not isinstance(value, str):
         raise VocabularyError("invalid_term", f"{field_name} must be a string")
     if "\n" in value or "\r" in value:
         raise VocabularyError("invalid_term", f"{field_name} must be single-line")
+    if has_unsafe_controls(value):  # RAW value — before the collapse could hide tabs/controls
+        raise VocabularyError("invalid_term", f"{field_name} must not contain control or bidi characters")
     cleaned = " ".join(value.split())
     if not cleaned:
         raise VocabularyError("invalid_term", f"{field_name} must not be empty")

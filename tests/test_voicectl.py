@@ -1665,3 +1665,17 @@ def test_vocab_subparser_usage_printed_once_instead_of_without_term(monkeypatch,
     err = capsys.readouterr()
     _assert_usage_printed_once(err.err)
     assert err.out == ""
+
+
+def test_vocab_add_rejects_control_char(tmp_path, monkeypatch, capsys):
+    """P1.M4.T3.S2: a term carrying ESC is REJECTED — invalid_term with fixed words, stdout
+    empty, and the store file is byte-identical after the attempt (nothing written)."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert ctl.main(["vocab", "add", "hyprland"]) == 0          # seed a valid entry
+    path = tmp_path / "voice-typing" / "vocabulary.json"; before = path.read_bytes()
+    capsys.readouterr()
+    rc = ctl.main(["vocab", "add", "a\x1bb"])
+    out, err = capsys.readouterr()
+    assert rc == 1 and out == "" and "voicectl: vocab:" in err and "invalid_term" in err
+    assert "\x1b" not in err
+    assert path.read_bytes() == before                            # store file unchanged

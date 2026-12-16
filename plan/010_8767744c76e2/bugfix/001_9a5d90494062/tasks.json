@@ -197,7 +197,7 @@
           "type": "Milestone",
           "id": "P1.M4",
           "title": "Text-safety and protocol hardening (vocabulary boundaries, FrameReader memory, control bytes)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "Three defensive fixes: contraction-safe vocabulary word boundaries, a memory-bounded FrameReader runaway drain, and a control-byte/bidi guard on every path that reaches keystroke injection (block finals, streaming partials, user-taught vocabulary fields).",
           "tasks": [
             {
@@ -252,7 +252,7 @@
               "type": "Task",
               "id": "P1.M4.T3",
               "title": "Control-byte/bidi guard before keystroke injection (BUG-008)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "C0 controls, zero-width and bidi override characters pass through textproc.clean() to the typing backends. Add ONE pure sanitizer/predicate in textproc and apply it on every injection path: clean(), the streaming choke point, and vocabulary field validation.",
               "subtasks": [
                 {
@@ -274,7 +274,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S2",
                   "title": "Reject control/bidi characters in vocabulary term and heard fields",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M4.T3.S1"
@@ -291,7 +291,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S3",
                   "title": "Apply the sanitizer at the streaming type_text choke point",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M4.T3.S1"

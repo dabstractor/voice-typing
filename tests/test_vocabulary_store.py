@@ -442,7 +442,11 @@ def test_concurrent_adds_no_loss(tmp_path):
 # Bad input → fixed codes
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("bad", ["", "   ", "\t\n", "a\nb", "a\rb", 123, None, ["x"]])
+@pytest.mark.parametrize("bad", ["", "   ", "\t\n", "a\nb", "a\rb", 123, None, ["x"],
+                                 # P1.M4.T3.S2: control/bidi values (the set is S1's
+                                 # textproc.has_unsafe_controls — ESC, NUL, BEL, RLO, ZWSP,
+                                 # and TAB: a tab is C0, so it is now rejected, never collapsed)
+                                 "a\x1bb", "a\x00b", "a\x07b", "a\u202eb", "a\u200bb", "a\tb"])
 def test_bad_term_raises_invalid_term(tmp_path, bad):
     s = VocabularyStore(tmp_path / "v.json")
     with pytest.raises(VocabularyError) as ei:
@@ -458,6 +462,44 @@ def test_bad_heard_raises(tmp_path):
     with pytest.raises(VocabularyError) as ei:
         s.add("foo", instead_of=5)
     assert ei.value.code == "invalid_term"
+
+
+def test_bad_heard_control_char_raises_invalid_term(tmp_path):
+    """P1.M4.T3.S2: instead_of goes through the SAME validator (field name "instead-of")."""
+    s = VocabularyStore(tmp_path / "v.json")
+    for bad_heard in ("b\x1bar", "x\u202ey", "y\u200bz"):
+        with pytest.raises(VocabularyError) as ei:
+            s.add("foo", instead_of=bad_heard)
+        assert ei.value.code == "invalid_term"
+        assert "instead-of" in str(ei.value)  # the message names the field
+        assert "\x1b" not in str(ei.value) and "\u202e" not in str(ei.value)  # never the bytes
+
+
+def test_remove_rejects_control_char_in_fields(tmp_path):
+    """P1.M4.T3.S2: remove() validates term AND instead_of before any write."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("foo", instead_of="bar")
+    with pytest.raises(VocabularyError) as ei:
+        s.remove("foo", instead_of="b\x00ar")  # NUL in the heard form
+    assert ei.value.code == "invalid_term"
+    with pytest.raises(VocabularyError) as ei:
+        s.remove("f\x07oo", instead_of="bar")  # BEL in the term
+    assert ei.value.code == "invalid_term"
+    # The rejected removes changed NOTHING — the original entry is intact.
+    assert s.listing() == [("foo", ["bar"], False)]
+
+
+def test_control_char_message_is_fixed_words(tmp_path):
+    """P1.M4.T3.S2: the rejection names the field, never echoes the raw bytes (a repr of
+    a bidi override is itself an active bidi sequence in a terminal)."""
+    s = VocabularyStore(tmp_path / "v.json")
+    with pytest.raises(VocabularyError) as ei:
+        s.add("a\u202eb")
+    msg = str(ei.value)
+    assert ei.value.code == "invalid_term"
+    assert "term" in msg
+    assert "control or bidi" in msg
+    assert "a\u202eb" not in msg and "\u202e" not in msg
 
 
 @pytest.mark.parametrize("heard", ["foo", "FOO", " foo ", "FoO"])
