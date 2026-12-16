@@ -25,6 +25,7 @@ Additional requirements:
 - 100% local. No network calls at runtime (model downloads at install time are fine).
 - Lag/stutter/buffering reduced to imperceptible levels: partials updating every ~200 ms; finalized text landing well under ~1.5 s after end of utterance.
 - Primary consumer is the focused Wayland window (Hyprland); typing works into any focused window.
+- Let users teach dictation names, jargon, and preferred spellings as mistakes come up. Save their vocabulary locally and reuse it in the right context without requiring them to type an example before each session (§4.11).
 
 Decisions already made with the user (do not revisit):
 - **Activation:** toggle (start/stop via a control command; hotkey binding is Phase 2). Never auto-stops on silence.
@@ -217,7 +218,7 @@ The Rev 1 output model — partials visible only in the status display, one appe
 
 **Rolling context prompt.** Every decode is conditioned on the committed text **back to the last sentence boundary** (last `.`/`!`/`?`), capped at ~200 tokens (Whisper's ~224-token prompt budget — code constant): partial decodes via `initial_prompt_realtime`, commit decodes via `initial_prompt`. Both kwargs exist in the installed RealtimeSTT 1.0.2 but are constructor-static — the child MUST make them dynamic (update between utterances); if that fails, degrade to context-free decoding and log (never crash). This is the primary fix for mid-paragraph fragments starting capitalized or acquiring spurious trailing periods: the decoder is told it is *continuing*, not starting.
 
-Ordinary starts use only the daemon's own rolling dictation. An opt-in integration can supply the initial prompt from existing editor text (§4.8.1); later utterances return to the normal rolling source.
+Ordinary starts do not inherit an editor seed. An opt-in integration can supply the initial prompt from existing editor text (§4.8.1); later utterances return to the normal rolling source. Saved vocabulary (§4.11) is independent of this handoff and remains available throughout the session.
 
 **Deterministic guards (textproc, Rev 2).** Applied at typing time (pure, unit-tested):
 - **Casing:** if `committed` does not end a sentence (no terminal `. ! ?`), lowercase the fragment's first word.
@@ -402,7 +403,7 @@ blocklist = ["thank you.", "thanks for watching.", "you", "bye.", "thank you for
 level = "INFO"            # "INFO" = one structured per-utterance latency line + the startup device/models line; "DEBUG" = also the raw monotonic timestamps. Read live with `journalctl --user -u voice-typing -f`.
 ```
 
-Config file search order: `$XDG_CONFIG_HOME/voice-typing/config.toml`, then repo `config.toml`, then built-in defaults. `install.sh` copies the repo default to XDG if absent.
+Config file search order: `$XDG_CONFIG_HOME/voice-typing/config.toml`, then repo `config.toml`, then built-in defaults. `install.sh` copies the repo default to XDG if absent. Personal vocabulary has its own local store (§4.11); routine vocabulary edits do not require changing `config.toml` or restarting the service.
 
 **Idle auto-stop** (`asr.auto_stop_idle_seconds`, default `30.0`): while listening, if no recognized speech (a realtime partial) arrives for this many seconds, the daemon auto-disarms immediately (no drain — by definition no utterance is in flight after this long silent) — it fires the `Recording Stopped` toast and writes a journal `INFO` line (`voice-typing auto-stop: 30.0s of no recognized speech; disarming`). Partials reset the clock while you talk, so it only triggers when you genuinely go silent (a forgotten hot-mic guard, NOT a mid-thought cut — that is governed by `post_speech_silence_duration`). A background `_idle_watchdog` thread ticks ~1s and re-checks the deadline under the listen lock so a late partial cancels the stop. `0` disables. Auto-stop disarms the mic but does NOT unload models by itself — it starts the slower idle-unload clock (below).
 
@@ -427,7 +428,7 @@ Status consumers (all read the state file above): `voicectl status`, the state-f
 3. Reject if lowercase-stripped-of-trailing-punctuation form is in blocklist.
 4. Return cleaned text. Caller appends a single space when `append_space`.
 
-Unit-test this module (pure python, fast).
+Unit-test this module (pure python, fast). Apply opt-in vocabulary corrections (§4.11) before delivery, without resurrecting a final rejected by these filters.
 
 ### 4.8 `voicectl` (`ctl.py`)
 
@@ -533,6 +534,26 @@ WantedBy=graphical-session.target
 
 The project exposes CLI commands and opt-in editor-local actions (§4.8.1). It does not ship, install, or source desktop/compositor bindings. Users who want global shortcuts may map `voicectl toggle`, `toggle-block`, `toggle-stream`, or `cancel` in their own configuration. Document `systemctl --user stop voice-typing` as a socket-independent stop for users of the supplied systemd service, not as a required shortcut.
 
+### 4.11 Personal vocabulary — teach dictation names and phrases
+
+**Common workflow.** A user who keeps seeing “Hyperland” can teach dictation `hyprland` once and then keep speaking normally. Start with a preferred spelling. If the model still makes a predictable mistake, tell it which text to replace. The interface uses words and phrases, not prompt templates, weights, phonetics, or model-specific options.
+
+```sh
+voicectl vocab add hyprland                               # Prefer this spelling in ordinary dictation
+voicectl vocab add hyprland --instead-of Hyperland          # Also correct this recurring transcription
+voicectl vocab add 'CTranslate2' --profile linux            # Keep specialized terms in a named list
+voicectl vocab list                                        # See saved entries and the selected profile
+voicectl vocab remove hyprland --instead-of Hyperland       # Remove only the correction; keep the hint
+```
+
+- **Manage and undo.** `voicectl vocab --help` shows the common workflow. `add` accepts a word or quoted phrase and is safe to repeat; adding another `--instead-of` spelling extends the same entry. `remove` without `--instead-of` removes the term and its corrections from that list. `add` and `remove` confirm the list changed and say that changes apply on the next start. `list --profile NAME` shows what that profile uses and distinguishes inherited entries from its own. Management works without a running daemon and never opens the mic.
+- **Use the right list.** With no setup, ordinary dictation uses the default list (initially empty). `--profile NAME` on `add` creates a named list if needed. `voicectl vocab use linux` chooses it for future starts; `use default` returns to the default list, and `use off` disables vocabulary until the user selects a list again, without deleting anything. Named profiles add to the default list and override its rule for the same heard spelling. For a one-session override, arm with `voicectl start --vocab linux` (also supported by `toggle` and the stream/block variants of both commands); `--vocab off` opts that session out. Pi and Neovim expose an optional `vocabulary_profile` setting with the same selection semantics, so users can set a profile in their editor or project configuration without changing their normal Start action. An explicit session choice wins over the saved choice. Toggling an active generic session off still stops it; the override is for arming only. Vocabulary selection never changes delivery routing, scans files or titles, or grants access to extra editor context.
+- **Save locally; apply on the next start.** Keep a separate, portable store under `$XDG_CONFIG_HOME/voice-typing/` (fallback `~/.config/voice-typing/`), with atomic writes and safe concurrent updates. Snapshot the effective list at arm; changes do not alter in-flight text and require no daemon restart or warm-model reload. `voicectl status` shows the active profile while armed or the saved selection when idle, plus whether word hints are unavailable or some did not fit. It does not print vocabulary entries; listing them is explicit. Invalid CLI edits or unknown explicit profiles get a clear error. A broken store must not be silently overwritten or prevent plain dictation: start with vocabulary off and show an actionable warning.
+
+**Recognition and delivery contract.** On supported models, pass a bounded set of preferred terms to both partial and final decoding (e.g. faster-whisper hotwords). These are soft hints, not guaranteed insertions. They coexist with editor seeding and rolling context and do not enable pre-caret capture when it is disabled. Prioritize the selected profile's terms if the model's budget is tight; make omissions discoverable without requiring users to count tokens. If hints are unavailable, keep dictation and explicit corrections working. No network calls, retraining, or extra model required.
+
+`--instead-of` is an explicit correction, not another hint: match literal, case-insensitive whole words or phrases, not substrings; preserve surrounding punctuation and emit the user's exact spelling and casing. A term with a correction also normalizes case variants of its preferred spelling. Use the longest applicable match at a given position, replace each match once without chaining, and reject conflicting mappings within one list. Apply corrections within a single utterance: on a partial only after the full match has a known right boundary; on the final, the utterance end is also a boundary. Compare against the text actually displayed when revising a live tail, and do not let continuation casing guards undo preferred casing. Use the same corrected final for stream, block, native editor offers, and their corresponding feedback and recovery. Keep existing filter, minimal-edit, cancel, stop, and pinned-target guarantees: no editing previous commits and no extra rewrite of a tail left behind by immediate stop. Vocabulary entries and editor seeds are not logged.
+
 ---
 
 ## 5. Installation
@@ -586,6 +607,12 @@ Assert: (a) while speech streams, typing deltas arrive at least every 500 ms; a 
 - **T10c — each real editor with a fake socket server:** Use shared protocol vectors. Test live pre-caret capture (including unsaved/multibyte/multiline and 4 KiB boundary cases), privacy opt-out, status, unsupported targets, multiple finals with spacing and one undo per final, and no modifications outside the exact splice. Inject a final after caret movement, manual edit, undo, an edit-and-return, target switch/close, mode change, reload, and lost/duplicate/out-of-order frame; assert zero further writes and a visible warning. Prove Stop applies an eligible in-flight final while Cancel does not. Use released upstream Pi and stock Pi-Bolt in isolated PTYs to cover the mapped external-editor action (including remap), Pi submit and session switch; headless Neovim suffices for splice/undo tests, with a PTY for Insert controls and window/process exit. On both adapters run Start→final→Stop plus target loss with a non-default XDG runtime directory and without `DISPLAY`, `WAYLAND_DISPLAY`, `TMUX`, compositor helpers, injection/clipboard tools, or project paths on `PATH`. Verify in-editor warning and a transcript-free status hint when desktop notifications are unavailable. Record verified editor versions. A fake warning sink is sufficient for daemon desktop notification tests.
 - **T10d — end-to-end smoke (record result, or mark hardware-dependent checks pending user run):** In Pi with real service, dictate at a mid-draft caret, Stop mid-phrase, and Undo. Start again and open Neovim via the external-editor action during a delayed final: expect loss warning, no write in either editor from that session, and recover text if accepted. Start in Neovim after unsaved manual edits, dictate and Stop; verify the insertion stays in that buffer and is not auto-saved. Close Neovim mid-dictation and check that the late final cannot land in Pi; verify warning/recovery. Restart dictation in Pi explicitly. Switch tmux panes while dictating and verify the other pane receives nothing. Verify that Pi and Neovim reused the same resident recorder on a warm sequence. The installed service is used for this opt-in smoke only; no automatic restart of the user's service.
 
+**T11 — Personal vocabulary (§4.11):**
+
+- **T11a — User workflow:** From an empty store, add `hyprland`, add/remove its correction, and inspect the result without running the service. Verify persistence, profile precedence (default, named, per-start override, off), the same choice from each adapter, and that edits affect the next arm without reloading a warm model. Verify atomic/concurrent updates, actionable bad-input and malformed-store handling, and unchanged behavior with no vocabulary.
+- **T11b — Recognition and output:** With a fake decoder, assert bounded hints on both decode paths, preservation of editor-seed and rolling-context behavior, and graceful fallback with hints unavailable. Feed `Hyperland`, an incomplete live phrase, neighbors such as `Hyperlander`, overlapping and Unicode phrases, and rejected/cancelled finals. Assert exact configured casing, no substring or recursive rewrites, no extra revisions beyond the pending tail, and consistent accepted text in stream, block, native offers, and recovery. Verify terms and seeds do not appear in logs or vocabulary status metadata.
+- **T11c — Real speech replay:** Compare hints off vs. on, with corrections disabled, using representative recordings of domain terms in sentences plus unrelated sentences and plausible confusables. Report term accuracy, unwanted substitutions, and partial/final latency separately; do not count deterministic replacements as evidence that recognition improved. Confirm a recurring alias yields the exact final spelling with corrections enabled. Record unverified environments as such.
+
 ---
 
 ## 7. Acceptance criteria (definition of done)
@@ -604,6 +631,7 @@ Assert: (a) while speech streams, typing deltas arrive at least every 500 ms; a 
 12. **Cancel fallback:** with evdev unavailable, `voicectl cancel` performs the same rewind over the socket (T8e) and the daemon logs the listener failure once at arm.
 13. **System-wide delivery:** Stream and block use the same generic key injector; block sends no partials to the target. Neither detects the application, routes to tmux, or writes the clipboard. Native one-edit insertion is only offered by explicit application integrations. Rev 4 lab results are not a graduation or release gate.
 14. **Editor integrations (§4.8.1):** Both independently installable adapters use the same resident daemon, with one native undoable edit per final and no writes to any other target. Moving or losing the target stops insertion, shows a warning, and makes unconfirmed finals recoverable; a new explicit Start captures fresh context. T10a–c must pass and T10d results (including any unverified hardware acceptance) must be reported before claiming completion.
+15. **Personal vocabulary (§4.11):** A single command saves a new term; the next dictation session uses it without a service restart, model reload, or manual seed. Optional corrections produce the chosen spelling in accepted finals, and profile scope and opt-out are easy to inspect and change. T11a–b must pass; T11c must demonstrate a recognition benefit on representative domain speech without materially increasing false substitutions or breaking existing latency targets before claiming the hint path works on that model.
 
 ## 8. Known risks & prescribed mitigations
 
@@ -641,6 +669,6 @@ Assert: (a) while speech streams, typing deltas arrive at least every 500 ms; a 
 
 - Moonshine Streaming (medium, 107 ms, beats large-v3 WER) or Voxtral-Mini-4B-Realtime as a single-model true-streaming engine once tooling matures — engine layer is isolated in `daemon.py` to keep this swap cheap.
 - Hybrid engine behind the `recorder_host` event protocol: a true-streaming transducer (near-zero wobble live words) + a big batch model (large-v3 at float16) for authoritative finals — the two-tier design done right on the desktop GPU (3080 Ti). Offline bake-off harness + findings: `tools/asr-lab/` (2026-01: turbo@float16 dominates polled whisper arms; streaming transducers wobble ~10× less but trail on WER — pending real-voice clips in `tools/asr-lab/voice/`).
-- Personal vocabulary biasing (hotwords / prompt seeding from a user word list) — targeted at wrong-but-plausible-word errors; pending real-voice error taxonomy from the lab clips.
-- Waybar/eww overlay UI; per-app profiles; voice commands ("new line", "scratch that"); punctuation-command mode.
+- Automatic vocabulary-profile selection from app or project discovery and learned suggestions from user edits. Explicit vocabulary profiles and corrections are in scope now (§4.11); automatic learning and hypothesis reranking are not required.
+- Waybar/eww overlay UI; per-app settings beyond vocabulary; voice commands ("new line", "scratch that"); punctuation-command mode.
 - Better microphone (hardware) — webcam mic is the current accuracy ceiling.
