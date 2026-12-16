@@ -11,12 +11,20 @@ context seed probe (`VoiceTypingDaemon._focus_seed`) and the global-hotkey dispa
                              client is its child. (The 2026-11-27 TmuxBackend tested
                              /proc/<window pid>/exe for "tmux" — always the emulator's
                              exe, so its tmux path never fired on a real desktop.)
+                             tmux_focus() answers the three-state version (BUG-003):
+                             'none' / 'single' (front set) / 'ambiguous' (>1 attached
+                             client under ONE window pid — hyprctl reports one pid per
+                             window, so ancestry cannot pick); focused_tmux() returns the
+                             front ONLY when 'single' — None on ambiguity (never a guess).
   3. nvim_servers() + resolve() — the published nvim that owns the keyboard. A UI nvim
                              opens $XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock
                              (integrations/neovim hotkey.lua; NO registry file). With a tmux
                              pane focused the match is the pane TTY (nvim's stdin is the
                              pane's pty); otherwise the nvim pid chain must run under the
-                             focused window pid (terminal-direct and GUI nvim).
+                             focused window pid (terminal-direct and GUI nvim). resolve()
+                             REFUSES when >1 tmux client OR >1 nvim process sits under the
+                             one window pid (Surface kind 'ambiguous', BUG-003) instead of
+                             guessing a target.
 
 ZERO synthesized keystrokes and ZERO clipboard use: context comes from `tmux capture-pane`
 cut at the pane cursor, never from select-all + copy.
@@ -46,6 +54,8 @@ _TMUX_CLIENT_FMT = (
     "#{client_pid}\t#{client_tty}\t#{client_session}\t#{pane_id}\t#{pane_tty}"
     "\t#{pane_current_command}\t#{cursor_x}\t#{cursor_y}"
 )
+
+PROC_ROOT = "/proc"  # module constant, read at CALL time so tests can point it at a fake tree
 
 
 def _run(cmd: list[str], *, input: str | None = None, timeout: float,
@@ -126,6 +136,40 @@ def is_descendant(pid: int, ancestor: int, *, max_depth: int = 32) -> bool:
     return False
 
 
+def descendants(ancestor: int, *, max_procs: int = 4096) -> set[int]:
+    """Every pid whose parent chain reaches `ancestor` (transitive children) — BUG-003 (focus_router
+    Decision 3). ONE pass over <PROC_ROOT>/[0-9]*/stat builds a ppid map (same split-after-last-')'
+    rule as _ppid: comm may contain spaces/parens), then BFS — cheaper than per-pid upward walks.
+    Bounded: at most `max_procs` stat reads. NEVER raises: non-numeric names, unparseable stat content
+    and unreadable (dead) pids are skipped; a missing ancestor yields set()."""
+    kids: dict[int, list[int]] = {}
+    try:
+        names = os.listdir(PROC_ROOT)
+    except OSError:
+        return set()
+    read = 0
+    for name in names:
+        if not name.isdigit():
+            continue
+        if read >= max_procs:
+            break
+        read += 1
+        try:
+            with open(os.path.join(PROC_ROOT, name, "stat"), encoding="ascii", errors="replace") as fh:
+                data = fh.read()
+            ppid = int(data[data.rfind(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(name))
+    out: set[int] = set()
+    stack, seen = [ancestor], {ancestor}
+    while stack:
+        for child in kids.get(stack.pop(), ()):
+            if child not in seen:
+                seen.add(child); out.add(child); stack.append(child)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 2. tmux: the client under the focused window and its active pane
 # ---------------------------------------------------------------------------
@@ -159,17 +203,30 @@ def tmux_clients() -> list[TmuxFront]:
     return fronts
 
 
-def focused_tmux(window: dict | None = None, fronts: list[TmuxFront] | None = None) -> TmuxFront | None:
-    """The client whose pid runs under the focused window pid (terminal → tmux client)."""
+def tmux_focus(window: dict | None = None, fronts: list[TmuxFront] | None = None) -> tuple[str, TmuxFront | None]:
+    """(state, front) for the tmux clients running under the focused window pid — BUG-003: NEVER guess.
+    state: 'none' (no client / no compositor answer), 'single' (exactly one — front set), 'ambiguous'
+    (two or more attached clients descend from the window pid: two tmux sessions in the splits of ONE
+    terminal. hyprctl reports ONE pid per window, so ancestry cannot tell them apart; the caller must
+    refuse — TmuxBackend falls back to keystrokes (which reach the focused split), the hotkey refuses).
+    Every attached client is checked through is_descendant (the _ppid seam), independent of list order."""
     window = window if window is not None else focused_window()
     if not window:
-        return None
+        return "none", None
     if fronts is None:
         fronts = tmux_clients()
-    for front in fronts:
-        if is_descendant(front.client_pid, window["pid"]):
-            return front
-    return None
+    hits = [f for f in fronts if is_descendant(f.client_pid, window["pid"])]
+    if len(hits) == 1:
+        return "single", hits[0]
+    return ("ambiguous", None) if hits else ("none", None)
+
+
+def focused_tmux(window: dict | None = None, fronts: list[TmuxFront] | None = None) -> TmuxFront | None:
+    """The ONE client under the focused window pid, or None — INCLUDING when the target is ambiguous
+    (two clients under one pid: refusal, not a guess; BUG-003). Use tmux_focus() to tell 'none' from
+    'ambiguous'."""
+    state, front = tmux_focus(window, fronts)
+    return front if state == "single" else None
 
 
 def _cell_width(ch: str, col: int) -> int:
@@ -331,21 +388,41 @@ def _proc_comm_tty(pid: int) -> tuple[str, str | None]:
     return comm, nvim_tty(pid)
 
 
+def nvim_processes(window_pid: int) -> list[int]:
+    """nvim processes among the descendants of `window_pid` — by comm, NOT by published socket (BUG-003).
+    Sorted (deterministic). >1 under one terminal pid is ambiguous for resolve(); T4.S1 uses ==1 with
+    no socket for 'nvim-unreachable'. A pid that dies between the stat pass and the comm read is skipped."""
+    out: list[int] = []
+    for pid in sorted(descendants(window_pid)):
+        try:
+            if _proc_comm_tty(pid)[0].startswith("nvim"):
+                out.append(pid)
+        except OSError:
+            continue
+    return out
+
+
 @dataclass(frozen=True)
 class Surface:
-    """What the keyboard is talking to right now."""
+    """What the keyboard is talking to right now. 'ambiguous': two or more tmux clients
+    (detail 'tmux') or nvim processes (detail 'nvim') under ONE window pid — refuse, never
+    guess (BUG-003). detail is a fixed text-free CODE (not a sentence, never a pid/text)."""
 
-    kind: str                  # "nvim" | "tmux" | "generic"
+    kind: str                  # "nvim" | "tmux" | "generic" | "ambiguous"  (T4.S1 adds "nvim-unreachable")
     window: dict | None
     tmux: TmuxFront | None
     nvim: dict | None          # the registry entry when kind == "nvim"
+    detail: str | None = None  # LAST + defaulted (frozen dataclass): 'tmux'/'nvim' codes when ambiguous
 
 
 def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
             servers: list[dict] | None = None) -> Surface:
-    """nvim (native client) > tmux (paste + capture seed) > generic (keystrokes)."""
+    """nvim (native client) > tmux (paste + capture seed) > ambiguous (REFUSED: >1 tmux client or
+    >1 nvim process under the focused window pid — BUG-003) > generic (keystrokes)."""
     window = window if window is not None else focused_window()
-    front = focused_tmux(window, fronts) if window else None
+    state, front = tmux_focus(window, fronts) if window else ("none", None)
+    if state == "ambiguous":  # two tmux clients under ONE pid: refuse before anything is picked (BUG-003)
+        return Surface("ambiguous", window, None, None, detail="tmux")
     if servers is None:
         servers = nvim_servers()
     if front is not None:
@@ -358,6 +435,8 @@ def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
                 return Surface("nvim", window, front, entry)
         return Surface("tmux", window, front, None)
     if window:  # bare terminal / GUI: an nvim under the focused window pid
+        if len(nvim_processes(window["pid"])) > 1:  # two editors under ONE pid: refuse, never pick by pid
+            return Surface("ambiguous", window, None, None, detail="nvim")
         cands = [e for e in servers if is_descendant(int(e.get("pid") or 0), window["pid"])]
         for entry in cands:  # a foreground tty owner first (an nvim started on its own tty)
             if in_foreground(int(entry["pid"])):

@@ -163,6 +163,7 @@ def test_resolve_nvim_by_pane_tty_then_tmux_then_ancestry_then_generic(monkeypat
     other = {"pid": 935061, "tty": "/dev/pts/168", "server": "x"}
     monkeypatch.setattr(focus, "focused_window", lambda: window)
     monkeypatch.setattr(focus, "_ppid", lambda pid: {4009648: 4009566, 935061: 4009566}.get(pid, 0))
+    monkeypatch.setattr(focus, "nvim_processes", lambda pid: [])  # BUG-003: no real-/proc sweep in a unit test
     monkeypatch.setattr(focus, "in_foreground", lambda pid: False)  # the real stat of every core
 
     monkeypatch.setattr(focus, "tmux_clients", lambda: [pane])
@@ -452,3 +453,70 @@ def test_private_tmux_cjk_caret_row_cuts_by_cells(private_tmux):
     )
     assert "abc" not in rows[-1], "text after the caret leaked into the seed"
     assert "LINE-ABOVE" in seed, "rows above the caret must be kept whole (positive control)"
+
+
+# === BUG-003 / P1.M1.T3.S1: refuse an ambiguous tmux/nvim target under ONE window pid ============
+
+
+def _fake_proc(root, *rows):
+    """rows = (pid, comm, ppid); writes <root>/<pid>/stat exactly like /proc (comm may have spaces/parens)."""
+    for pid, comm, ppid in rows:
+        d = root / str(pid); d.mkdir()
+        (d / "stat").write_text(f"{pid} ({comm}) S {ppid} 0 0 0\n", encoding="ascii")
+
+
+def test_descendants_bfs_over_a_fake_proc_root(tmp_path, monkeypatch):
+    _fake_proc(tmp_path, (100, "kitty", 1), (200, "tmux", 100), (300, "zsh", 100),
+               (201, "nvim (x)", 200), (202, "nvim", 200), (301, "bash", 300), (999, "unrelated", 1))
+    (tmp_path / "cpuinfo").write_text("junk")                       # non-numeric entry: skipped
+    (tmp_path / "777").mkdir(); (tmp_path / "777" / "stat").write_text("garbage")  # unparseable: skipped
+    monkeypatch.setattr(focus, "PROC_ROOT", str(tmp_path))
+    assert focus.descendants(100) == {200, 300, 201, 202, 301}
+    assert focus.descendants(200) == {201, 202}
+    assert focus.descendants(999) == set() and focus.descendants(12345) == set()
+    assert focus.descendants(100, max_procs=1) == set()          # bounded: one stat read, no raise
+    assert len(focus.descendants(100, max_procs=3)) <= 3
+
+
+def test_tmux_focus_none_single_ambiguous(monkeypatch):
+    parents = {4009648: 4009566, 4009649: 4009566, 5000: 7}
+    monkeypatch.setattr(focus, "_ppid", lambda pid: parents.get(pid, 0))
+    a = focus.TmuxFront(4009648, "main", "%3", "/dev/pts/7", "zsh", 0, 0)
+    b = focus.TmuxFront(4009649, "other", "%4", "/dev/pts/8", "zsh", 0, 0)
+    other = focus.TmuxFront(5000, "x", "%9", "/dev/pts/9", "zsh", 0, 0)
+    w = {"pid": 4009566, "class": "Alacritty"}
+    assert focus.tmux_focus(w, [a, b]) == ("ambiguous", None)     # two splits, ONE pid: refuse
+    assert focus.focused_tmux(w, [a, b]) is None
+    assert focus.tmux_focus(w, [a, other]) == ("single", a) and focus.focused_tmux(w, [a, other]) is a
+    assert focus.tmux_focus(w, [other]) == ("none", None)
+    monkeypatch.setattr(focus, "focused_window", lambda: None)
+    assert focus.tmux_focus() == ("none", None) and focus.focused_tmux() is None
+
+
+def test_nvim_processes_are_the_nvim_descendants(tmp_path, monkeypatch):
+    _fake_proc(tmp_path, (100, "kitty", 1), (201, "nvim (x)", 100), (202, "nvim", 100), (301, "bash", 100))
+    monkeypatch.setattr(focus, "PROC_ROOT", str(tmp_path))
+    comms = {201: ("nvim (x)", "/dev/pts/7"), 301: ("bash", None)}
+    def fake(pid):
+        if pid == 202:
+            raise OSError(202)                                   # died between the stat pass and the comm read
+        return comms[pid]
+    monkeypatch.setattr(focus, "_proc_comm_tty", fake)
+    assert focus.nvim_processes(100) == [201]                    # sorted; dead skipped; non-nvim excluded
+
+
+def test_resolve_refuses_ambiguous_targets(monkeypatch):
+    w = {"pid": 4009566, "class": "Alacritty"}
+    monkeypatch.setattr(focus, "focused_window", lambda: w)
+    monkeypatch.setattr(focus, "_ppid", lambda pid: {4009648: 4009566, 4009649: 4009566}.get(pid, 0))
+    a = focus.TmuxFront(4009648, "main", "%3", "/dev/pts/7", "nvim", 0, 0)
+    b = focus.TmuxFront(4009649, "other", "%4", "/dev/pts/8", "zsh", 0, 0)
+    core = {"pid": 2950857, "tty": "/dev/pts/7", "server": "x"}
+    monkeypatch.setattr(focus, "tmux_clients", lambda: [a, b])
+    s = focus.resolve(servers=[core])
+    assert (s.kind, s.detail, s.tmux, s.nvim) == ("ambiguous", "tmux", None, None)  # even though a server matches pane a's tty
+    monkeypatch.setattr(focus, "tmux_clients", lambda: [])
+    monkeypatch.setattr(focus, "nvim_processes", lambda pid: [11, 22])
+    s = focus.resolve(servers=[core])
+    assert (s.kind, s.detail, s.nvim) == ("ambiguous", "nvim", None)                 # no server picked
+    assert focus.Surface("generic", w, None, None).detail is None                   # default keeps constructors valid
