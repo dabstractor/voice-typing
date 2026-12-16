@@ -44,9 +44,11 @@ class _StubDaemon:
         self.calls.append("toggle"); self._listening = not self._listening  # noqa: E702
     def start(self): self.calls.append("start"); self._listening = True  # noqa: E702
     def stop(self): self.calls.append("stop"); self._listening = False  # noqa: E702
-    def cancel(self):
+    def cancel(self, *, keystroke_deleted_char: bool = True):
         # P1.M2.T7.S1: mirror VoiceTypingDaemon.cancel() — records the call, returns the shape
-        # dispatch passes through verbatim ({ok, listening, **status_snapshot()}).
+        # dispatch passes through verbatim ({ok, listening, **status_snapshot()}). The socket path
+        # passes keystroke_deleted_char=False (daemon._dispatch, BUG-004); the stub must accept
+        # the same keyword-only contract the real daemon honors (mirrors test_voicectl.py's stub).
         self.calls.append("cancel")
         return {"ok": True, "listening": self._listening, **self.status_snapshot()}
     def request_shutdown(self): self.calls.append("quit")
@@ -468,3 +470,152 @@ def test_socket_start_context_round_trip(server):
     r = json.loads(_send(path, {"cmd": "start-context", "context": "abc", "mode": "block"}))
     assert r == _srv._daemon._context_reply
     assert _srv._daemon.context_calls == [("abc", False)]
+
+
+# ===========================================================================
+# P1.M4.T2.S2 — the request field "vocab" (PRD §4.11, architecture contract 6):
+# _dispatch re-validates it BEFORE any arm state change, refuses unknown names
+# and non-strings with the fixed {ok:false, listening:false} convention, passes
+# a broken store through (P1.M4.T3.S2 degrades it to vocabulary off + warning),
+# and passes kw ONLY when the request carries it (duck-typed no-arg stubs keep
+# working; the no-field wire is byte-identical).
+# ===========================================================================
+
+from voice_typing import vocabulary  # P1.M4.T2.S2: store seam for the "vocab" field tests
+
+
+class _KwargStubDaemon(_StubDaemon):
+    """_StubDaemon that records the arm kwargs (P1.M4.T2.S2): toggle/start take **kw;
+    start_context takes the vocab keyword. arm_kwargs entries are (name, ...) tuples —
+    the empty-dict case proves the no-arg contract still rides the same path."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.arm_kwargs: list[tuple] = []
+
+    def toggle(self, **kw):
+        self.arm_kwargs.append(("toggle", kw))
+        return super().toggle()
+
+    def start(self, **kw):
+        self.arm_kwargs.append(("start", kw))
+        return super().start()
+
+    def start_context(self, context, *, streaming=None, vocab=None):
+        self.arm_kwargs.append(("start-context", context, streaming, vocab))
+        return super().start_context(context, streaming=streaming)
+
+
+@pytest.fixture
+def xdg_store(monkeypatch, tmp_path):
+    """XDG_CONFIG_HOME -> tmp_path, with a seeded store holding the 'linux' profile
+    (default_store() resolves XDG_CONFIG_HOME at CALL time, so setenv precedes every use)."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    vocabulary.default_store().add("systemd", profile="linux")
+    return tmp_path
+
+
+def test_dispatch_vocab_valid_toggle_passes_kwarg(xdg_store):
+    """D1: {"cmd":"toggle","vocab":"linux"} -> ok; the daemon gets vocab= only."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "toggle", "vocab": "linux"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("toggle", {"vocab": "linux"})]
+
+
+def test_dispatch_vocab_start_block_combines_streaming_and_vocab(xdg_store):
+    """D2: start-block carries BOTH streaming=False and vocab (the wire keeps mode + vocab)."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "start-block", "vocab": "linux"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("start", {"streaming": False, "vocab": "linux"})]
+
+
+def test_dispatch_vocab_toggle_stream_off(xdg_store):
+    """D3: 'off' is a VALID choice — toggle-stream arms with streaming=True + vocab='off'."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "toggle-stream", "vocab": "off"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("toggle", {"streaming": True, "vocab": "off"})]
+
+
+def test_dispatch_vocab_start_default(xdg_store):
+    """D4: 'default' resolves with no profile of that name in the store (built-in choice)."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "start", "vocab": "default"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("start", {"vocab": "default"})]
+
+
+def test_dispatch_vocab_unknown_refuses_before_state_change(xdg_store):
+    """D5: unknown name -> the pinned refusal; the daemon method is NEVER called, so an
+    armed stub stays armed (a bad --vocab can never disarm via toggle)."""
+    stub = _KwargStubDaemon(listening=True)   # armed FIRST: the refusal must not disarm
+    r = _disp_on(stub, {"cmd": "toggle", "vocab": "nope"})
+    assert r == {"ok": False, "listening": False,
+                 "error": "start rejected: unknown vocabulary profile"}
+    assert stub.arm_kwargs == []
+    assert stub.is_listening() is True        # state untouched (CRITICAL #9)
+
+
+def test_dispatch_vocab_non_string_refused_without_coercion(xdg_store):
+    """D6: a list/number/bool in "vocab" -> the fixed type refusal; NEVER str()-coerced,
+    never dispatched (a dict/number must not become a profile name; TypeError guard)."""
+    for bad in (["linux"], 42, True):
+        stub = _KwargStubDaemon()
+        r = _disp_on(stub, {"cmd": "toggle", "vocab": bad})
+        assert r == {"ok": False, "listening": False,
+                     "error": "start rejected: 'vocab' must be a string"}, bad
+        assert stub.arm_kwargs == [], bad
+
+
+def test_dispatch_start_context_vocab_unknown_adds_context_seeded(xdg_store):
+    """D7: start-context + unknown vocab -> the refusal PLUS context_seeded:false; the
+    daemon method is not called (no seed side effects)."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "start-context", "context": "s", "vocab": "nope"})
+    assert r == {"ok": False, "listening": False, "context_seeded": False,
+                 "error": "start rejected: unknown vocabulary profile"}
+    assert stub.arm_kwargs == [] and stub.context_calls == []
+
+
+def test_dispatch_start_context_vocab_valid_records_triple(xdg_store):
+    """D8: start-context + a valid vocab -> start_context(context, streaming, vocab) recorded."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "start-context", "context": "s", "vocab": "linux"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("start-context", "s", None, "linux")]
+
+
+def test_dispatch_vocab_broken_store_passes_through_with_warning(xdg_store, caplog):
+    """D9: an UNREADABLE store does NOT refuse (contract 1): the request passes through with
+    the vocab kwarg; ONE codes-only warning is logged (never the file content). T3.S2 owns
+    the degrade-to-off + warning on the real daemon."""
+    broken = vocabulary.store_path()
+    broken.write_bytes(b"{not json")
+    stub = _KwargStubDaemon()
+    with caplog.at_level("WARNING", logger="voice_typing.daemon"):
+        r = _disp_on(stub, {"cmd": "toggle", "vocab": "linux"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("toggle", {"vocab": "linux"})]   # NOT refused
+    assert "broken_store" in caplog.text
+    assert "{not json" not in caplog.text                        # codes only, never content
+
+
+def test_dispatch_no_vocab_field_keeps_no_arg_contract(xdg_store):
+    """D10: the no-field wire is unchanged — toggle() rides with NO kwargs at all, and
+    _arm_kwargs({}, None) == {} (the duck-typed `def toggle(self)` contract)."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "toggle"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == [("toggle", {})]
+    assert daemon.ControlServer(stub)._arm_kwargs({}, None) == {}
+
+
+def test_dispatch_vocab_field_ignored_on_non_arm_commands(xdg_store):
+    """D11: "vocab" on a non-arm command is IGNORED (no validation, no kwarg) — the field
+    is defined ONLY on the arm commands; other clients can't wedge status/stop with it."""
+    stub = _KwargStubDaemon()
+    r = _disp_on(stub, {"cmd": "status", "vocab": "nope"})
+    assert r["ok"] is True
+    assert stub.arm_kwargs == []

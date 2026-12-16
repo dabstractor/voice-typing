@@ -189,6 +189,11 @@ from voice_typing.ducking_mpris import MprisBusctlBackend
 from voice_typing.ducking_volume import WpctlVolumeBackend
 import voice_typing.ducking_heal as ducking_heal  # crash-safety heal (P1.M2.T3.S2; stdlib-light)
 
+# P1.M4.T2.S2 (PRD §4.11): the personal-vocabulary store — ControlServer re-validates the
+# request field "vocab" BEFORE any arm state change (architecture contract 6). Stdlib-only
+# module (json/os/tempfile/pathlib/fcntl): the import-purity rule holds, no torch/RealtimeSTT.
+from voice_typing.vocabulary import VocabularyError, default_store
+
 if TYPE_CHECKING:
     # Type hint only — never executed at runtime, so importing daemon.py is safe even while
     # feedback.py (P1.M3.T2.S1) is still absent. S1 wires only update_partial + set_phase;
@@ -5050,6 +5055,15 @@ def _cmd_streaming(cmd: object) -> "bool | None":
     return None
 
 
+# P1.M4.T2.S2 (PRD §4.11; contract 6): requests whose arm may carry an explicit "vocab" profile.
+# The six socket arm commands + the 'toggle-lite' migration alias + start-context (the
+# --context-stdin wire route, whose refusal reply adds "context_seeded": False).
+_VOCAB_ARM_CMDS: frozenset[str] = frozenset(
+    ("toggle", "toggle-lite", "toggle-stream", "toggle-block",
+     "start", "start-stream", "start-block", "start-context")
+)
+
+
 class ControlServer:
     """AF_UNIX SOCK_STREAM control socket speaking one-JSON-object-per-line (PRD §4.2(3), §4.8).
 
@@ -5464,6 +5478,46 @@ class ControlServer:
         )
         return reply
 
+    _VOCAB_REJECT = {"ok": False, "listening": False,
+                     "error": "start rejected: unknown vocabulary profile"}
+
+    def _vocab_rejection(self, vocab: object) -> dict | None:
+        """Validate the request field "vocab" -> a fixed-words {ok:false} reply, or None (P1.M4.T2.S2).
+
+        Re-validated HERE — the daemon never trusts the client — BEFORE the arm is attempted, so an
+        unknown name is refused with the state untouched. Only an UNKNOWN name (and a non-string; no
+        str() coercion — a dict/number must never become a profile name) refuses. A store that cannot be
+        read does NOT refuse: the request passes through and the arm resolves it to "vocabulary off +
+        warning" (architecture contract 1/4 — P1.M4.T3.S2), like a start without --vocab on a broken
+        store. `listening: False` is the fixed arm-rejection convention ("not armed by this request"),
+        never a status read.
+        """
+        if not isinstance(vocab, str):
+            return {"ok": False, "listening": False,
+                    "error": "start rejected: 'vocab' must be a string"}
+        try:
+            default_store().effective(vocab)
+        except VocabularyError as exc:
+            if exc.code == "unknown_profile":
+                return dict(self._VOCAB_REJECT)
+            logger.warning("vocab request: store unusable (%s); arming with vocabulary off", exc.code)
+        except OSError as exc:
+            logger.warning("vocab request: store unreadable (%s); arming with vocabulary off",
+                           type(exc).__name__)
+        return None
+
+    def _arm_kwargs(self, msg: dict, mode: bool | None) -> dict:
+        """Kwargs for the daemon's toggle()/start()/start_context(): ONLY what the request carries
+        (duck-typed daemons keep the no-arg contract): streaming=<mode> when the wire name sets a mode;
+        vocab=<name> when the request carries "vocab" (P1.M4.T2.S2). {} when neither."""
+        kw: dict = {}
+        if mode is not None:
+            kw["streaming"] = mode
+        vocab = msg.get("vocab")
+        if vocab is not None:
+            kw["vocab"] = vocab
+        return kw
+
     def _dispatch(self, line: str) -> dict:
         """Parse one request line -> dispatch cmd -> response dict. Never raises (robustness).
 
@@ -5487,16 +5541,22 @@ class ControlServer:
         if cmd == "editor-recover":
             return self._recover_reply(msg)
         mode = _cmd_streaming(cmd)  # None for the plain commands (config default)
+        if msg.get("vocab") is not None and cmd in _VOCAB_ARM_CMDS and cmd != "start-context":
+            # P1.M4.T2.S2: re-validate the request field HERE (contract 6) — refused BEFORE any
+            # state change, so a `toggle` with an unknown name can never disarm an armed daemon.
+            # start-context handles its own (context_seeded-aware) refusal inside its branch.
+            bad = self._vocab_rejection(msg["vocab"])   # refused BEFORE any state change
+            if bad is not None:
+                return bad
         if cmd in ("toggle", "toggle-lite", "toggle-stream", "toggle-block"):
             # 'toggle-lite' is the Rev 1 two-mode name, kept ONLY as a deprecated migration
             # alias for `toggle` (validation Issue 2: pre-Rev-2 Hyprland keybind wrappers
             # still call it). It behaves EXACTLY like toggle — the same single arm/disarm
             # path, same response. 'start-lite' stays unknown-command (below).
             was_listening = self._daemon.is_listening()
-            if mode is None:
-                out = self._daemon.toggle()  # duck-typed daemons keep the no-arg contract
-            else:
-                out = self._daemon.toggle(streaming=mode)
+            # P1.M4.T2.S2: kwarg ONLY when the request carries it — {} == the no-arg contract
+            # (duck-typed daemons with `def toggle(self)` keep working; the wire is unchanged).
+            out = self._daemon.toggle(**self._arm_kwargs(msg, mode))
             if getattr(out, "reason", None) == "busy":   # P1.M1.T3.S4: duck-typed daemons return None
                 return {"ok": False, "listening": False, "busy": True,
                         "error": "busy: a native editor session owns the mic"}
@@ -5508,10 +5568,7 @@ class ControlServer:
                 return self._arm_response()
             return {"ok": True, **self._daemon.status_snapshot()}
         if cmd in ("start", "start-stream", "start-block"):
-            if mode is None:
-                out = self._daemon.start()
-            else:
-                out = self._daemon.start(streaming=mode)
+            out = self._daemon.start(**self._arm_kwargs(msg, mode))  # P1.M4.T2.S2: {} == no-arg
             if getattr(out, "reason", None) == "busy":   # P1.M1.T3.S4: duck-typed daemons return None
                 return {"ok": False, "listening": False, "busy": True,
                         "error": "busy: a native editor session owns the mic"}
@@ -5529,7 +5586,13 @@ class ControlServer:
                 return {"ok": False, "listening": False, "context_seeded": False,
                         "error": "start-context rejected: 'context' must be a string"}
             streaming = None if mode_name is None else (mode_name == "stream")
-            return self._daemon.start_context(msg["context"], streaming=streaming)
+            kw = self._arm_kwargs(msg, streaming)  # P1.M4.T2.S2: {} when neither field is carried
+            if "vocab" in kw:
+                # Refusal reply adds the start-context key: {**bad, "context_seeded": False}.
+                bad = self._vocab_rejection(kw["vocab"])
+                if bad is not None:
+                    return {**bad, "context_seeded": False}
+            return self._daemon.start_context(msg["context"], **kw)
         if cmd == "stop":
             self._daemon.stop()
             return {"ok": True, **self._daemon.status_snapshot()}

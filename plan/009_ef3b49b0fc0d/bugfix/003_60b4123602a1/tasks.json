@@ -402,7 +402,7 @@
               "type": "Task",
               "id": "P1.M4.T2",
               "title": "voicectl vocab command group and --vocab session override",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Management works without a running daemon (add/list/remove/use); `--vocab` overrides the profile for one arm on the six arm commands and is validated before any socket I/O.",
               "subtasks": [
                 {
@@ -427,7 +427,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T2.S2",
                   "title": "--vocab NAME|default|off on the six arm commands, validated before I/O, carried as request field 'vocab'",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M4.T2.S1"
@@ -453,7 +453,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S1",
                   "title": "Hotword hints through PromptedExecutor.install_initial_prompt / prime_prompt into both decode calls",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T1.S1"

@@ -1184,3 +1184,247 @@ def test_parse_argv_helper_contract(monkeypatch, capsys):
     with pytest.raises(SystemExit) as ei:
         ctl.parse_argv(_Rude(), ["status"])
     assert ei.value.code == 3
+
+
+# ===========================================================================
+# P1.M4.T2.S2 — --vocab NAME|default|off on the six arm commands (PRD §4.11,
+# BUG-005; architecture contracts 6/7). Validated against the store BEFORE any
+# socket I/O (unknown -> 64 with a hint, never 2; broken store -> 1), travels
+# as the top-level request field "vocab" (kept with context/mode), and the
+# daemon re-validates it (covered in tests/test_control_socket.py). Hermetic:
+# send paths are monkeypatched (or one live stub server), NO real daemon, NO CUDA.
+# ===========================================================================
+
+from voice_typing import vocabulary  # P1.M4.T2.S2: store seam (store_path) for the broken-store test
+
+_VOCAB_REPLY = {"ok": True, "listening": True, "context_seeded": True, "context_tokens": 3}
+_VOCAB_PAIRING_MSG = (
+    "voicectl: --vocab applies only to start, start-block, start-stream, toggle, "
+    "toggle-block or toggle-stream"
+)
+
+
+@pytest.fixture
+def xdg_store(monkeypatch, tmp_path):
+    """XDG_CONFIG_HOME -> tmp_path, with a seeded store holding the 'linux' profile
+    (ctl.default_store resolves XDG_CONFIG_HOME at CALL time — setenv precedes every use)."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    ctl.default_store().add("systemd", profile="linux")
+    return tmp_path
+
+
+def _boom(*a, **k):
+    raise AssertionError("send/socket paths must not be called on a validation failure")
+
+
+@pytest.mark.parametrize(
+    "cmd", ["start", "start-block", "start-stream", "toggle", "toggle-block", "toggle-stream"]
+)
+def test_vocab_accepted_on_all_six_arm_commands(
+    monkeypatch, tmp_path, capsys, xdg_store, cmd
+):
+    """V1: each of the six accepts --vocab linux -> exit 0; the recorded wire cmd is the
+    command's OWN name, extra carries exactly {"vocab": "linux"}, and the arm rides the
+    loading-hint wrapper (plain send_command never called)."""
+    sends, plain = [], []
+
+    def _fake_hint(socket_path, wire, extra=None):
+        sends.append((wire, extra))
+        return dict(_VOCAB_REPLY)
+
+    def _fake_plain(socket_path, wire, extra=None):
+        plain.append((wire, extra))
+        return dict(_VOCAB_REPLY)
+
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _fake_hint)
+    monkeypatch.setattr(ctl, "send_command", _fake_plain)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", lambda: str(tmp_path / "c.sock"))
+    assert ctl.main([cmd, "--vocab", "linux"]) == 0
+    assert capsys.readouterr().out == "listening: on\n"   # ok reply, uniform arm output
+    assert len(sends) == 1 and plain == []
+    wire, extra = sends[0]
+    assert wire == cmd                      # the command's own wire name (alias-free)
+    assert extra == {"vocab": "linux"}      # exactly the vocab field, nothing else
+
+
+def test_vocab_default_and_off_need_no_store_and_create_nothing(
+    monkeypatch, tmp_path, capsys
+):
+    """V2: 'default'/'off' resolve with NO store file (XDG_CONFIG_HOME -> empty dir): exit 0,
+    extra carries the choice as given, and NOTHING is created (no dir, no .lock — CRITICAL #4)."""
+    empty_home = tmp_path / "xdg-config"
+    empty_home.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(empty_home))
+    sends = []
+
+    def _fake_hint(socket_path, wire, extra=None):
+        sends.append((wire, extra))
+        return dict(_VOCAB_REPLY)
+
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _fake_hint)
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", lambda: str(tmp_path / "c.sock"))
+    for choice in ("default", "off"):
+        assert ctl.main(["start", "--vocab", choice]) == 0
+    assert [extra["vocab"] for _w, extra in sends] == ["default", "off"]
+    assert not (empty_home / "voice-typing").exists()   # validation created NOTHING
+
+
+def test_vocab_unknown_profile_is_64_before_any_io(monkeypatch, tmp_path, capsys, xdg_store):
+    """V3: an unknown name is a USAGE error (64) — not 2 — with the hint, stdout empty, and
+    the send paths AND the socket resolver never called; same with XDG_RUNTIME_DIR unset
+    (the real resolver would yield exit 2 there — the store check must fire first)."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _boom)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", _boom)
+    assert ctl.main(["start", "--vocab", "nope"]) == 64
+    cap = capsys.readouterr()
+    assert cap.out == ""
+    assert "unknown profile 'nope'" in cap.err and "voicectl vocab list" in cap.err
+    # ...and with NO XDG_RUNTIME_DIR: even the (unreachable, _boom-guarded) resolver would
+    # exit 2 there — the store check must fire first, so the code stays 64 (CRITICAL #1).
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["start", "--vocab", "nope"]) == 64   # never 2
+
+
+def test_vocab_flag_on_non_arm_commands_is_64_without_store_read(monkeypatch, capsys):
+    """V4: --vocab on status/stop/quit/cancel/session/hotkey/recover is a pairing error (64)
+    BEFORE the store is read (default_store patched to raise) and before any socket I/O."""
+    def _no_store(*a, **k):
+        raise AssertionError("the store must not be read for a pure usage error")
+
+    monkeypatch.setattr(ctl, "default_store", _no_store)
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _boom)
+    for cmd in ("status", "stop", "quit", "cancel", "session", "hotkey", "recover"):
+        assert ctl.main([cmd, "--vocab", "off"]) == 64, cmd
+        assert _VOCAB_PAIRING_MSG in capsys.readouterr().err
+
+
+def test_vocab_missing_value_is_64(monkeypatch, capsys):
+    """V5: `start --vocab` with NO value -> argparse usage error mapped to 64 (never 2)."""
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _boom)
+    assert ctl.main(["start", "--vocab"]) == 64
+
+
+def test_vocab_broken_store_is_1_and_bytes_untouched(
+    monkeypatch, tmp_path, capsys, xdg_store
+):
+    """V6: a broken store makes ANY explicit --vocab exit 1 (environment fault — even
+    'default', CRITICAL #4), with the broken_store code on stderr, the file bytes
+    UNCHANGED, and no socket I/O."""
+    store = vocabulary.store_path()
+    store.write_bytes(b"{not json")
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _boom)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", _boom)
+    assert ctl.main(["start", "--vocab", "default"]) == 1
+    cap = capsys.readouterr()
+    assert cap.out == "" and "broken_store" in cap.err
+    assert store.read_bytes() == b"{not json"   # validation never mutates the store
+
+
+def test_vocab_rides_with_context_stdin_fields(monkeypatch, tmp_path, capsys, xdg_store):
+    """V7: --vocab merges AFTER the context_route block (CRITICAL #5): start-context keeps
+    context (+mode) AND gains vocab — the wire field survives the replacement of `extra`."""
+    seed = "SEED-VOCAB-9c1"
+    sends = []
+
+    def _fake_hint(socket_path, wire, extra=None):
+        sends.append((wire, extra))
+        return dict(_VOCAB_REPLY)
+
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _fake_hint)
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", lambda: str(tmp_path / "c.sock"))
+    monkeypatch.setattr(sys, "stdin", io.BytesIO(seed.encode("utf-8")))
+    assert ctl.main(["start", "--context-stdin", "--vocab", "linux"]) == 0
+    assert sends[-1] == ("start-context", {"context": seed, "vocab": "linux"})
+    monkeypatch.setattr(sys, "stdin", io.BytesIO(seed.encode("utf-8")))
+    assert ctl.main(["start-block", "--context-stdin", "--vocab", "off"]) == 0
+    assert sends[-1] == ("start-context",
+                         {"context": seed, "mode": "block", "vocab": "off"})
+
+
+def test_vocab_toggle_lite_alias_sends_toggle_wire(monkeypatch, tmp_path, capsys, xdg_store):
+    """V8: the deprecated toggle-lite alias remaps to `toggle` — the wire carries toggle's
+    own name plus vocab (the daemon's _VOCAB_ARM_CMDS keeps the alias for direct clients)."""
+    sends = []
+
+    def _fake_hint(socket_path, wire, extra=None):
+        sends.append((wire, extra))
+        return dict(_VOCAB_REPLY)
+
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _fake_hint)
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", lambda: str(tmp_path / "c.sock"))
+    assert ctl.main(["toggle-lite", "--vocab", "linux"]) == 0
+    assert sends == [("toggle", {"vocab": "linux"})]
+
+
+def test_vocab_on_recover_is_64_without_store_read(monkeypatch, capsys):
+    """V9: recover --vocab -> the pairing error wins (64) BEFORE any store read."""
+    def _no_store(*a, **k):
+        raise AssertionError("the store must not be read for a pure usage error")
+
+    monkeypatch.setattr(ctl, "default_store", _no_store)
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _boom)
+    assert ctl.main(["recover", "--vocab", "linux"]) == 64
+    assert _VOCAB_PAIRING_MSG in capsys.readouterr().err
+
+
+def test_vocab_option_before_command_is_accepted(monkeypatch, tmp_path, capsys, xdg_store):
+    """V10: option-first argv (--vocab linux start) interleaves normally (no REMAINDER
+    positional — the S1 intercept keeps the top-level parser a plain one)."""
+    sends = []
+
+    def _fake_hint(socket_path, wire, extra=None):
+        sends.append((wire, extra))
+        return dict(_VOCAB_REPLY)
+
+    monkeypatch.setattr(ctl, "_send_command_with_loading_hint", _fake_hint)
+    monkeypatch.setattr(ctl, "send_command", _boom)
+    monkeypatch.setattr(ctl, "_default_control_socket_path", lambda: str(tmp_path / "c.sock"))
+    assert ctl.main(["--vocab", "linux", "start"]) == 0
+    assert sends == [("start", {"vocab": "linux"})]
+
+
+def test_vocab_help_documents_the_flag(capsys):
+    """V11: --help (Mode A) documents --vocab NAME|default|off and the per-session
+    vocabulary paragraph (epilog, Raw formatter — literal lines)."""
+    with pytest.raises(SystemExit) as ei:
+        ctl.main(["--help"])
+    assert ei.value.code == 0
+    out = capsys.readouterr().out
+    assert "--vocab NAME|default|off" in out
+    assert "per-session vocabulary" in out
+
+
+def test_main_vocab_real_round_trip_records_the_kwarg(monkeypatch, tmp_path, capsys, xdg_store):
+    """V12: ONE real round-trip — ctl.main over a live ControlServer whose stub records the
+    arm kwargs: toggle --vocab linux arrives at the daemon with vocab="linux" (the wire
+    field survives end to end; the no-field contract stays {} — see test_control_socket D10)."""
+
+    class _KwargStub(_StubDaemon):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.arm_kwargs: list[dict] = []
+
+        def toggle(self, **kw):
+            self.arm_kwargs.append(kw)
+            return super().toggle()
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    socket_path = str(tmp_path / "voice-typing" / "control.sock")
+    stub = _KwargStub()
+    srv = daemon.ControlServer(stub, socket_path=socket_path)
+    srv.start()
+    try:
+        code = ctl.main(["toggle", "--vocab", "linux"])
+    finally:
+        srv.stop()
+    assert code == 0
+    assert stub.arm_kwargs == [{"vocab": "linux"}]

@@ -644,6 +644,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "arm in STREAM mode (live partials — the configured default). Plain toggle/start\n"
             "follow [output] streaming, so two keybinds can pick either mode on one daemon."
             "\n"
+            "per-session vocabulary (PRD §4.11): start | start-block | start-stream | toggle |\n"
+            "toggle-block | toggle-stream --vocab NAME|default|off   use that vocabulary profile for\n"
+            "  THIS session instead of the saved selection ('off' = none). Unknown name -> exit 64,\n"
+            "  before the daemon is contacted. Native editor sessions take vocabulary_profile instead.\n"
+            "\n"
             "if the control socket is nonresponsive ('daemon wedged'):\n"
             "systemctl --user stop voice-typing stops the installed user unit out of band\n"
             "(start it again to resume; logs: journalctl --user -u voice-typing -e).\n"
@@ -686,6 +691,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "while an editor session owns the mic the start is rejected with "
         "busy: a native editor session owns the mic",
     )
+    parser.add_argument(
+        "--vocab",
+        default=None,
+        metavar="NAME|default|off",
+        help="with start | start-block | start-stream | toggle | toggle-block | toggle-stream: "
+        "use that vocabulary profile for THIS session instead of the saved selection (PRD §4.11); "
+        "a profile name, 'default' or 'off' — validated against the store before the daemon is contacted",
+    )
     return parser
 
 
@@ -708,6 +721,39 @@ def parse_argv(parser: argparse.ArgumentParser, argv: list[str] | None
                   file=sys.stderr)
             return None
         raise
+
+
+# P1.M4.T2.S2 (PRD §4.11): the commands that may carry --vocab (the six socket arm commands).
+_VOCAB_ARM_COMMANDS: tuple[str, ...] = (
+    "start", "start-block", "start-stream", "toggle", "toggle-block", "toggle-stream",
+)
+
+
+def _validate_vocab_choice(choice: str) -> int | None:
+    """Check --vocab NAME against the store BEFORE any socket I/O (PRD §4.11; contract 6/7).
+
+    Returns None when the name resolves ('default' and 'off' always do — no store file needed, and a
+    missing store creates nothing). An UNKNOWN profile is a usage error → 64 (the name is an argument;
+    `vocab use <unknown>` is 1 because it mutates the store). broken_store / OSError → 1 (environment
+    fault, the `vocab` command's class). Never 2 (daemon-not-running only). Every value goes through
+    effective() — no short-circuit — so a broken store is reported for any explicit --vocab.
+    """
+    try:
+        default_store().effective(choice)
+    except VocabularyError as exc:
+        if exc.code == "unknown_profile":
+            print(
+                f"voicectl: --vocab: {exc} (use a profile name from 'voicectl vocab list', "
+                "'default' or 'off')",
+                file=sys.stderr,
+            )
+            return _EX_USAGE
+        print(f"voicectl: --vocab: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"voicectl: --vocab: io_error: {exc}", file=sys.stderr)
+        return 1
+    return None
 
 
 # ===========================================================================
@@ -932,6 +978,15 @@ def main(argv: list[str] | None = None) -> int:
     1 error/malformed/wedge, 2 daemon not running, 64 usage (bad id / flags / an id with a
     non-recover command — all validated BEFORE any I/O; the id must be the UUIDv4 'status'
     shows, checked with the daemon's own is_uuid_v4).
+
+    --vocab (P1.M4.T2.S2, PRD §4.11): the six arm commands (start, start-block, start-stream,
+    toggle, toggle-block, toggle-stream — plus the toggle-lite alias) accept NAME|default|off to
+    override the saved vocabulary profile for THIS session only (the saved `vocab use` selection
+    is untouched). The value is validated against the store BEFORE the daemon is contacted (no
+    socket resolution, no socket I/O): unknown profile -> 64 with a hint, broken store / I/O
+    fault -> 1, never 2 (daemon-not-running only). Valid values ride as the top-level request
+    field "vocab" (kept alongside "context"/"mode" for --context-stdin starts); the daemon
+    re-validates the field before any arm state change (architecture contract 6).
     """
     if argv is None:
         argv = sys.argv[1:]
@@ -974,6 +1029,15 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return _EX_USAGE
+    # P1.M4.T2.S2 (PRD §4.11): --vocab pairs only with the six arm commands. Usage error (64) BEFORE
+    # the store is read or any socket I/O (mirrors --context-stdin).
+    if args.vocab is not None and cmd not in _VOCAB_ARM_COMMANDS:
+        print(
+            "voicectl: --vocab applies only to start, start-block, start-stream, toggle, "
+            "toggle-block or toggle-stream",
+            file=sys.stderr,
+        )
+        return _EX_USAGE
     # P1.M1.T5.S2 (§4.8.1 C): the optional positional id is valid ONLY with 'recover', and for
     # recover it must be the lowercase UUIDv4 'status' shows — the SAME validator the daemon
     # applies (S1), so the client never sends what the daemon would reject. Usage error (64)
@@ -988,6 +1052,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return _EX_USAGE
+    # P1.M4.T2.S2: the profile must exist — store check still BEFORE socket resolution, so a bad name
+    # is 64 even when the daemon is down (exit 2 stays daemon-not-running only).
+    if args.vocab is not None:
+        bad = _validate_vocab_choice(args.vocab)
+        if bad is not None:
+            return bad
 
     if cmd == "hotkey":
         # The focus router's nvim leg lives HERE, client side (2026-11-30): the v1 wire is
@@ -1053,6 +1123,10 @@ def main(argv: list[str] | None = None) -> int:
                 extra["mode"] = "stream"
         # Per-session mode commands (toggle-*/start-*) take the SAME arm path -> loading hint;
         # start-context rides the same wrapper (cold load ~1–3 s).
+        if args.vocab is not None:  # P1.M4.T2.S2: top-level request field, kept with context/mode
+            if extra is None:
+                extra = {}
+            extra["vocab"] = args.vocab
         if wire_cmd == "editor-recover":
             # P1.M1.T5.S2: bounded read at the daemon cap; plain send, no loading hint.
             response = send_command(
