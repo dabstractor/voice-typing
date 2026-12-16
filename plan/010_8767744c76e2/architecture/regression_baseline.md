@@ -86,3 +86,37 @@ round-003 validation never executed ("Ran now: nothing"). All three legs observe
   `fail 0` is the verdict; do not "fix" the handler, the test, or the rig.
 - **Fixes: none.** No code changes, no ruff config / lint CI step added, no skip/xfail/noqa introduced,
   no assertion touched. Scope: only this file changed; tree clean except `plan/`.
+
+### P1.M1.T1.S3 — CI legs (native-editor-hermetic) — 2026-12-16, HEAD c7bf81f
+
+The three legs the round-004 fix commit `62ac79a` "never observed" re-observed green at HEAD, run
+with the exact contracted commands (the workflow's LOCAL EQUIVALENT block in
+`.github/workflows/native-editor-hermetic.yml`). A skip is a failure: 0 skipped on every leg.
+
+| Leg | Command (inner `timeout 300`) | Result | Exit |
+|---|---|---|---|
+| 1 raw tokenizer | `timeout 300 .venv/bin/python -m pytest tests/test_prompt_engine.py -q -k raw_hf -p no:cacheprovider` | 3 passed, 57 deselected in 0.03s | 0 |
+| 2 Neovim PTY journeys | `VT_NVIM_PTY=1 timeout 300 .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k neovim -p no:cacheprovider` | 2 passed, 1 deselected, 2 warnings in 17.17s | 0 |
+| 3 Pi net client | `VT_PI_NET=1 timeout 300 .venv/bin/python -m pytest tests/test_native_editor_journeys.py -q -k pi_net_client -p no:cacheprovider` | 1 passed, 2 deselected, 1 warning in 7.49s | 0 |
+
+- **Gate (0 skipped, exact counts):** PASS — local junit replay of the workflow's own gate logic:
+  `junit-tokenizer.xml: passed=3 skipped=0 failed=0`, `junit-neovim.xml: passed=2 skipped=0 failed=0`,
+  `junit-pi.xml: passed=1 skipped=0 failed=0`, exit 0 (CI minimums 3/1/1; leg 2's `-k neovim` collects
+  BOTH `test_neovim_pty_production_stack_journey` and `test_neovim_hotkey_focus_journey` — 2 is the
+  measured truth, the gate's 1 is a floor).
+- **Round-004 focus fix NOT regressed:** `test_neovim_hotkey_focus_journey` PASSED — a REAL nvim 0.12
+  editor (TUI + `--embed` core = two `nvim` processes under one window pid) resolves to ONE editor
+  (`focus.resolve().kind == "nvim"`, core pid), the RPC lands (`refused: unsupported_mode`), and
+  `ctl._hotkey_nvim()` never reports 'ambiguous focus'.
+- Tools: node v24.22.0, nvim NVIM v0.12.6, Python 3.12.10 (.venv), tokenizers 0.23.1; tokenizer cache
+  PRESENT (`~/.cache/huggingface/hub/models--Systran--faster-whisper-small.en/snapshots/d1d751a5…/tokenizer.json`)
+  — leg 3's internal skip precondition satisfied.
+- Stray check (`pgrep -x nvim -a; pgrep -x node -a` before/after): identical pid sets —
+  {2103018, 2103020, 2936328, 2949989} nvim (operator's strata TUI + embed core + two pre-existing
+  embeds), no node; no NEW pids, operator processes untouched.
+- Warnings: leg 2 = `PytestUnknownMarkWarning` (unregistered `native_editor` mark,
+  tests/test_native_editor_journeys.py:53) + `DeprecationWarning` (pty.py:95, forkpty in a
+  multi-threaded process); leg 3 = the same `PytestUnknownMarkWarning` (:53). Recorded only —
+  no markers config added (out of scope).
+- Fixes: none. Scope: only this file changed (append-only); research rows and the S1/S2 entries are
+  byte-identical.

@@ -18,7 +18,7 @@
               "type": "Task",
               "id": "P1.M1.T1",
               "title": "Regression baseline after the unvalidated round-004 fix commit",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Commit 62ac79a ('round-004 fixes: editor counting, live vocab, lint') patched BUG-001..BUG-004 after the last validation, but that validation's final gate recorded 'Ran now: nothing' and its report states the whole-directory sweep and CI legs were never observed. Establish and record the real regression state at HEAD before any §4.11 gap work.",
               "subtasks": [
                 {
@@ -57,7 +57,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T1.S3",
                   "title": "Run the three CI legs locally",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1"
@@ -75,14 +75,14 @@
               "type": "Task",
               "id": "P1.M1.T2",
               "title": "T11a store and CLI contract: coverage audit and gap closure",
-              "status": "Planned",
+              "status": "Researching",
               "description": "PRD §4.11 'Common workflow', 'Manage and undo', 'Use the right list', 'Save locally; apply on the next start' and T11a, for the vocabulary store and the voicectl vocab CLI. Map every sentence to an asserting test and add the missing ones.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T2.S1",
                   "title": "Sentence-to-test matrix for the store and vocab CLI; close unpinned contracts",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T1.S1"

@@ -1,0 +1,27 @@
+--- plan/010_8767744c76e2/P1M1T1S3/supervisor/PRP.before-decision_1.md	2026-12-16 13:00:32.274727182 -0500
++++ plan/010_8767744c76e2/P1M1T1S3/PRP.md	2026-12-16 13:03:21.407876546 -0500
+@@ -358,7 +358,7 @@
+ echo "--- research rows + sibling entries intact (append-only) ---"
+ grep -q '185 passed in 2.98 s' "$DOC" && grep -q 'NOT COMPLETED' "$DOC" && echo "L4d PASS: research rows untouched" || echo "L4d FAIL: a research row was edited"
+ echo "--- no source changes ---"
+-git status --short | grep -vE '^\s*M\s+plan/' | grep -E '\.py$|\.toml$|\.yml$|\.md$|\.ts$|\.lua$' && echo "L4e FAIL: out-of-scope change" || echo "L4e PASS: only plan/ changed"
++git status --short | grep -vE '^.{2}\s+plan/' | grep -E '\.(py|toml|yml|md|ts|lua)$' && echo "L4e FAIL: out-of-scope change" || echo "L4e PASS: only plan/ changed"
+ echo "--- stray AFTER (exact comm): no NEW nvim/node vs the Level-1 BEFORE set ---"
+ pgrep -x nvim -a; pgrep -x node -a     # compare by pid; any NEW pid must be confirmed + reaped (never pre-existing ones)
+ echo "--- scratch torn down ---"; ls -d /tmp/tmp.* 2>/dev/null | head -3; echo "(no junit-*.xml under /tmp = clean)"
+@@ -410,3 +410,15 @@
+ ## Confidence Score
+ 
+ **9.5/10** for one-pass success. The deliverable is one appended record entry whose every number is already measured: the three legs were run at HEAD `939f2c2` with the exact contracted commands and were green with 0 skipped (3 / 2 / 1 passed in 0.03 / 17.15 / 7.52 s); the CI gate logic is read from the workflow and a faithful local replay is specified copy-ready; the leg-3 tokenizer precondition is verified present with its path; the `pgrep -f` contamination was observed and the exact-comm check substituted; and the shared-file append discipline with the two parallel siblings is explicit. The −0.5: HEAD may move (S1/S2 landing fixes) and the environment may drift (a tool version bump, the tokenizer cache disappearing, a wedged leg returning 124) — each is handled by an explicit recorded-stop path rather than a guess, but they are the residual ways a one-pass run could need a second look.
++
++---
++
++## Supervisor Amendments
++
++- **2026-12-16 — L4e scope check corrected (procedural only; scope rule unchanged).** The original L4e
++  excluded only *modified* (`M`) paths under `plan/`, so any *untracked* orchestrator artifact ending in
++  `.md` under `plan/` — e.g. `plan/010_8767744c76e2/agents/research-P1M1T2S1.prompt.md`, written by a
++  concurrently dispatched research agent — made it print `L4e FAIL: out-of-scope change` even when the
++  implementer had changed nothing but `regression_baseline.md`. The line now excludes every entry under
++  `plan/` (tracked or untracked). Untracked orchestrator files under `plan/` (`agents/*`, `tasks.json`,
++  `checks/`, `supervisor/`) are never the implementer's and never count against scope.
