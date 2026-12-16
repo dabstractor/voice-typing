@@ -722,6 +722,13 @@ _AMBIGUOUS_FOCUS: dict = {
 _AMBIGUOUS_FOCUS_DEFAULT = ("error: ambiguous focus: several targets share this window; "
                             "focus exactly one (its own window)")
 
+# BUG-007 / P1.M1.T4.S2: an nvim under the focused window with NO client socket (bare terminal/GUI/
+# wrapper, plugin absent or setup() not run). Refuse — a blind toggle types words into Normal mode
+# as commands. The phrase 'no voice-typing client registered' is the existing _HOTKEY_HINTS key.
+_NVIM_UNREACHABLE = ("error: this nvim has no voice-typing client registered "
+                     "(no socket under $XDG_RUNTIME_DIR/voice-typing/nvim) - blind keystroke toggle "
+                     "refused; start dictation from inside nvim or focus another window")
+
 
 def _hotkey_nvim() -> str | None:
     """`voicectl hotkey`, the nvim leg: when a REGISTERED nvim owns the keyboard, its native
@@ -735,6 +742,8 @@ def _hotkey_nvim() -> str | None:
     splits/tabs of one terminal: BUG-003) is REFUSED the same way: a fixed text-free error
     string (_AMBIGUOUS_FOCUS, by the surface's detail code). The key never guesses an editor
     and never degrades to the generic toggle; the caller exits 1.
+    A socket-less nvim (kind 'nvim-unreachable') is refused the same way (_NVIM_UNREACHABLE);
+    only a surface with NO nvim process falls back to the generic toggle.
     A router crash degrades to the generic route: worst case == the pre-router behavior.
     """
     try:
@@ -743,6 +752,8 @@ def _hotkey_nvim() -> str | None:
         surface = focus.resolve()
         if surface.kind == "ambiguous":  # BUG-003: refuse, never guess (checked BEFORE the generic fall-through)
             return _AMBIGUOUS_FOCUS.get(surface.detail or "", _AMBIGUOUS_FOCUS_DEFAULT)
+        if surface.kind == "nvim-unreachable":  # BUG-007: socket-less nvim — refuse, never toggle
+            return _NVIM_UNREACHABLE
         if surface.kind != "nvim":
             if surface.kind == "tmux" and surface.tmux and "nvim" in (surface.tmux.command or ""):
                 return ("error: this nvim has no voice-typing client registered "

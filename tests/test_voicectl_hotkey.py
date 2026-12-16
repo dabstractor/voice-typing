@@ -158,3 +158,26 @@ def test_router_refusals_are_not_labelled_as_nvim_replies(monkeypatch, capsys):
     assert ctl.main(["hotkey"]) == 0 and "voice-typing: nvim: start\n" in capsys.readouterr().out
     _wired(monkeypatch, focus.Surface("nvim", WINDOW, FRONT, ENTRY), reply=None)
     assert ctl.main(["hotkey"]) == 1 and "nvim:" not in capsys.readouterr().out   # "did not answer": router-side
+
+
+# === BUG-007 / P1.M1.T4.S2: a socket-less nvim (bare terminal/GUI/wrapper) is REFUSED with the
+# existing 'no voice-typing client registered' hint — never the generic toggle. ===
+
+
+def test_socketless_nvim_is_refused_with_hint_not_blind_toggled(monkeypatch, capsys):
+    surface = focus.Surface("nvim-unreachable", WINDOW, None, None, detail="no socket")
+    sent, calls, notes = _wired(monkeypatch, surface)
+    assert ctl.main(["hotkey"]) == 1
+    assert sent == [] and calls == []          # no toggle, no nvim call
+    out = capsys.readouterr().out
+    assert "no voice-typing client registered" in out and "blind keystroke toggle refused" in out
+    # _wired (:33) captures _notify as (summary, body, urgency): the key substring is in the SUMMARY,
+    # the body IS the hint value, the urgency is critical (the :93 template form).
+    assert len(notes) == 1 and "no voice-typing client registered" in notes[0][0]
+    assert notes[0][1] == ctl._HOTKEY_HINTS["no voice-typing client registered"]
+    assert notes[0][2] == "critical"
+
+
+def test_generic_without_any_nvim_process_still_toggles(monkeypatch):
+    sent, calls, _notes = _wired(monkeypatch, focus.Surface("generic", WINDOW, None, None))
+    assert ctl.main(["hotkey"]) == 0 and sent == ["toggle"] and calls == []
