@@ -158,14 +158,14 @@
               "type": "Task",
               "id": "P1.M1.T4",
               "title": "Refuse a socket-less Neovim on hotkey instead of blind-toggling (BUG-007)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "An nvim under the focused window without a published client socket (plugin absent, GUI, wrapper) must produce an error from voicectl hotkey, never a keystroke toggle into Normal mode.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T4.S1",
                   "title": "focus.py: detect a socket-less nvim under the focused window ('nvim-unreachable')",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T3.S1"
@@ -182,7 +182,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T4.S2",
                   "title": "ctl: refuse with a hint when the focused nvim has no client socket",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T4.S1"

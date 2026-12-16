@@ -520,3 +520,31 @@ def test_resolve_refuses_ambiguous_targets(monkeypatch):
     s = focus.resolve(servers=[core])
     assert (s.kind, s.detail, s.nvim) == ("ambiguous", "nvim", None)                 # no server picked
     assert focus.Surface("generic", w, None, None).detail is None                   # default keeps constructors valid
+
+
+def test_resolve_socket_less_nvim_is_unreachable_not_generic(monkeypatch):
+    """BUG-007: an nvim that descends from the focused window but published NO socket (no
+    plugin / pre-install / XDG unset / wrapper) is 'nvim-unreachable' — never 'generic' (which
+    ctl would blind-toggle into). Only a window with NO nvim descendant is 'generic'."""
+    w = {"pid": 4009566, "class": "Alacritty"}
+    monkeypatch.setattr(focus, "focused_window", lambda: w)
+    monkeypatch.setattr(focus, "tmux_clients", lambda: [])            # bare terminal / GUI
+    monkeypatch.setattr(focus, "in_foreground", lambda pid: False)
+    monkeypatch.setattr(focus, "is_descendant", lambda pid, anc: False)
+    # (1) exactly one nvim process, no server -> unreachable, text-free detail code
+    monkeypatch.setattr(focus, "nvim_processes", lambda pid: [777])
+    s = focus.resolve(servers=[])
+    assert (s.kind, s.detail, s.tmux, s.nvim) == ("nvim-unreachable", "no socket", None, None)
+    assert s.window is w
+    # (2) one nvim process WITH a published server -> still 'nvim' (the server leg wins)
+    core = {"pid": 777, "tty": "/dev/pts/7", "server": "x"}
+    monkeypatch.setattr(focus, "is_descendant", lambda pid, anc: pid == 777)
+    s = focus.resolve(servers=[core])
+    assert (s.kind, s.nvim) == ("nvim", core)
+    # (3) no nvim process at all -> 'generic' (a plain shell)
+    monkeypatch.setattr(focus, "nvim_processes", lambda pid: [])
+    assert focus.resolve(servers=[]).kind == "generic"
+    # (4) >1 nvim process -> 'ambiguous' still wins over everything (BUG-003 precedence kept)
+    monkeypatch.setattr(focus, "nvim_processes", lambda pid: [11, 22])
+    s = focus.resolve(servers=[])
+    assert (s.kind, s.detail) == ("ambiguous", "nvim")

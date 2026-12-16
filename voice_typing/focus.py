@@ -406,9 +406,11 @@ def nvim_processes(window_pid: int) -> list[int]:
 class Surface:
     """What the keyboard is talking to right now. 'ambiguous': two or more tmux clients
     (detail 'tmux') or nvim processes (detail 'nvim') under ONE window pid — refuse, never
-    guess (BUG-003). detail is a fixed text-free CODE (not a sentence, never a pid/text)."""
+    guess (BUG-003). 'nvim-unreachable': exactly one nvim process descends from the focused
+    window pid but published no client socket (BUG-007) — the editor is focused and cannot
+    answer; detail 'no socket'. detail is a fixed text-free CODE (not a sentence, never a pid/text)."""
 
-    kind: str                  # "nvim" | "tmux" | "generic" | "ambiguous"  (T4.S1 adds "nvim-unreachable")
+    kind: str                  # "nvim" | "tmux" | "generic" | "ambiguous" | "nvim-unreachable"
     window: dict | None
     tmux: TmuxFront | None
     nvim: dict | None          # the registry entry when kind == "nvim"
@@ -418,7 +420,8 @@ class Surface:
 def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
             servers: list[dict] | None = None) -> Surface:
     """nvim (native client) > tmux (paste + capture seed) > ambiguous (REFUSED: >1 tmux client or
-    >1 nvim process under the focused window pid — BUG-003) > generic (keystrokes)."""
+    >1 nvim process under the focused window pid — BUG-003) > nvim-unreachable (REFUSED: exactly
+    one nvim descendant, no published socket — BUG-007) > generic (keystrokes)."""
     window = window if window is not None else focused_window()
     state, front = tmux_focus(window, fronts) if window else ("none", None)
     if state == "ambiguous":  # two tmux clients under ONE pid: refuse before anything is picked (BUG-003)
@@ -435,7 +438,8 @@ def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
                 return Surface("nvim", window, front, entry)
         return Surface("tmux", window, front, None)
     if window:  # bare terminal / GUI: an nvim under the focused window pid
-        if len(nvim_processes(window["pid"])) > 1:  # two editors under ONE pid: refuse, never pick by pid
+        procs = nvim_processes(window["pid"])  # by comm, not by socket (BUG-003 helper; ONE sweep)
+        if len(procs) > 1:  # two editors under ONE pid: refuse, never pick by pid
             return Surface("ambiguous", window, None, None, detail="nvim")
         cands = [e for e in servers if is_descendant(int(e.get("pid") or 0), window["pid"])]
         for entry in cands:  # a foreground tty owner first (an nvim started on its own tty)
@@ -443,6 +447,10 @@ def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
                 return Surface("nvim", window, None, entry)
         if cands:  # else the newest instance (the --embed core of a TUI bridge has no tty)
             return Surface("nvim", window, None, max(cands, key=lambda e: int(e["pid"])))
+        if procs:  # exactly ONE nvim descends but published NO socket (BUG-007): the editor is
+            return Surface(  #  focused and CANNOT answer — never a blind keystroke toggle
+                "nvim-unreachable", window, None, None, detail="no socket"
+            )
     return Surface("generic", window, None, None)
 
 
