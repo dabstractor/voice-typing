@@ -354,7 +354,7 @@
           "type": "Milestone",
           "id": "P1.M4",
           "title": "Personal vocabulary (PRD §4.11, BUG-005)",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Implement §4.11 end to end: a portable atomic local store with profiles, `voicectl vocab` and `--vocab`, bounded hotword hints on both decode lanes through the confirmed prompt seam, deterministic --instead-of corrections on partials/finals/native offers/recovery, status fields, the adapters' vocabulary_profile setting, T11a/b tests and a T11c evidence harness. Design: architecture/personal_vocabulary.md.",
           "tasks": [
             {
@@ -579,14 +579,14 @@
               "type": "Task",
               "id": "P1.M4.T6",
               "title": "T11c real-speech replay evidence",
-              "status": "Researching",
+              "status": "Complete",
               "description": "GPU-gated evidence harness comparing hints off vs on (corrections disabled) on domain terms; an honest results record, never a fabricated benefit.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T6.S1",
                   "title": "T11c replay harness and results record (hints off vs on; NOT RUN recorded when the GPU is busy)",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T3.S2",
@@ -624,7 +624,7 @@
                   "type": "Subtask",
                   "id": "P1.M5.T1.S1",
                   "title": "Update README.md, adapter manuals and config comments to the shipped changeset",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S2",
