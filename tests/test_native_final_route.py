@@ -27,7 +27,7 @@ import pytest
 import voice_typing.daemon as daemon
 from voice_typing import session_recovery
 from voice_typing.config import FilterConfig, OutputConfig, VoiceTypingConfig
-from voice_typing.editor_session import NativeReservation, Owner, Stage
+from voice_typing.editor_session import AckOutcome, EnqueueOutcome, NativeReservation, Owner, Stage
 from voice_typing.recorder_host import FinalClass, _RelayEvent
 
 from conftest import hermetic_cfg  # P1.M1.T1.S2: shared hermetic cfg builder (config-only)
@@ -602,3 +602,76 @@ def test_reject_and_accept_logs_carry_no_text(caplog):
         msg = record.getMessage()
         assert "hello world" not in msg, f"log leaked recognition text: {msg}"
         assert "second utterance" not in msg, f"log leaked recognition text: {msg}"
+
+
+# === (e) native STREAMING: the display-only `partial` preview ======================
+
+
+class _Pump:
+    def __init__(self) -> None:
+        self.events: list = []
+
+    def send_event(self, obj: dict) -> None:
+        self.events.append(obj)
+
+
+def _tick(d):
+    pump = _Pump()
+    return daemon._NativeSession(sid=SID, token=d._native.owner.token, pump=pump), pump
+
+
+def test_partial_is_coalesced_and_sent_by_the_session_tick():
+    """2026-11-30: under the native fence a partial becomes a DISPLAY-ONLY `partial` frame —
+    set by the reader thread (newest wins, control characters become spaces), sent by the
+    session tick alone (the pump is the single writer), and NO generic seam is touched."""
+    d, fb, rec, be, stream, recovery = _wire_native()
+    native_listening(d)
+    sess, pump = _tick(d)
+    assert d._native_partial_slot is d._native.partial
+
+    with silent(be, stream, recovery, fb):
+        d._on_partial("hel")
+        d._on_partial("hello\nworld\t")
+    assert d._native_offer_evt.is_set()  # the tick was woken
+    sess.step(d)
+    assert pump.events == [{"event": "partial", "id": SID, "text": "hello world"}]
+    sess.step(d)
+    assert len(pump.events) == 1  # nothing pending: nothing sent
+
+    with silent(be, stream, recovery, fb):
+        d._on_partial("")  # the hypothesis reset: "" = nothing in flight
+    sess.step(d)
+    assert pump.events[-1] == {"event": "partial", "id": SID, "text": ""}
+
+
+def test_partial_never_precedes_an_unsettled_final():
+    """A partial previews the words that land at the CURRENT caret: while a final is queued or
+    outstanding the tick offers/keeps the final and drops the stale partial; the next partial
+    flows once the final is ACKed."""
+    d, fb, rec, be, stream, recovery = _wire_native()
+    native_listening(d)
+    sess, pump = _tick(d)
+    with d._lock:
+        assert d._native_queue.enqueue("first final") is EnqueueOutcome.QUEUED
+    d._on_partial("stale preview")
+    sess.step(d)
+    assert [e["event"] for e in pump.events] == ["final"]  # the final first, no partial
+    with d._lock:  # the editor's exact verified-edit ACK settles the offer
+        assert d._native_queue.ack({"cmd": "applied", "id": SID, "seq": 1}, d._native_clock()) is AckOutcome.SETTLED
+    d._on_partial("fresh preview")
+    sess.step(d)
+    assert [e["event"] for e in pump.events] == ["final", "partial"]
+    assert pump.events[-1]["text"] == "fresh preview"
+
+
+def test_partial_after_the_fence_closed_is_not_routed():
+    d, fb, rec, be, stream, recovery = _wire_native()
+    native_listening(d)
+    sess, pump = _tick(d)
+    with d._lock:
+        d._native_close_capture_locked()
+    assert d._native_partial_slot is None
+    with silent(be, stream, recovery, fb):  # no longer native: the generic seams are the tripwire
+        pytest.raises(AssertionError, d._on_partial, "late")
+    sess.step(d)
+    assert pump.events == []

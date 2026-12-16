@@ -1,0 +1,97 @@
+*voice_typing.txt*	Native voice dictation for the voice-typing daemon
+
+			      VOICE-TYPING.NVIM
+
+Neovim client of the local voice-typing daemon (PRD §4.8.1 native editor
+protocol). A session splices every verified final at the caret as ONE undoable
+edit and seeds the recognizer with the exact text before the caret. The
+transcript is never shown in the statusline; nothing is typed as keystrokes.
+
+Requirements: Neovim >= 0.12, the daemon running in the same user session
+(`systemctl --user start voice-typing`), and `$XDG_RUNTIME_DIR` set. On a
+machine without the daemon the commands load but refuse with a clear message.
+
+|voice-typing-commands|  :VoiceTyping start|stop|cancel
+|voice-typing-mappings|  the <Plug> hooks and setup mappings
+|voice-typing-hotkey|	   the global dictation key lands here
+|voice-typing-statusline| the statusline segment
+|voice-typing-setup|	   setup() options
+
+==============================================================================
+COMMANDS					*voice-typing-commands*
+
+*:VoiceTyping*
+`:VoiceTyping start`	Pin the current Insert-mode buffer and start
+			dictating. Refuses visibly outside Insert mode with
+			one reason (unsupported_mode, readonly, ...);
+			nothing is armed.
+`:VoiceTyping stop`	Finish the in-flight utterance (the daemon's drain
+			offer is still spliced) and end the session.
+`:VoiceTyping cancel`	Discard the in-flight utterance; nothing is typed,
+			nothing is recoverable.
+
+While a session is live ONE inline decoration sits at the caret — where the
+next final lands — and is removed on every end: the state badge ("🎤
+listening") when nothing is in flight, and the daemon's streaming hypothesis
+as a dim ghost (`partial` events, highlight `VoiceTypingPartial`) while you
+speak. The ghost is a preview only: the verified final replaces it, nothing
+else is ever inserted.
+
+==============================================================================
+MAPPINGS					*voice-typing-mappings*
+
+There are NO default bindings. Four <Plug> hooks exist, in Normal AND Insert
+mode: `<Plug>VoiceTypingToggle` (start/stop dispatcher), `<Plug>VoiceTypingStart`,
+`<Plug>VoiceTypingStop`, `<Plug>VoiceTypingCancel`. Map them yourself: >
+	vim.keymap.set("i", "<M-d>", "<Plug>VoiceTypingToggle", { remap = true })
+or pass mappings to |setup()|: >
+	require("voice_typing").setup {
+	  mappings = { { mode = "i", lhs = "<M-d>", desc = "Start/stop dictation" } },
+	}
+Stop MUST be a Lua callback or a <Cmd>…<CR> mapping (both stay in Insert); a
+typed `:` leaves Insert first and the guard revokes the session.
+
+==============================================================================
+THE GLOBAL HOTKEY				*voice-typing-hotkey*
+
+Bind the compositor key to `voicectl hotkey` (not `toggle`). On every press
+the daemon-side focus router (`voice_typing/focus.py`) finds the nvim that owns
+the keyboard — by pane tty inside tmux, by process ancestry elsewhere — and
+evaluates `require('voice_typing').hotkey()` over the RPC socket `setup` opens
+at `$XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock` (only an instance with a UI
+opens it; no registry file, no editor file I/O).
+
+Dispatch: a live session stops (drain). Insert mode starts. Normal mode
+dictates at the caret: the plugin enters Insert, then pins under the unchanged
+Insert-only rule. Other modes refuse with a desktop notification. A focused
+nvim opened BEFORE the plugin was installed cannot answer: the router says so
+(notification) instead of typing words into it — restart that instance.
+
+==============================================================================
+STATUSLINE					*voice-typing-statusline*
+
+`require('voice_typing.statusline')` renders "" or "🎤 Starting|Listening|Finishing"
+from the v1 client callbacks (it redraws the statusline itself on change) >
+	-- plain 'statusline':   %{%#VoiceTypingListening#%{v:lua.require'voice_typing.statusline'.render()}%*%}
+	-- lualine component:    { require('voice_typing.statusline').lualine }
+	-- mini.statusline:      { hl = 'VoiceTypingListening', strings = { vt.render() } }
+Highlight groups: VoiceTypingStarting, VoiceTypingListening,
+VoiceTypingFinishing (linked to ModeMsg/MoreMsg/Question by default).
+
+==============================================================================
+SETUP						*voice-typing-setup*
+
+`setup{opts}` is idempotent (teardown-then-rebuild; a live session is stopped
+first). Options: >
+	mappings	  { { mode, lhs, desc } } bound to the Toggle dispatcher
+	indicator	  true (default): the caret badge; false turns it off
+	statusline	  true (default): the statusline feed
+	command		  true (default): register :VoiceTyping (force=false)
+	plugs		  true (default): the four <Plug> hooks
+	deps		  injection: socket_path, client_factory, callbacks
+			  {on_start, on_end, on_loss, on_error, on_refused},
+			  client_deps, splice_deps, send_context, excluded_ft, ...
+Module API: `local vt = require("voice_typing")`; `vt.setup{}`;
+`vt.start()`; `vt.stop()`; `vt.cancel()`; `vt.state()`; `vt.teardown()`.
+
+vim:tw=78:ts=8:ft=help:norl:

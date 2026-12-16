@@ -105,6 +105,31 @@ class NativeReserveResult:
     error: str | None     # native error code for native_error_reply/write_reject: busy | duplicate_id | invalid_request
 
 
+class PartialSlot:
+    """The live native session's LATEST streaming partial (2026-11-30: native editors stream too).
+
+    The recorder's reader thread only SETS it — coalescing: the newest hypothesis wins, a busy
+    session never queues a backlog — and the session tick alone TAKES it and sends it (the
+    pump is the single writer). Reached from the reader thread through a lock-free reference
+    (`VoiceTypingDaemon._native_partial_slot`), never through the _lock-guarded reservation.
+    Pure in-memory with its own tiny lock; no I/O ever happens under it."""
+
+    __slots__ = ("_lock", "text")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.text: str | None = None  # None = nothing pending; "" = nothing in flight
+
+    def set(self, text: str) -> None:
+        with self._lock:
+            self.text = text
+
+    def take(self) -> str | None:
+        with self._lock:
+            text, self.text = self.text, None
+            return text
+
+
 class NativeReservation:
     """The one live reservation. Guarded by the daemon's `_lock`; pure transitions; terminal is idempotent.
     `end_evt` is per-reservation so the session's parked worker can be woken by an under-lock terminator
@@ -117,6 +142,7 @@ class NativeReservation:
         self.drain_reason: str | None = None
         self.end: EndRecord | None = None
         self.end_evt = threading.Event()
+        self.partial = PartialSlot()     # reader thread → session tick: the stream preview
 
     @property
     def live(self) -> bool:

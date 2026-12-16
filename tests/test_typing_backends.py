@@ -20,9 +20,11 @@ import subprocess
 
 import pytest
 
+from voice_typing import focus
 from voice_typing.config import OutputConfig, VoiceTypingConfig
 from voice_typing.typing_backends import (
     NullBackend,
+    TmuxBackend,
     TypingBackend,
     WtypeBackend,
     YdotoolBackend,
@@ -197,11 +199,53 @@ def test_make_backend_ydotool():
     assert isinstance(b, YdotoolBackend)
 
 
-def test_legacy_tmux_config_uses_only_system_wide_keystrokes(recorder):
+def test_legacy_tmux_config_resolves_to_the_focus_router():
+    """"tmux" (the 2026-11-27 tmux-first name) is the router now — never ydotool-only."""
     cfg = OutputConfig(backend="tmux")
-    assert cfg.backend == "ydotool"
-    make_backend(cfg).type_text("synthetic final")
-    assert recorder.argvs == [("ydotool", "type", "--key-delay", "12", "--", "synthetic final")]
+    assert cfg.backend == "auto"
+    assert isinstance(make_backend(cfg), TmuxBackend)
+
+
+def test_auto_tmux_paste_into_the_focused_pane_else_keystrokes(recorder, monkeypatch):
+    """ONE backend value, two surfaces: a tmux client under the focused window gets ONE atomic
+    paste + ONE batched BSpace into its active pane; any other window gets wtype→ydotool."""
+    front = focus.TmuxFront(4009648, "main", "%12", "/dev/pts/5", "zsh", 3, 9)
+    state = {"front": front}
+    monkeypatch.setattr(focus, "focused_tmux", lambda: state["front"])
+    b = make_backend(OutputConfig(backend="auto"))
+    b.type_text("hello")
+    b.press_backspace(2)
+    assert recorder.argvs == [
+        ("tmux", "load-buffer", "-"),
+        ("tmux", "paste-buffer", "-d", "-t", "%12"),
+        ("tmux", "send-keys", "-t", "%12", "BSpace", "BSpace"),
+    ]
+    assert recorder.calls[0][1]["input"] == "hello"
+    state["front"] = None  # focus moved to a browser: the generic route, unchanged
+    recorder.calls.clear()
+    b.type_text("world")
+    b.press_backspace(3)
+    assert recorder.argvs == [
+        ("wtype", "-d", "12", "--", "world"),
+        ("wtype", "-d", "12", "-k", "Backspace", "-k", "Backspace", "-k", "Backspace"),
+    ]
+
+
+def test_auto_tmux_failure_falls_back_once_per_call(recorder, monkeypatch):
+    monkeypatch.setattr(focus, "focused_tmux", lambda: focus.TmuxFront(1, "s", "%1", None, "zsh", 0, 0))
+    recorder.raise_on("tmux", subprocess.CalledProcessError(1, "tmux"))
+    b = make_backend(OutputConfig(backend="auto"))
+    b.type_text("x")
+    b.press_backspace(1)
+    assert [argv[0] for argv in recorder.argvs] == ["tmux", "wtype", "tmux", "wtype"]
+
+
+def test_auto_probe_bug_never_blocks_typing(recorder, monkeypatch):
+    def boom():
+        raise RuntimeError("probe")
+    monkeypatch.setattr(focus, "focused_tmux", boom)
+    make_backend(OutputConfig(backend="auto")).type_text("x")
+    assert recorder.argvs == [("wtype", "-d", "12", "--", "x")]
 
 
 def test_retired_delivery_never_reaches_backend_subprocess(recorder):

@@ -18,6 +18,8 @@ M.client = require("voice_typing.client")
 local actions_mod = require("voice_typing.actions")
 local toggle = require("voice_typing.toggle")
 local statusline = require("voice_typing.statusline")
+local hotkey = require("voice_typing.hotkey")
+local indicator = require("voice_typing.indicator")
 
 local AUGROUP = "VoiceTypingSetup"
 local COMMAND = "VoiceTyping"
@@ -107,6 +109,9 @@ end
 --   plugs     define the four <Plug> hooks (default true).
 --   statusline feed statusline.callbacks() into the client UI (default true;
 --             false for users driving their own UI via deps.callbacks).
+--   indicator true (default): the caret badge — ONE inline virtual-text badge at the
+--             pinned caret ("🎤 listening") while a session is live, removed on every
+--             end. Needs no statusline wiring; `false` turns it off.
 --
 -- Returns the controller ({start, stop, cancel, lost, state, close}).
 function M.setup(opts)
@@ -151,6 +156,9 @@ function M.setup(opts)
     excluded_ft = deps.excluded_ft,
     paste_marker = deps.paste_marker,
     session_id = deps.session_id,
+    indicator = (opts.indicator ~= false and deps.indicator ~= false)
+        and (deps.indicator or indicator.default())
+      or nil,
   })
   st.actions = actions
 
@@ -227,6 +235,10 @@ function M.setup(opts)
     desc = "voice-typing: release the dictation session on exit",
   })
 
+  -- The GLOBAL hotkey's way in: publish this instance (RPC socket + registry entry) so
+  -- `voicectl hotkey` can start/stop a native session here from the compositor binding.
+  st.hotkey_cleanup = hotkey.register(actions)
+
   M._state = st
   return actions
 end
@@ -255,6 +267,13 @@ function M.state()
   return require_setup("state").state()
 end
 
+-- Evaluated by `voicectl hotkey` over this instance's RPC socket: a live generation → stop
+-- (drain); else the controller's own start() — Insert-only, refused visibly elsewhere,
+-- never a mode change.
+function M.hotkey()
+  return hotkey.hotkey()
+end
+
 -- Delete ONLY what setup created: its user mappings, the plugs it defined, the
 -- command it registered (a foreign one is left alone), the augroup (cleared,
 -- not deleted, per the pinned teardown pattern) and the session itself
@@ -271,6 +290,9 @@ function M.teardown()
     pcall(vim.api.nvim_del_user_command, COMMAND)
   end
   pcall(vim.api.nvim_create_augroup, st.augroup, { clear = true })
+  if st.hotkey_cleanup then
+    st.hotkey_cleanup()
+  end
   st.actions.close()
 end
 

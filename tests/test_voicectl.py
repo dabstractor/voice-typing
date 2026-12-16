@@ -491,6 +491,7 @@ def test_help_surfaces_list_all_commands():
         "toggle-stream",
         "start-stream",
         "recover",  # native editor recovery read (P1.M1.T5.S2)
+        "hotkey",  # the focus router's global dictation key (2026-11-30)
     }
     assert set(ctl._COMMANDS) == commands, sorted(ctl._COMMANDS)   # _COMMANDS = the source of truth
     # (1) argparse --help (format_help renders BOTH the positional help AND the epilog):
@@ -513,9 +514,11 @@ def test_cancel_in_commands_docstring_and_epilog():
     """'cancel' is a first-class subcommand: the _COMMANDS entry, the module docstring subcommand
     block, and the --help epilog all list it."""
     assert ctl._COMMANDS == (
-        "toggle", "start", "toggle-block", "toggle-stream", "start-block", "start-stream",
+        "toggle", "hotkey", "start", "toggle-block", "toggle-stream", "start-block", "start-stream",
         "stop", "status", "quit", "cancel", "session", "recover",
     )
+    assert "hotkey" in (ctl.__doc__ or ""), "the module docstring's subcommand block must list hotkey"
+    assert "hotkey" in (ctl._build_parser().epilog or ""), "the argparse epilog must list hotkey"
     assert "cancel" in (ctl.__doc__ or ""), "the module docstring's subcommand block must list cancel"
     epilog = ctl._build_parser().epilog or ""
     assert "cancel" in epilog, "the argparse epilog must list cancel"

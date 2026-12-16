@@ -113,6 +113,11 @@ do
     ["client.lua"] = { new_timer = true },
     ["transport.lua"] = { new_timer = true },
     ["splice.lua"] = { nvim_buf_set_text = true },
+    -- The GLOBAL hotkey's entry point dictates at the caret from Normal mode: it enters
+    -- Insert, then pins under the controller's unchanged Insert-only rule. The one place
+    -- the adapter may change a mode — a key that refuses Normal mode does nothing, to the
+    -- person holding it. Everything else (no feedkeys/normal!/stopinsert) still applies.
+    ["hotkey.lua"] = { startinsert = true },
   }
 
   -- Strip line comments: "--" to EOL when at line start or preceded by
@@ -192,6 +197,11 @@ do
       { f = "client.lua", tok = "new_timer", want = true },
       { f = "transport.lua", tok = "new_timer", want = true },
       { f = "splice.lua", tok = "nvim_buf_set_text", want = true },
+      { f = "hotkey.lua", tok = "startinsert", want = true },
+      { f = "hotkey.lua", tok = "stopinsert", want = false },
+      { f = "toggle.lua", tok = "startinsert", want = false },
+      { f = "indicator.lua", tok = "new_timer", want = false },
+      { f = "indicator.lua", tok = "nvim_buf_set_text", want = false },
       { f = "statusline.lua", tok = "new_timer", want = false },
       { f = "toggle.lua", tok = "new_timer", want = false },
       { f = "statusline.lua", tok = "nvim_buf_set_text", want = false },

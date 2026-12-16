@@ -270,12 +270,13 @@ class OutputConfig:
         # here at load time with a clear ValueError (the TYPE is correct, the VALUE is not — mirrors
         # AsrConfig's device validation). make_backend() retains its own ValueError as a defensive
         # second gate.
-        # Keep existing config files usable without reviving the removed tmux route.
+        # Legacy "tmux" (the 2026-11-27 tmux-first route) resolves to the focus router: ONE
+        # backend now covers tmux, the nvim native client and every other window at once.
         if self.backend == "tmux":
-            self.backend = "ydotool"
-        if self.backend not in ("wtype", "ydotool", "null"):
+            self.backend = "auto"
+        if self.backend not in ("wtype", "ydotool", "null", "auto"):
             raise ValueError(
-                f'[output] backend must be "wtype", "ydotool", or "null", got {self.backend!r}'
+                f'[output] backend must be "wtype", "ydotool", "auto" or "null", got {self.backend!r}'
             )
         # streaming must be a genuine bool (rejects int — `streaming = 1` is a typo, not a
         # flag; mirrors the AsrConfig.context_prompt guard).

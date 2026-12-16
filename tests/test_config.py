@@ -478,17 +478,23 @@ def test_valid_device_values_load():
 
 
 def test_invalid_backend_value_raises():
-    """bugfix Issue 3: a backend value outside {wtype, ydotool, null} is rejected at load with a ValueError naming it."""
-    for bad in ("wtyp", "xterm", "WTYPE", "", "auto", "gpu"):
+    """bugfix Issue 3: a backend value outside {wtype, ydotool, auto, null} is rejected at load with a ValueError naming it."""
+    for bad in ("wtyp", "xterm", "WTYPE", "", "gpu"):
         with pytest.raises(ValueError, match="backend"):
             VoiceTypingConfig.from_toml({"output": {"backend": bad}})
 
 
 def test_valid_backend_values_load():
-    """bugfix Issue 3: 'wtype', 'ydotool', 'null' are the accepted backend values and round-trip through TOML."""
-    for good in ("wtype", "ydotool", "null"):
+    """'wtype', 'ydotool', 'auto' and 'null' are the accepted backend values and round-trip through TOML."""
+    for good in ("wtype", "ydotool", "auto", "null"):
         cfg = VoiceTypingConfig.from_toml({"output": {"backend": good}})
         assert cfg.output.backend == good
+
+
+def test_legacy_tmux_backend_is_the_focus_router():
+    """2026-11-30: the old tmux-first name resolves to "auto" (tmux paste + nvim native + keystrokes)."""
+    cfg = VoiceTypingConfig.from_toml({"output": {"backend": "tmux"}})
+    assert cfg.output.backend == "auto"
 
 
 # ---------------------------------------------------------------------------

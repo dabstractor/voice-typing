@@ -81,7 +81,7 @@ function M.run(T)
   end
   local applicable =
     #by_kind.request + #by_kind.event + #by_kind.truncate + #by_kind.frame
-  T.eq(applicable, 71, "expected exactly 71 applicable cases (request+event+truncate+frame)")
+  T.eq(applicable, 78, "expected exactly 78 applicable cases (request+event+truncate+frame; +7 `partial` event vectors, 2026-11-30)")
   print(string.format(
     "note: skipping %d pad cases (S3 splice_padding owns them — they are not transport)",
     #by_kind.pad

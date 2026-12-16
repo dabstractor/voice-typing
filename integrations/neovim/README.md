@@ -1,14 +1,40 @@
 # voice-typing Neovim client (native editor v1 protocol)
 
+## Install — it is an ordinary plugin
+
+The repository root IS the plugin root (`lua/`, `plugin/`, `doc/`), so any
+plugin manager installs it by URL and nothing else is required: `plugin/voice_typing.lua`
+runs `setup()` with the defaults (`:VoiceTyping`, the `<Plug>` hooks, the statusline feed,
+the caret badge, the hotkey RPC socket — NO key is bound). Give your own options through
+`setup()`/`opts`; a second call rebuilds on the same controller.
+
+```lua
+-- lazy.nvim (main = the module: the plugin name has a dash, the module an underscore)
+{ 'OWNER/voice-typing.nvim', main = 'voice_typing',
+  opts = { mappings = { { mode = 'i', lhs = '<M-d>', desc = 'Start/stop dictation' } } } }
+
+-- vim-plug
+Plug 'OWNER/voice-typing.nvim'            " then: require('voice_typing').setup{...}
+-- packer / mini.deps: the same URL; :helptags ALL is run by the manager
+```
+
+Without a manager: `git clone` it anywhere and `set runtimepath^=path/to/voice-typing.nvim`
+(the `plugin/` file does the rest), then `:helptags path/to/voice-typing.nvim/doc`.
+
+Requires Neovim ≥ 0.12 and the daemon in the same user session
+(`systemctl --user start voice-typing`); without the daemon the commands load and refuse
+with a clear message. Bind the compositor's dictation key to `voicectl hotkey` so ONE key
+works in tmux, nvim and every other window (see "The global hotkey" below).
+
 **[Mode A — runtime, socket and Lua transport documentation.]** The sibling tasks
 (P1.M2.T2.S2–S5) build the Insert-mode target pinning, byte-exact edit + ACK, actions
 and UI on the interfaces documented here.
 
 ## Compatibility & prerequisites
 
-- **Neovim ≥ 0.12** — verified live on **nvim v0.12.6** (LuaJIT 2.1). No plugin manager
-  is required: drop this tree on your `runtimepath` (the `lua/` layout is standard), or
-  run the headless test suite directly (see below).
+- **Neovim ≥ 0.12** — verified live on **nvim v0.12.6** (LuaJIT 2.1). The tree is a
+  standard runtimepath plugin root (`lua/`, `plugin/`, `doc/`): install it with any plugin
+  manager (see "Install" above) or drop it on your `runtimepath` yourself.
 - **The voice-typing daemon must be running** and listening on its owner-only control
   socket at `$XDG_RUNTIME_DIR/voice-typing/control.sock` (same user session as nvim).
 - **`XDG_RUNTIME_DIR` must be set.** `socket_path()` returns a clear setup error when it
@@ -447,6 +473,32 @@ the rhs literally). Stop during Insert MUST go through a Lua callback or a
 leaves Insert first — the guard's `InsertLeave` revoke fires and the session
 is lost before the command runs. That guard is deliberate (unconfirmed text
 stays recoverable via `voicectl recover`); it is NOT relaxed for mappings.
+
+### Streaming: the `partial` preview (2026-11-30)
+
+The daemon streams every realtime hypothesis as a `partial` event while a session is live
+and no final is unsettled. The client delivers it to `on_partial` (same state law as `final`:
+Listening/Finishing only; outside them it is a sticky loss `event:partial-in-<state>`;
+dropped once delivery is disabled). The caret badge turns into the words themselves — a dim
+inline ghost at the live caret, with the pad rule the splice will apply (`VoiceTypingPartial`,
+linked to `Comment`) — re-anchored after every splice; `""`, a `final` (`on_offer`) or any end
+restores the badge or removes everything. The ghost is a decoration: no buffer text, no undo
+entry, no changedtick bump; only the verified final is ever inserted. `tests/partial_test.lua`
+(run.sh Level 2g) pins the codec, the state law and the ghost.
+
+### The global hotkey lands here too (`voicectl hotkey`)
+
+Bind the compositor key to `voicectl hotkey` (not `toggle`). On every press the daemon-side
+focus router (`voice_typing/focus.py`) finds the nvim that owns the keyboard — by pane TTY
+inside tmux (`#{pane_tty}` == this instance's `/proc/<pid>/fd/0`), by process ancestry in a
+bare terminal or a GUI — and evaluates `require('voice_typing').hotkey()` over the RPC socket
+`setup` opens at `$XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock` (only an instance with a UI
+opens it; `serverstop` removes it on exit; no registry file, no editor file I/O). That is the
+`<Plug>VoiceTypingToggle` dispatch: a live generation stops (drain); otherwise the controller's
+own `start()` — Insert-only, refused VISIBLY outside Insert mode, never a mode change. No nvim
+focused → the command is exactly `toggle` (tmux paste + pane seed via `output.backend = "auto"`,
+or keystrokes elsewhere). A focused nvim that cannot answer is an error (`exit 1`), never a
+keystroke toggle.
 
 ### Wiring
 

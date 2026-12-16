@@ -12,6 +12,13 @@ human-readable result, and exits:
 Subcommands (PRD §4.8):
 
     toggle   arm/disarm the mic (flip the listening gate)
+    hotkey   the GLOBAL dictation key's dispatcher (bind this instead of toggle): the focus
+             router (voice_typing/focus.py) decides who owns the keyboard — a registered
+             nvim (integrations/neovim) starts/stops its NATIVE session over its RPC socket
+             (exact pre-caret seed, undoable splices; it never changes modes — Insert-only, a
+             Normal-mode press is refused visibly); a tmux pane
+             or any other window gets plain toggle (the daemon's "auto" backend: tmux paste +
+             pane seed, else keystrokes). ONE key for tmux AND nvim AND everything else
     start    arm the mic (start listening)
     toggle-block | start-block     arm in BLOCK mode: nothing typed until the utterance ends,
              then the whole final typed once (the tool's original output behavior)
@@ -99,6 +106,7 @@ from voice_typing.editor_protocol import (
 
 _COMMANDS: tuple[str, ...] = (
     "toggle",
+    "hotkey",  # the focus router's dispatcher (2026-11-30): nvim native | tmux | keystrokes
     "start",
     "toggle-block",
     "toggle-stream",
@@ -616,8 +624,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "running, 64 on a usage error (unknown/missing command)."
         ),
         epilog=(
-            "subcommands: toggle, start, stop, status, quit, cancel, session [--copy],\n"
+            "subcommands: toggle, hotkey, start, stop, status, quit, cancel, session [--copy],\n"
             "recover [ID]  (see the project README for the full usage table)\n"
+            "hotkey = the global dictation key: a focused nvim starts/stops its NATIVE session\n"
+            "itself; every other window is a plain toggle (tmux paste + pane seed, or keystrokes).\n"
             "ordinary copy vs explicit recovery: `session [--copy]` prints the last COMPLETED\n"
             "keyboard-typed dictation (--copy = clipboard); `recover [ID]` prints the UNCONFIRMED\n"
             "words of an ENDED native editor session — read-only, never re-inserted, no --copy.\n"
@@ -647,7 +657,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "cmd",
         nargs="?",
-        help="toggle | start | stop | status | quit | cancel | session | recover",
+        help="toggle | hotkey | start | stop | status | quit | cancel | session | recover",
     )
     parser.add_argument(
         "id",
@@ -669,6 +679,66 @@ def _build_parser() -> argparse.ArgumentParser:
         "busy: a native editor session owns the mic",
     )
     return parser
+
+
+def _notify(summary: str, body: str = "", *, urgency: str = "normal") -> None:
+    """Desktop notification, best-effort and 2 s bounded. A hotkey press has no terminal to
+    print to: without this its failures are silent no-ops ("nothing is working")."""
+    if not shutil.which("notify-send"):
+        return
+    try:
+        subprocess.run(
+            ["notify-send", "-a", "voice-typing", "-u", urgency, summary, body],
+            check=False, capture_output=True, timeout=2,
+        )
+    except Exception:  # noqa: BLE001 — a notification must never decide the outcome
+        pass
+
+
+_HOTKEY_HINTS = {
+    "unsupported_mode": "Dictation starts from Insert or Normal mode — press Esc or i, then the voice key again.",
+    "no voice-typing client registered": (
+        "This nvim was opened before the voice-typing plugin was installed: "
+        "restart it (or run :lua require('voice_typing').setup{})."
+    ),
+    "did not answer": "nvim is busy (a prompt or macro is open) or the plugin is not loaded.",
+}
+
+
+def _hotkey_nvim() -> str | None:
+    """`voicectl hotkey`, the nvim leg: when a REGISTERED nvim owns the keyboard, its native
+    client starts/stops the v1 editor session itself (exact pre-caret seed, verified undoable
+    splices) — `nvim --server <socket> --remote-expr` lands in hotkey.lua. Returns that nvim's
+    reply, or None when no nvim is focused (the caller runs the generic toggle).
+
+    An nvim that IS focused but unreachable never falls back to keystrokes — a blind toggle
+    types words into Normal mode as commands — the reply is an error string instead (exit 1).
+    A router crash degrades to the generic route: worst case == the pre-router behavior.
+    """
+    try:
+        from voice_typing import focus  # stdlib-only
+
+        surface = focus.resolve()
+        if surface.kind != "nvim":
+            if surface.kind == "tmux" and surface.tmux and "nvim" in (surface.tmux.command or ""):
+                return ("error: this nvim has no voice-typing client registered "
+                        "(is the plugin loaded? see integrations/neovim/README.md)")
+            return None
+        reply = focus.nvim_call(
+            surface.nvim, "luaeval('require(\"voice_typing\").hotkey()')"
+        )
+    except Exception as exc:  # noqa: BLE001 — the generic route must survive a router bug
+        print(
+            f"voicectl hotkey: focus router failed ({type(exc).__name__}); using toggle",
+            file=sys.stderr,
+        )
+        _notify("voice-typing: focus router failed", f"{type(exc).__name__} — using plain toggle",
+                urgency="critical")
+        return None
+    if reply is None:
+        return ("error: nvim is focused but did not answer "
+                "(busy, or its voice-typing client is not loaded)")
+    return reply
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -747,6 +817,22 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return _EX_USAGE
+
+    if cmd == "hotkey":
+        # The focus router's nvim leg lives HERE, client side (2026-11-30): the v1 wire is
+        # editor-initiated by design, so the compositor's dictation key asks the FOCUSED nvim
+        # to start/stop its own native session over its RPC socket. No nvim focused → this is
+        # exactly `toggle` (the daemon's "auto" backend routes tmux paste + pane seed itself).
+        reply = _hotkey_nvim()
+        if reply is not None:
+            print(f"voice-typing: nvim: {reply}")
+            if reply.startswith(("error", "refused")):
+                hint = next((h for key, h in _HOTKEY_HINTS.items() if key in reply), "")
+                _notify("voice-typing: " + reply.removeprefix("error: ").removeprefix("refused: "),
+                        hint, urgency="critical")
+                return 1
+            return 0
+        cmd = "toggle"
 
     # 1. Resolve the socket path. XDG_RUNTIME_DIR unset -> RuntimeError -> daemon can't be running.
     try:

@@ -163,6 +163,7 @@ from voice_typing.editor_session import (
     EndRecord,
     EnqueueOutcome,
     NativeReservation,
+    PartialSlot,
     NativeReserveResult,
     OfferQueue,
     Owner,
@@ -530,6 +531,14 @@ _NATIVE_START_FAILURE = {
 }
 
 
+def _partial_wire_text(text: str) -> str:
+    """A partial as the wire carries it: DISPLAY-ONLY, never text to apply. Control
+    characters (newlines, tabs — an inline ghost is one line) become spaces; stripped;
+    capped at 1000 code points (<= 4 KiB UTF-8, the frame bound)."""
+    cleaned = "".join(" " if (ord(ch) < 0x20 or ch == "\x7f") else ch for ch in text)
+    return cleaned.strip()[-1000:]
+
+
 @dataclass
 class _NativeSession:
     """ONE owner connection's live native v1 session (P1.M1.T4.S7). Created on the connection
@@ -576,6 +585,14 @@ class _NativeSession:
             revocation_reason = q.revocation_reason if revoked else None
             origin = q.revocation_origin if revoked else None  # BUG-002: "queue_fault" | "external"
             outstanding = q.outstanding is not None if q is not None else False
+            # 2026-11-30 native streaming: a partial frame goes out ONLY with nothing unsettled —
+            # it previews the words that will land at the CURRENT caret, i.e. after every final
+            # has been offered and ACKed (a partial queued behind a final would be misplaced).
+            partial_idle = bool(
+                stage is Stage.LISTENING and attempt is None and not outstanding
+                and not due_finish and q is not None and q.pending_count == 0
+            )
+            slot = r.partial if live else None  # the reservation's slot (its own tiny lock)
         if due_finish:
             with self.lock:
                 first = not self.finishing_sent
@@ -594,6 +611,10 @@ class _NativeSession:
                 if qn is not None:
                     qn.check_deadline(d._native_clock())
             d.native_settle_kick(token=self.token)  # off-lock; without it `ended` waits
+        if partial_idle and slot is not None:
+            text = slot.take()
+            if text is not None:
+                self._send({"event": "partial", "id": self.sid, "text": text})
         if revoked and live and str(getattr(origin, "value", origin)) == "queue_fault":
             # CRITICAL #12 (preserved, BUG-002 narrowed): only a CURRENT queue SELF-fault
             # (overflow / stale or invalid ACK / failed or uncertain write / ACK deadline)
@@ -1210,6 +1231,22 @@ def _build_default_ducker(cfg: VoiceTypingConfig) -> Any:
     return AsyncDucker(AudioDucker.from_config(cfg, backend))
 
 
+def _tmux_seed_probe() -> str | None:
+    """The "auto" router's ASR seed (2026-11-30): the focused tmux pane up to its caret.
+
+    ZERO keystrokes and ZERO clipboard: `tmux capture-pane` cut at the pane cursor. Best-effort —
+    any failure is "no seed" (the plain unseeded arm), never a refused arm.
+    """
+    try:
+        from voice_typing import focus  # stdlib-only; lazy to keep the import graph flat
+
+        front = focus.focused_tmux()
+        return focus.tmux_text_before_caret(front) if front is not None else None
+    except Exception:  # noqa: BLE001 — context must never block arming
+        logger.warning("tmux focus seed probe raised", exc_info=True)
+        return None
+
+
 class VoiceTypingDaemon:
     """The listen-forever daemon core: recorder loop + on_final→type + listening gate + toggle.
 
@@ -1229,6 +1266,7 @@ class VoiceTypingDaemon:
         recorder_host: "RecorderHost | Any | None" = None,
         host_factory: "Callable[..., Any] | None" = None,
         backend: "TypingBackend | None" = None,
+        seed_probe: "Callable[[], str | None] | None" = None,
         latency: "LatencyLog | None" = None,
         mic_prober: Callable[[], tuple[bool, str | None]] | None = None,
         key_listener: KeyListener | None = None,
@@ -1479,6 +1517,9 @@ class VoiceTypingDaemon:
         self._native_recovery = session_recovery.NativeRecovery()
         self._native_fence: "tuple[int, int] | None" = None
         self._native_queue: OfferQueue | None = None
+        # 2026-11-30 native streaming: the OPEN capture's partial slot, read lock-free by the
+        # reader thread (a plain reference — same sentinel discipline as _native_fence above).
+        self._native_partial_slot: "PartialSlot | None" = None
         self._native_offer_evt = threading.Event()
         self._native_rejects: dict[str, int] = {}
         # validation Issue 1 (2026-11-29): the native-ENDED drop latch. Set by
@@ -1499,6 +1540,13 @@ class VoiceTypingDaemon:
         self._feedback.set_models_loaded(loaded)  # P1.M2.T2.S1: mirror phase at boot
         self._backend = (
             backend if backend is not None else typing_backends.make_backend(cfg.output)
+        )
+        # 2026-11-30 focus seed probe: with backend "auto" a plain start/toggle seeds the first
+        # decode with the focused tmux pane's text up to the caret (the §4.8.1 A context prompt,
+        # delivered with ZERO keystrokes). None for every other backend; `seed_probe` injects.
+        self._seed_probe = (
+            seed_probe if seed_probe is not None
+            else (_tmux_seed_probe if cfg.output.backend == "auto" else None)
         )
         # P1.M2.T6.S1 (PRD §4.2quater): the streaming-output engine (minimal-diff
         # extend/revise with guards + persistence-debounced revisions: extend-only
@@ -2548,7 +2596,15 @@ class VoiceTypingDaemon:
             not self._listening.is_set()
         ):  # GATE: race guard (BUG-004 / P1.M1.T4.S1) — a stray
             return  #   post-disarm partial must neither type nor count into latency
-        if self._native_fence is not None:  # P1.M1.T4.S4: native partials are lifecycle-only
+        slot = self._native_partial_slot  # lock-free reference read (CPython atomic)
+        if slot is not None:
+            # 2026-11-30 native streaming: a DISPLAY-ONLY preview for the editor. Nothing
+            # generic runs (no stream engine, recovery, latency, feedback); the session tick
+            # sends it through the pump — the reader thread never writes a frame.
+            slot.set(_partial_wire_text(text))
+            self._native_offer_evt.set()  # wake the tick (the pump is the single writer)
+            return
+        if self._native_fence is not None:  # P1.M1.T4.S4: lifecycle-only otherwise
             return  # (the paired 'speech' event drives _touch_speech; nothing generic runs)
         if self._native_ended_gate:  # validation Issue 1: a straggler partial of an ENDED
             return  # native session (fence-cleared→_disarm window) must not mirror into
@@ -3568,6 +3624,7 @@ class VoiceTypingDaemon:
             getattr(host, "generation", 0),
             getattr(host, "arm_seq", 0),
         )
+        self._native_partial_slot = native.partial
         # CRITICAL #13: the queue's ACK deadlines run on the INJECTED clock (FakeClock in
         # tests) — the same clock the settle watchdog and the session tick read.
         self._native_queue = OfferQueue(native.owner.id, self._native_recovery,
@@ -3586,6 +3643,7 @@ class VoiceTypingDaemon:
         funnels here. close() makes later enqueue CLOSED (no retain) — a late final cannot
         resurrect the ended session (T4.S2 contract). No I/O, no waits, no callbacks."""
         self._native_fence = None
+        self._native_partial_slot = None
         q, self._native_queue = self._native_queue, None
         if q is not None:
             q.close()
@@ -4436,7 +4494,7 @@ class VoiceTypingDaemon:
         matches the pre-seam sequence (load → arm; the best-effort prompt clear still precedes the
         mic cmd for hosts without a confirmed channel). A load failure still leaves _load_error set
         so the control socket reports ok:false via _arm_response."""
-        return self._start_fenced(None, streaming=streaming)
+        return self._start_probed(streaming=streaming)
 
     def stop(self) -> None:
         # Graceful stop: if an utterance is in flight, let the final model finish + emit its text
@@ -4479,6 +4537,29 @@ class VoiceTypingDaemon:
         if listening:
             self._request_stop()  # armed → disarm
             return
+        return self._start_probed(streaming=streaming)
+
+    def _start_probed(self, *, streaming: bool | None = None) -> "ArmOutcome | None":
+        """Plain start/toggle with the focus seed probe (2026-11-30). With backend "auto" and a
+        tmux client under the focused window, the pane text up to the caret seeds the FIRST
+        decode — the same §4.8.1 A context prompt the native editors send, so dictating into a
+        shell/REPL/TUI inside tmux recognizes what is already on screen. Best-effort: a probe
+        that fails or returns "" arms exactly as before; a seed the recognizer child cannot
+        CONFIRM re-arms unseeded (the probe must never refuse an arm).
+        """
+        if self._seed_probe is None:
+            return self._start_fenced(None, streaming=streaming)
+        try:
+            seed = self._seed_probe()
+        except Exception:  # noqa: BLE001 — defensive: a misbehaving probe arms unseeded
+            logger.warning("seed probe raised (%s)", type(sys.exc_info()[1]).__name__)
+            seed = None
+        if not seed:
+            return self._start_fenced(None, streaming=streaming)
+        out = self._start_fenced(seed, streaming=streaming)
+        if out.ok or out.reason not in ("seed-unconfirmed", "prompt-unconfirmed"):
+            return out
+        logger.info("focus seed unconfirmed (%s); arming unseeded", out.reason)
         return self._start_fenced(None, streaming=streaming)
 
     def request_shutdown(self) -> None:

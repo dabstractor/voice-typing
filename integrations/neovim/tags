@@ -1,0 +1,7 @@
+:VoiceTyping	doc/voice_typing.txt	/*:VoiceTyping*
+voice-typing-commands	doc/voice_typing.txt	/*voice-typing-commands*
+voice-typing-hotkey	doc/voice_typing.txt	/*voice-typing-hotkey*
+voice-typing-mappings	doc/voice_typing.txt	/*voice-typing-mappings*
+voice-typing-setup	doc/voice_typing.txt	/*voice-typing-setup*
+voice-typing-statusline	doc/voice_typing.txt	/*voice-typing-statusline*
+voice_typing.txt	doc/voice_typing.txt	/*voice_typing.txt*

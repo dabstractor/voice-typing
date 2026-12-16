@@ -74,10 +74,11 @@ M.EVENT_FIELDS = {
   listening = to_set({ "event", "id", "context_seeded", "context_reason" }),
   pong = to_set({ "event", "id" }),
   final = to_set({ "event", "id", "seq", "text" }),
+  partial = to_set({ "event", "id", "text" }),
   finishing = to_set({ "event", "id" }),
   ended = to_set({ "event", "id", "reason", "recoverable" }),
 }
-M.EVENT_NAMES = to_set({ "starting", "listening", "pong", "final", "finishing", "ended" })
+M.EVENT_NAMES = to_set({ "starting", "listening", "pong", "final", "partial", "finishing", "ended" })
 
 -- Optional event fields: allowed by validate_event, never required, never emitted by the
 -- daemon. PRD §4.8.1 B's wire table documents the first frame as
@@ -329,6 +330,12 @@ function M.validate_event(o)
     if event == "final" then
       require_int(obj, "seq", 1)
       require_str(obj, "text")
+      if #obj["text"] > M.MAX_FINAL_TEXT_BYTES then
+        throw("too_large") -- field 'text': exceeds 4 KiB UTF-8
+      end
+    end
+    if event == "partial" then
+      require_str(obj, "text") -- "" = nothing in flight (the ghost clears)
       if #obj["text"] > M.MAX_FINAL_TEXT_BYTES then
         throw("too_large") -- field 'text': exceeds 4 KiB UTF-8
       end

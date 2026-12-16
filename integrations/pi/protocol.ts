@@ -148,6 +148,7 @@ const EVENT_FIELDS: Record<string, ReadonlySet<string>> = {
 	listening: new Set(["event", "id", "context_seeded", "context_reason"]),
 	pong: new Set(["event", "id"]),
 	final: new Set(["event", "id", "seq", "text"]),
+	partial: new Set(["event", "id", "text"]),
 	finishing: new Set(["event", "id"]),
 	ended: new Set(["event", "id", "reason", "recoverable"]),
 };
@@ -312,6 +313,13 @@ export function validateEvent(o: unknown): Record<string, unknown> {
 	}
 	if (event === "final") {
 		requireInt(obj, "seq", 1);
+		requireStr(obj, "text");
+		if (utf8Len(obj["text"] as string) > MAX_FINAL_TEXT_BYTES) {
+			throw new ProtocolError("too_large", "field 'text': exceeds 4 KiB UTF-8");
+		}
+	}
+	if (event === "partial") {
+		// Display-only streaming hypothesis (2026-11-30): never text to apply; "" = nothing in flight.
 		requireStr(obj, "text");
 		if (utf8Len(obj["text"] as string) > MAX_FINAL_TEXT_BYTES) {
 			throw new ProtocolError("too_large", "field 'text': exceeds 4 KiB UTF-8");

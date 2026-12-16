@@ -362,6 +362,22 @@ function Client:_dispatch_event(ev)
     end
     self:_arm_lease() -- the lease renews from the LAST VALID pong (§4.8.1 B)
     return
+  elseif name == "partial" then
+    -- Streaming preview (2026-11-30): the in-flight hypothesis, DISPLAY-ONLY — never text
+    -- to apply, no seq, no ACK. Same state law as `final`; "" means nothing is in flight.
+    if self._delivery_disabled then return end
+    if self._state ~= "listening" and self._state ~= "finishing" then
+      self:_revoke("event:partial-in-" .. self._state)
+      return
+    end
+    local pcb = self.cbs.on_partial
+    if pcb then
+      self:_dispatch(function()
+        if self._delivery_disabled then return end
+        pcb(ev.text)
+      end)
+    end
+    return
   elseif name == "final" then
     if self._delivery_disabled then return end -- cancel/lost won: drop silently (no on_offer, ever; Stop still delivers the drain offer)
     if self._state ~= "listening" and self._state ~= "finishing" then

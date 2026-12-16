@@ -373,6 +373,7 @@ _EVENT_SPECS: dict = {
     "listening": {"event", "id", "context_seeded", "context_reason"},
     "pong": {"event", "id"},
     "final": {"event", "id", "seq", "text"},
+    "partial": {"event", "id", "text"},
     "finishing": {"event", "id"},
     "ended": {"event", "id", "reason", "recoverable"},
 }
@@ -420,6 +421,11 @@ def validate_event(obj: object) -> dict:
                 raise ProtocolError("invalid_request", "field 'context_reason': expected empty|disabled|unavailable")
     if event == "final":
         _require_int(obj, "seq", minimum=1)
+        text = _require_str(obj, "text")
+        if utf8_len(text) > MAX_FINAL_TEXT_BYTES:
+            raise ProtocolError("too_large", "field 'text': exceeds 4 KiB UTF-8")
+    if event == "partial":
+        # Display-only streaming hypothesis (2026-11-30): never text to apply; "" = nothing in flight.
         text = _require_str(obj, "text")
         if utf8_len(text) > MAX_FINAL_TEXT_BYTES:
             raise ProtocolError("too_large", "field 'text': exceeds 4 KiB UTF-8")

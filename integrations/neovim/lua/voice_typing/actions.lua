@@ -79,6 +79,9 @@ function M.new(deps)
     end
   local splice_deps = deps.splice_deps
   local statusline_callbacks = deps.statusline_callbacks or statusline.callbacks
+  -- Optional caret badge (indicator.lua): pinned(checkpoint) right after the pin, the same
+  -- client callbacks fanned out beside the statusline's, clear() on close. nil = off.
+  local indicator = deps.indicator
   local warn = deps.warn or function(msg)
     if vim and vim.notify then
       vim.notify(msg, (vim.log and vim.log.levels and vim.log.levels.WARN) or 4)
@@ -153,11 +156,13 @@ function M.new(deps)
     end
   end
 
-  -- ONE callbacks table per generation. Explicit fan-out: statusline → controller → user.
-  -- Every closure resolves ONLY its own generation (a retained closure from a previous
-  -- generation is stale and does nothing).
+  -- ONE callbacks table per generation. Explicit fan-out: statusline + indicator →
+  -- controller → user. Every closure resolves ONLY its own generation (a retained closure
+  -- from a previous generation is stale and does nothing). Never a tbl_extend: a duplicate
+  -- key can never silently drop a surface.
   local function build_callbacks(rec)
     local sl = statusline_callbacks()
+    local ind = indicator and indicator.client_callbacks and indicator.client_callbacks(indicator) or {}
     local function stale()
       return cur ~= rec or rec.state == "ended"
     end
@@ -168,6 +173,17 @@ function M.new(deps)
         end
         if sl.on_state then
           sl.on_state(state)
+        end
+        if ind.on_state then
+          ind.on_state(state)
+        end
+      end,
+      on_partial = function(text)
+        if stale() then
+          return
+        end
+        if ind.on_partial then -- the stream preview (display-only; the statusline never shows it)
+          ind.on_partial(text)
         end
       end,
       on_listening = function(seeded, why)
@@ -224,6 +240,9 @@ function M.new(deps)
           return
         end
         rec.offers_seen = rec.offers_seen + 1
+        if ind.on_offer then
+          ind.on_offer(offer) -- the verified final supersedes the preview
+        end
         splice.apply(rec.guard, rec.client, offer, splice_deps)
       end,
     }
@@ -267,6 +286,9 @@ function M.new(deps)
     rec.state = "active"
     self.gen = n
     cur = rec
+    if indicator then -- the badge anchors at EXACTLY the pinned caret
+      pcall(indicator.pinned, indicator, pinned.checkpoint)
+    end
     local spec = {}
     for k, v in pairs(deps.client_deps or {}) do
       spec[k] = v
@@ -278,6 +300,9 @@ function M.new(deps)
     -- lost() found no client, so never start a session nobody watches.
     if g.dead then
       rec.state = "ended"
+      if indicator then
+        pcall(indicator.clear, indicator)
+      end
       release(rec)
       if rec.client.close then
         pcall(rec.client.close, rec.client)
@@ -341,6 +366,9 @@ function M.new(deps)
   local function close()
     local rec = cur
     cur = nil
+    if indicator then
+      pcall(indicator.clear, indicator)
+    end
     if not rec then
       return
     end

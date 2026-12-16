@@ -1,0 +1,323 @@
+"""voice_typing.focus — the focus router: WHERE is the keyboard?
+
+One question, three consumers. The typing router (`typing_backends` "auto"), the ASR
+context seed probe (`VoiceTypingDaemon._focus_seed`) and the global-hotkey dispatcher
+(`voicectl hotkey`) all need the same answer before dictation starts:
+
+  1. focused_window()      — Hyprland's active window: its pid + class.
+  2. focused_tmux(window)  — the tmux client running INSIDE that window and its active
+                             pane. The gate is process ANCESTRY, never a session guess:
+                             the window pid is the terminal emulator (alacritty), the tmux
+                             client is its child. (The 2026-11-27 TmuxBackend tested
+                             /proc/<window pid>/exe for "tmux" — always the emulator's
+                             exe, so its tmux path never fired on a real desktop.)
+  3. nvim_servers() + resolve() — the published nvim that owns the keyboard. A UI nvim
+                             opens $XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock
+                             (integrations/neovim hotkey.lua; NO registry file). With a tmux
+                             pane focused the match is the pane TTY (nvim's stdin is the
+                             pane's pty); otherwise the nvim pid chain must run under the
+                             focused window pid (terminal-direct and GUI nvim).
+
+ZERO synthesized keystrokes and ZERO clipboard use: context comes from `tmux capture-pane`
+cut at the pane cursor, never from select-all + copy.
+
+Every helper is bounded (per-subprocess timeout) and NEVER raises; any failure (no
+Hyprland, no tmux server, unreadable /proc, stale registry entry) degrades to None so the
+caller keeps the generic wtype/ydotool route. PURE STDLIB.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+from dataclasses import dataclass
+from typing import Callable
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT_HYPRCTL_S = 1.0
+_TIMEOUT_TMUX_S = 1.5
+_TIMEOUT_NVIM_RPC_S = 3.0
+SEED_MAX_BYTES = 4096  # the adapters' IPC input bound (PRD §4.8.1 A); the daemon trims to the model budget
+
+_TMUX_CLIENT_FMT = (
+    "#{client_pid}\t#{client_tty}\t#{client_session}\t#{pane_id}\t#{pane_tty}"
+    "\t#{pane_current_command}\t#{cursor_x}\t#{cursor_y}"
+)
+
+
+def _run(cmd: list[str], *, input: str | None = None, timeout: float,
+         env: "dict[str, str] | None" = None) -> str | None:
+    """Bounded subprocess; None on ANY failure (caller falls back)."""
+    try:
+        return subprocess.run(
+            cmd, check=True, capture_output=True, text=True, input=input, timeout=timeout, env=env
+        ).stdout
+    except Exception as exc:  # noqa: BLE001 — missing binary, timeout, nonzero exit: all "unknown"
+        logger.debug("focus probe failed: %s (%s)", cmd[0], type(exc).__name__)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 1. The focused window
+# ---------------------------------------------------------------------------
+
+def _newest_hypr_instance() -> str | None:
+    """The most recently created instance under $XDG_RUNTIME_DIR/hypr, or None.
+
+    hyprctl talks to $HYPRLAND_INSTANCE_SIGNATURE's instance. A long-lived process (the daemon,
+    a shell, a tmux pane) inherits a signature that goes STALE the moment Hyprland restarts —
+    every hyprctl call then fails and the router would silently degrade to "no window". The
+    newest instance directory is the live one.
+    """
+    base = os.environ.get("XDG_RUNTIME_DIR") or ""
+    hypr = os.path.join(base, "hypr")
+    if not base or not os.path.isdir(hypr):
+        return None
+    try:
+        return max(os.listdir(hypr), key=lambda n: os.stat(os.path.join(hypr, n)).st_mtime)
+    except OSError:
+        return None
+
+
+def focused_window() -> dict | None:
+    """Hyprland's active window as {"pid": int, "class": str}, or None."""
+    cmd = ["hyprctl", "-j", "activewindow"]
+    out = _run(cmd, timeout=_TIMEOUT_HYPRCTL_S)
+    if not out:  # stale/absent inherited signature → retry against the newest instance
+        newest = _newest_hypr_instance()
+        if newest is None or newest == os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            return None
+        out = _run(cmd, timeout=_TIMEOUT_HYPRCTL_S,
+                   env={**os.environ, "HYPRLAND_INSTANCE_SIGNATURE": newest})
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+        pid = int(data.get("pid") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if pid <= 0:
+        return None
+    return {"pid": pid, "class": str(data.get("class") or "")}
+
+
+def _ppid(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as fh:
+            data = fh.read()
+        rest = data[data.rfind(")") + 2:].split()  # comm may contain spaces/parens
+        return int(rest[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def is_descendant(pid: int, ancestor: int, *, max_depth: int = 32) -> bool:
+    """True iff `ancestor` is `pid` itself or lies on its parent chain."""
+    cur = pid
+    for _ in range(max_depth):
+        if cur == ancestor:
+            return True
+        if cur <= 1:
+            return False
+        cur = _ppid(cur)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 2. tmux: the client under the focused window and its active pane
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TmuxFront:
+    """The tmux surface that owns the keyboard: one attached client + its active pane."""
+
+    client_pid: int
+    session: str
+    pane_id: str          # "%12" — paste-buffer / send-keys / capture-pane target
+    tty: str | None       # pane pty slave ("/dev/pts/5") — matches an editor's stdin tty
+    command: str | None   # pane_current_command ("zsh", "nvim", "pi", …)
+    cursor_x: int
+    cursor_y: int
+
+
+def tmux_clients() -> list[TmuxFront]:
+    """Every attached client with its session's active pane — ONE tmux call."""
+    out = _run(["tmux", "list-clients", "-F", _TMUX_CLIENT_FMT], timeout=_TIMEOUT_TMUX_S)
+    fronts = []
+    for line in (out or "").splitlines():
+        p = line.split("\t")
+        if len(p) != 8 or not p[0].isdigit():
+            continue
+        try:
+            fronts.append(TmuxFront(int(p[0]), p[2], p[3], p[4] or None, p[5] or None,
+                                    int(p[6]), int(p[7])))
+        except ValueError:
+            continue
+    return fronts
+
+
+def focused_tmux(window: dict | None = None, fronts: list[TmuxFront] | None = None) -> TmuxFront | None:
+    """The client whose pid runs under the focused window pid (terminal → tmux client)."""
+    window = window if window is not None else focused_window()
+    if not window:
+        return None
+    if fronts is None:
+        fronts = tmux_clients()
+    for front in fronts:
+        if is_descendant(front.client_pid, window["pid"]):
+            return front
+    return None
+
+
+def tmux_text_before_caret(front: TmuxFront, *, max_bytes: int = SEED_MAX_BYTES) -> str:
+    """The visible pane up to the caret (capture-pane cut at cursor_x/cursor_y), newest
+    ≤ max_bytes. An off-screen cursor yields "" — never a guess."""
+    out = _run(["tmux", "capture-pane", "-p", "-J", "-t", front.pane_id], timeout=_TIMEOUT_TMUX_S)
+    if not out:
+        return ""
+    rows = out.split("\n")
+    if front.cursor_y >= len(rows):
+        return ""
+    kept = [row.rstrip() for row in rows[:front.cursor_y]]
+    kept.append(rows[front.cursor_y][:front.cursor_x].rstrip())
+    while kept and not kept[-1]:
+        kept.pop()
+    return tail_bytes("\n".join(kept).strip(), max_bytes)
+
+
+def tail_bytes(text: str, max_bytes: int) -> str:
+    """The newest ≤ max_bytes of `text`, cut on a UTF-8 code-point boundary."""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[-max_bytes:].decode("utf-8", errors="ignore")
+
+
+def _stat_fields(pid: int) -> tuple[int, int, int] | None:
+    """(pgrp, tty_nr, tpgid) from /proc/<pid>/stat — comm may contain spaces/parens."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as fh:
+            data = fh.read()
+        rest = data[data.rfind(")") + 2:].split()
+        return int(rest[2]), int(rest[4]), int(rest[5])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def in_foreground(pid: int) -> bool:
+    """True iff `pid`'s process group is the FOREGROUND group of its controlling terminal
+    (/proc/<pid>/stat: tpgid == pgrp > 0) — the process the kernel hands typed keys to.
+
+    This is what separates the editor the user is looking at from a plugin's helper child:
+    `nvim --embed` is jobstart'ed with setsid(), so it owns NO controlling terminal (tty_nr 0,
+    tpgid -1) even though its stdin is the same pty and it may carry a mirror UI.
+    tcgetpgrp(3) cannot answer this from another session (ENOTTY), /proc can.
+    """
+    fields = _stat_fields(pid)
+    if fields is None:
+        return False
+    pgrp, _tty_nr, tpgid = fields
+    return tpgid > 0 and tpgid == pgrp
+
+
+# ---------------------------------------------------------------------------
+# 3. nvim: the published instance that owns the keyboard
+# ---------------------------------------------------------------------------
+
+NVIM_SERVER_DIR = "voice-typing/nvim"  # <pid>.sock — integrations/neovim/lua/voice_typing/hotkey.lua
+
+
+def nvim_server_path(pid: int, runtime_dir: str | None = None) -> str:
+    base = runtime_dir if runtime_dir is not None else (os.environ.get("XDG_RUNTIME_DIR") or "")
+    return os.path.join(base, NVIM_SERVER_DIR, f"{pid}.sock") if base else ""
+
+
+def nvim_tty(pid: int) -> str | None:
+    """An editor's controlling terminal: /proc/<pid>/fd/0 resolved (the tmux pane pty inside tmux)."""
+    try:
+        target = os.readlink(f"/proc/{pid}/fd/0")
+    except OSError:
+        return None
+    return target if target.startswith("/dev/") else None
+
+
+def nvim_servers(runtime_dir: str | None = None, *, procs: "Callable[[int], tuple[str, str | None]] | None" = None) -> list[dict]:
+    """Published nvims: live `nvim` processes whose RPC socket sits at the convention path.
+
+    The editor side only calls serverstart() (no registry file, no file I/O) — discovery is
+    this listdir + a per-pid comm/tty read from /proc (`procs`, injectable for tests).
+    """
+    base = runtime_dir if runtime_dir is not None else (os.environ.get("XDG_RUNTIME_DIR") or "")
+    if not base:
+        return []
+    try:
+        names = sorted(os.listdir(os.path.join(base, NVIM_SERVER_DIR)))
+    except OSError:
+        return []
+    servers = []
+    for name in names:
+        if not name.endswith(".sock") or not name[:-5].isdigit():
+            continue
+        pid = int(name[:-5])
+        try:
+            comm, tty = procs(pid) if procs else _proc_comm_tty(pid)
+            if not comm.startswith("nvim"):
+                continue
+        except OSError:
+            continue  # dead pid (or unreadable /proc): its socket is stale
+        servers.append({"pid": pid, "tty": tty, "server": os.path.join(base, NVIM_SERVER_DIR, name)})
+    return servers
+
+
+def _proc_comm_tty(pid: int) -> tuple[str, str | None]:
+    with open(f"/proc/{pid}/comm", encoding="ascii", errors="replace") as fh:
+        comm = fh.read().strip()
+    return comm, nvim_tty(pid)
+
+
+@dataclass(frozen=True)
+class Surface:
+    """What the keyboard is talking to right now."""
+
+    kind: str                  # "nvim" | "tmux" | "generic"
+    window: dict | None
+    tmux: TmuxFront | None
+    nvim: dict | None          # the registry entry when kind == "nvim"
+
+
+def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
+            servers: list[dict] | None = None) -> Surface:
+    """nvim (native client) > tmux (paste + capture seed) > generic (keystrokes)."""
+    window = window if window is not None else focused_window()
+    front = focused_tmux(window, fronts) if window else None
+    if servers is None:
+        servers = nvim_servers()
+    if front is not None:
+        # The pane's pty IS this nvim's stdin. Only an editor CORE with a UI publishes a
+        # socket (Neovim 0.12 runs the editor as `nvim --embed`, setsid'ed, so it owns no
+        # controlling terminal and is never "in the foreground" — a foreground test here
+        # would reject the very instance the user is looking at).
+        for entry in servers:
+            if entry.get("tty") and entry["tty"] == front.tty:
+                return Surface("nvim", window, front, entry)
+        return Surface("tmux", window, front, None)
+    if window:  # bare terminal / GUI: an nvim under the focused window pid
+        cands = [e for e in servers if is_descendant(int(e.get("pid") or 0), window["pid"])]
+        for entry in cands:  # a foreground tty owner first (an nvim started on its own tty)
+            if in_foreground(int(entry["pid"])):
+                return Surface("nvim", window, None, entry)
+        if cands:  # else the newest instance (the --embed core of a TUI bridge has no tty)
+            return Surface("nvim", window, None, max(cands, key=lambda e: int(e["pid"])))
+    return Surface("generic", window, None, None)
+
+
+def nvim_call(entry: dict, expr: str) -> str | None:
+    """Evaluate `expr` in that nvim over its msgpack-RPC socket (bounded); None on failure."""
+    server = entry.get("server")
+    if not server:
+        return None
+    out = _run(["nvim", "--clean", "--server", server, "--remote-expr", expr],
+               timeout=_TIMEOUT_NVIM_RPC_S)
+    return out.rstrip("\n") if out else None

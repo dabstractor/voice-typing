@@ -160,6 +160,47 @@ what was or was not typed), keyed to the session id.
 
 Both adapters are opt-in — install nothing and dictation keeps working system-wide.
 
+### One key for tmux AND nvim: `voicectl hotkey` + `backend = "auto"`
+
+Bind the compositor key to **`voicectl hotkey`** instead of `toggle`. The focus router
+(`voice_typing/focus.py`) decides who owns the keyboard on every press — all three surfaces
+live at the same time, with ONE config value and no mode switch:
+
+| Focused surface | Start | Text delivery | ASR context seed (every session) |
+|---|---|---|---|
+| Neovim with its client (`$XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock`) | the nvim starts/stops its **native** session over its RPC socket | verified, undoable splices at the caret | exact text before the caret (buffer API) |
+| a tmux pane (the tmux client runs under the focused window) | plain `toggle` | ONE atomic `tmux paste-buffer` | `tmux capture-pane` cut at the pane cursor |
+| anything else | plain `toggle` | `wtype`→`ydotool` keystrokes | none |
+
+**Native sessions stream too (2026-11-30).** The daemon sends each realtime hypothesis to the
+editor owner as a `partial` event (`{"event":"partial","id":…,"text":…}`; `""` = nothing in
+flight) whenever no final is unsettled — display-only, no seq, no ACK, never text to apply.
+Neovim shows it as a dim ghost at the caret and replaces it with the verified final; the
+Pi adapter receives it through the optional `onPartial` callback (not rendered yet). The
+protocol vectors (`tests/fixtures/editor_v1.json`) pin the event in all three codecs.
+
+**The listening indicator in tmux.** Every tmux pane shares one status line, so that is where
+the indicator lives — restored 2026-11-30 (the helper was dropped on 2026-09-10 while tmux
+configs kept calling it, so the segment went blank):
+
+    set -g status-interval 1
+    set -g status-right "#(/path/to/voice-typing/voice_typing/status.sh)"
+
+`voice_typing/status.sh` reads the daemon's state file (jq): "" while idle, "🎤 <live partial>"
+while listening — so a shell, a TUI or nvim all show the mic, and generic sessions show the
+words as they are spoken. A native nvim session shows the mic there and the words at the
+caret. A missing or corrupt state file prints nothing and exits 0. `tmux set-environment
+VOICE_TYPING_STATUS_MAX 80` widens it. The `[feedback] hypr_notify` toasts still mark
+start/final/stop of generic sessions.
+
+Context is read, never typed: no select-all, no clipboard, zero keystrokes. With
+`output.backend = "auto"` the daemon itself runs the tmux seed probe on every plain
+`start`/`toggle` (an unconfirmed seed re-arms unseeded — the probe never refuses an arm).
+Neovim is Insert-only by its own pin-first rule: a Normal-mode press is refused visibly and
+**nothing is typed** (words in Normal mode are commands); a focused nvim that cannot answer is
+an error, never a blind keystroke toggle. Discovery needs no registry file: a UI nvim only
+opens its RPC socket, and the router lists that directory plus `/proc`.
+
 ## Upgrading from Rev 1 (two-mode builds)
 
 Rev 2 collapsed the two ASR modes into one streaming model, and the CLI shrank to six
@@ -395,7 +436,7 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `asr.device` | `"cuda"` | `"cuda"` or `"cpu"`. Auto-falls-back to `cpu` if no CUDA device is visible. |
 | `asr.compute_type` | `"float16"` | ctranslate2 compute type on the CUDA path: one of the CTranslate2 4.8.1 spellings (`default`, `auto`, `int8`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`, plus the `float` alias) — anything else is rejected at config load with `ValueError`. `"float16"` = Ampere+ native (~2x faster decode than float32 on large models). `"float32"` = for cards without usable fp16 (e.g. Maxwell 940MX). Always `"int8"` on the CPU path (config value ignored there). |
 | `asr.language` | `"en"` | a faster-whisper 1.2.1 language code (the full multilingual set, e.g. `en`, `de`, `yue` — broader than ISO-639-1) or `""` for auto-detection; anything else is rejected at config load with `ValueError`. |
-| `output.backend` | `"wtype"` | Legacy name for the system-wide keyboard injector: `"wtype"` (Wayland virtual keyboard), `"ydotool"` (uinput), or `"null"` (no typing). `wtype` can fall back to `ydotool`. Old `"tmux"` values load as `"ydotool"`; no tmux detection or paste. |
+| `output.backend` | `"wtype"` | The system-wide keyboard injector: `"auto"` (recommended — the FOCUS ROUTER: a tmux client under the focused window gets ONE atomic `tmux paste-buffer` into its active pane, everything else is `wtype`→`ydotool`; it also enables the focus seed below), `"wtype"` (Wayland virtual keyboard), `"ydotool"` (uinput), or `"null"` (no typing). `wtype` can fall back to `ydotool`. Legacy `"tmux"` values load as `"auto"`. Neovim/Pi native sessions never use this selector. |
 | `output.append_space` | `true` | append one trailing space after each commit. |
 | `output.streaming` | `true` | type stabilized partials live + revise in place as the utterance grows. `false` = append-only finals (rollback hatch to the pre-Rev-2 typing behavior). |
 | `output.stream_chunks` | `"char"` | Live-stream flush granularity, ONLY while `output.streaming = true`: `"char"` types each stabilized partial's delta letter-by-letter; `"word"` holds the delta until the next non-word character and then types the whole word-chunk at once (steadier reading, slightly later text). Any other value is rejected at config load with `ValueError` (`[output] stream_chunks must be "char" or "word"`). Ignored when `streaming = false`. |

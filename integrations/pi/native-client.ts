@@ -77,6 +77,8 @@ export interface ClientCallbacks {
 	 * Never fired twice without an ack in between; never after cancel/lost/terminal — a
 	 * graceful Stop KEEPS delivering (the daemon's drain offer surfaces here). */
 	onOffer(offer: { seq: number; text: string }): void;
+	/** Streaming preview (display-only; "" = nothing in flight). Never text to apply. */
+	onPartial?(text: string): void;
 	/** The daemon entered the drain (stop accepted; graceful wind-down). */
 	onFinishing(): void;
 	/** The daemon's clean `ended` (LAST event; the connection EOFs after it). */
@@ -390,6 +392,17 @@ export class NativeSessionClient {
 					return;
 				}
 				this._armLease(); // the lease renews from the LAST VALID pong (§4.8.1 B)
+				return;
+			}
+			case "partial": {
+				// Streaming preview (2026-11-30): display-only, no seq, no ACK. Same state law as
+				// `final`; dropped silently once delivery is disabled.
+				if (this._deliveryDisabled) return;
+				if (this._state !== "listening" && this._state !== "finishing") {
+					this._revoke(`event:partial-in-${this._state}`);
+					return;
+				}
+				this.cbs.onPartial?.(ev["text"] as string);
 				return;
 			}
 			case "final": {

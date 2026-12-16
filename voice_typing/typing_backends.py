@@ -10,6 +10,13 @@ output.backend:
              quirks. Kept as the auto-fallback when wtype fails.
   - null:    types NOTHING. For the headless E2E tests (finals are verified through
              the state file instead of real keystrokes) and for output-disabled setups.
+  - auto:    the FOCUS ROUTER (2026-11-30) — tmux AND nvim AND every other window with ONE
+             config value. Per call: a tmux client under the focused Hyprland window gets
+             ONE atomic `tmux paste-buffer` into its active pane (TmuxBackend); anything else
+             gets wtype→ydotool. Neovim with the native client (integrations/neovim) never
+             reaches a typing backend at all — it splices over the v1 editor session — so all
+             three surfaces are live at the same time. Pairs with the focus seed probe
+             (VoiceTypingDaemon._focus_seed: `tmux capture-pane` up to the caret → ASR prompt).
 
 AUTO-FALLBACK (PRD §4.3 + §8 risk "wtype fails on some window"): make_backend() returns
 a wrapper for backend=="wtype" that runs wtype, and on a nonzero exit or a missing/
@@ -47,6 +54,10 @@ import logging
 import subprocess
 import threading
 import time
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:  # stdlib-only module; imported lazily by the focus router at call time
+    from voice_typing import focus
 
 # EVENT PACING (Rev 3d): synthesized key events sent at 0-2 ms intervals get
 # COALESCED/dropped by the compositor's input path when bursts bunch up (sustained
@@ -246,6 +257,78 @@ class _WtypeWithFallback(TypingBackend):
             self._fallback.press_backspace(n)  # may raise -> propagates (one retry)
 
 
+class TmuxBackend(TypingBackend):
+    """tmux-pane delivery, FOCUS-GATED PER CALL — the "auto" router's tmux leg.
+
+    When a tmux client running under the FOCUSED Hyprland window owns the keyboard
+    (focus.focused_tmux: an ANCESTRY match — the window pid is the terminal, the tmux client
+    is its child) text enters that client's active pane as ONE atomic `tmux load-buffer -` +
+    `paste-buffer -d` per call — no per-character key events, no clipboard exposure, the
+    buffer is deleted after the paste. press_backspace is ONE `tmux send-keys` with n BSpace
+    arguments. Every other window (browser, a bare terminal, nvim without its native client…)
+    goes to the injected fallback, so ONE config value keeps dictation working everywhere.
+    A failed tmux op falls back ONCE per call; a failed focus probe means "not tmux-focused".
+
+    Constructor seams (unit tests inject): resolve() -> focus.TmuxFront | None (default
+    focus.focused_tmux) and runner (default subprocess.run).
+    """
+
+    def __init__(
+        self,
+        fallback: "TypingBackend | None" = None,
+        *,
+        resolve: Callable[[], object | None] | None = None,
+        runner: Callable[..., Any] | None = None,
+    ) -> None:
+        self._fallback = fallback if fallback is not None else _WtypeWithFallback()
+        self._resolve = resolve if resolve is not None else _focused_tmux
+        self._runner = runner if runner is not None else subprocess.run
+
+    def _pane(self) -> str | None:
+        try:
+            front = self._resolve()
+        except Exception:  # noqa: BLE001 — a probe bug must never block typing
+            logger.warning("tmux focus probe raised", exc_info=True)
+            return None
+        return front.pane_id if front is not None else None
+
+    def type_text(self, text: str) -> None:
+        if not text:
+            return
+        pane = self._pane()
+        if pane is None:
+            self._fallback.type_text(text)
+            return
+        try:
+            self._runner(
+                ["tmux", "load-buffer", "-"], input=text, check=True,
+                capture_output=True, text=True, timeout=2,
+            )
+            self._runner(
+                ["tmux", "paste-buffer", "-d", "-t", pane], check=True,
+                capture_output=True, text=True, timeout=2,
+            )
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("tmux paste failed (%s); falling back to key backend", exc)
+            self._fallback.type_text(text)
+
+    def press_backspace(self, n: int) -> None:
+        if n <= 0:
+            return
+        pane = self._pane()
+        if pane is None:
+            self._fallback.press_backspace(n)
+            return
+        try:
+            self._runner(
+                ["tmux", "send-keys", "-t", pane] + ["BSpace"] * n,
+                check=True, capture_output=True, text=True, timeout=2,
+            )
+        except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("tmux backspace failed (%s); falling back to key backend", exc)
+            self._fallback.press_backspace(n)
+
+
 def make_backend(cfg: OutputConfig) -> TypingBackend:
     """Select a typing backend from output.backend (PRD §4.3).
 
@@ -255,6 +338,8 @@ def make_backend(cfg: OutputConfig) -> TypingBackend:
 
     Returns:
         - backend == "wtype"   -> wtype with auto-fallback to ydotool (default)
+        - backend == "auto"    -> TmuxBackend over wtype→ydotool: tmux paste when a tmux
+                                  client owns the focused window, else wtype→ydotool
         - backend == "ydotool" -> ydotool (no further fallback)
         - backend == "null"    -> NullBackend (types nothing)
 
@@ -264,6 +349,8 @@ def make_backend(cfg: OutputConfig) -> TypingBackend:
     backend = cfg.backend
     if backend == "wtype":
         return _WtypeWithFallback()
+    if backend == "auto":
+        return TmuxBackend(fallback=_WtypeWithFallback())
     if backend == "ydotool":
         from voice_typing.ydotoold_client import YdotoolClient
 
@@ -271,3 +358,10 @@ def make_backend(cfg: OutputConfig) -> TypingBackend:
     if backend == "null":
         return NullBackend()
     raise ValueError(f"unknown output.backend: {backend!r}")
+
+
+def _focused_tmux() -> "focus.TmuxFront | None":
+    """Default focus seam of TmuxBackend (bound at CALL time so tests can patch focus.*)."""
+    from voice_typing import focus
+
+    return focus.focused_tmux()
