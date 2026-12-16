@@ -246,7 +246,9 @@ class AsrConfig:
 class OutputConfig:
     """[output] — system-wide keyboard injection and dictation behavior."""
 
-    backend: str = "wtype"     # "wtype" | "ydotool" | "null" (types nothing)
+    backend: str = "wtype"     # "wtype" | "ydotool" | "null" (types nothing) | "auto" (the
+                               # FOCUS ROUTER — EXPLICIT, non-recommended opt-in); legacy
+                               # "tmux" loads as "ydotool" (compatibility alias, NO tmux ops)
     append_space: bool = True  # daemon appends one trailing space to each final
     streaming: bool = True     # PRD §4.2quater: type stabilized partials live + revise in place;
                                # false = append-only finals (rollback hatch)
@@ -261,6 +263,10 @@ class OutputConfig:
                                # RETIRED and rejected at load with migration guidance:
                                # remove the key (default "stream-edit") or set
                                # delivery = "stream-edit".
+    tmux_pane_seed: bool = False  # OPT-IN (PRD §4.8.1 A: ordinary starts never read terminal
+                                  # output): with backend="auto", seed the ASR prompt from the
+                                  # focused tmux pane's text before the caret. OFF by default;
+                                  # requires backend="auto" (cross-field rule below).
 
     def __post_init__(self) -> None:
         # backend VALUE validation (bugfix Issue 3 / VT-005 precedent): only "wtype" | "ydotool" |
@@ -270,10 +276,13 @@ class OutputConfig:
         # here at load time with a clear ValueError (the TYPE is correct, the VALUE is not — mirrors
         # AsrConfig's device validation). make_backend() retains its own ValueError as a defensive
         # second gate.
-        # Legacy "tmux" (the 2026-11-27 tmux-first route) resolves to the focus router: ONE
-        # backend now covers tmux, the nvim native client and every other window at once.
+        # Legacy "tmux" (the 2026-11-27 tmux-first experiment) loads as "ydotool" for
+        # compatibility — PRD "Current output scope": output.backend selects only a
+        # low-level keyboard injector; the legacy alias performs NO tmux operations
+        # (bugfix BUG-001). The explicit focus router ("auto") remains available as an
+        # opt-in value.
         if self.backend == "tmux":
-            self.backend = "auto"
+            self.backend = "ydotool"
         if self.backend not in ("wtype", "ydotool", "null", "auto"):
             raise ValueError(
                 f'[output] backend must be "wtype", "ydotool", "auto" or "null", got {self.backend!r}'
@@ -323,6 +332,25 @@ class OutputConfig:
         if self.delivery != "stream-edit":
             raise ValueError(
                 f'[output] delivery must be "stream-edit", got {self.delivery!r}'
+            )
+        # tmux_pane_seed must be a genuine bool (BUG-007 quoted-"false" class: a quoted TOML
+        # boolean parses as a truthy str and would silently invert the written intent).
+        if not isinstance(self.tmux_pane_seed, bool):
+            raise TypeError(
+                f"[output] tmux_pane_seed expects bool, got "
+                f"{type(self.tmux_pane_seed).__name__}: {self.tmux_pane_seed!r}"
+            )
+        # … and it is only meaningful with the explicit focus router: the daemon arms the
+        # pane-seed probe ONLY for backend="auto" (the seed gate S2 wires to this key), so
+        # true with any other backend would be silently meaningless — reject the combination
+        # at load with an actionable cross-field error (VT-005/BUG-007 posture). This runs
+        # AFTER the backend normalization above, so legacy "tmux" is already "ydotool" here:
+        # the alias can never arm the router-only seed (intentional — the legacy alias
+        # promises NO tmux operations).
+        if self.tmux_pane_seed and self.backend != "auto":
+            raise ValueError(
+                f'[output] tmux_pane_seed=true requires backend = "auto" (the focus router), '
+                f"got backend={self.backend!r}"
             )
 
 

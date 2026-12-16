@@ -14,6 +14,7 @@ import os
 import pytest
 
 import voice_typing.config as cfgmod
+from voice_typing import typing_backends
 from voice_typing.config import (
     AsrConfig,
     CancelConfig,
@@ -491,10 +492,60 @@ def test_valid_backend_values_load():
         assert cfg.output.backend == good
 
 
-def test_legacy_tmux_backend_is_the_focus_router():
-    """2026-11-30: the old tmux-first name resolves to "auto" (tmux paste + nvim native + keystrokes)."""
+def test_legacy_tmux_backend_loads_as_ydotool():
+    """BUG-001 / PRD 'Current output scope': legacy backend="tmux" loads as "ydotool" with
+    NO tmux operations (never the "auto" focus router / TmuxBackend)."""
     cfg = VoiceTypingConfig.from_toml({"output": {"backend": "tmux"}})
-    assert cfg.output.backend == "auto"
+    assert cfg.output.backend == "ydotool"
+    # dispatch-level proof of "no tmux operations" (construction is pure: the ydotool
+    # client object resolves its socket path only — no subprocess at construction).
+    assert type(typing_backends.make_backend(cfg.output)).__name__ == "YdotoolBackend"
+    # the alias can never satisfy the router-only seed: tmux + tmux_pane_seed=true raises
+    # (the mapping runs first, so backend is already "ydotool" when the cross-field rule fires).
+    with pytest.raises(ValueError, match="tmux_pane_seed"):
+        VoiceTypingConfig.from_toml({"output": {"backend": "tmux", "tmux_pane_seed": True}})
+
+
+def test_tmux_pane_seed_defaults_off():
+    """Opt-in default: the pane seed is OFF — ordinary starts never read terminal output
+    (PRD §4.8.1 A)."""
+    assert VoiceTypingConfig().output.tmux_pane_seed is False
+
+
+def test_tmux_pane_seed_rejects_non_bool():
+    """BUG-007 class: a quoted "false"/"true" (str) or an int is not a bool — a truthy
+    quoted string would silently invert the written intent. TypeError naming the key."""
+    for bad in ("false", "true", 0, 1):
+        with pytest.raises(TypeError, match="tmux_pane_seed"):
+            OutputConfig(backend="auto", tmux_pane_seed=bad)
+
+
+def test_tmux_pane_seed_requires_auto_backend():
+    """Cross-field rule: tmux_pane_seed=true is only meaningful with the explicit focus
+    router — any other backend raises a ValueError naming BOTH keys ("tmux" maps to
+    "ydotool" first, so the alias can never satisfy the router-only seed)."""
+    for backend in ("wtype", "ydotool", "null", "tmux"):
+        with pytest.raises(ValueError, match="tmux_pane_seed") as excinfo:
+            VoiceTypingConfig.from_toml(
+                {"output": {"backend": backend, "tmux_pane_seed": True}}
+            )
+        assert 'backend = "auto"' in str(excinfo.value)
+
+
+def test_tmux_pane_seed_true_with_auto_loads():
+    """The opt-in pairing loads: backend="auto" + tmux_pane_seed=True keeps the flag set."""
+    cfg = VoiceTypingConfig.from_toml({"output": {"backend": "auto", "tmux_pane_seed": True}})
+    assert cfg.output.tmux_pane_seed is True
+
+
+def test_tmux_pane_seed_false_with_any_backend_loads(tmp_path):
+    """Explicit false round-trips through a real TOML file on a non-auto backend (the
+    default path stays byte-identical) — mirrors the tmp_path bool neighbors above."""
+    f = tmp_path / "c.toml"
+    f.write_text('[output]\nbackend = "wtype"\ntmux_pane_seed = false\n', encoding="utf-8")
+    cfg = VoiceTypingConfig.from_toml_file(f)
+    assert cfg.output.tmux_pane_seed is False
+    assert cfg.output.backend == "wtype"
 
 
 # ---------------------------------------------------------------------------
