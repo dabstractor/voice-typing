@@ -17,8 +17,8 @@ Subcommands (PRD §4.8):
              nvim (integrations/neovim) starts/stops its NATIVE session over its RPC socket
              (exact pre-caret seed, undoable splices; it never changes modes — Insert-only, a
              Normal-mode press is refused visibly); a tmux pane
-             or any other window gets plain toggle (the daemon's "auto" backend: tmux paste +
-             pane seed, else keystrokes). ONE key for tmux AND nvim AND everything else
+             or any other window gets plain toggle (the daemon's "auto" backend: tmux paste or
+             keystrokes; pane seed only with tmux_pane_seed=true). ONE key for tmux AND nvim AND everything else
     start    arm the mic (start listening)
     toggle-block | start-block     arm in BLOCK mode: nothing typed until the utterance ends,
              then the whole final typed once (the tool's original output behavior)
@@ -627,7 +627,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "subcommands: toggle, hotkey, start, stop, status, quit, cancel, session [--copy],\n"
             "recover [ID]  (see the project README for the full usage table)\n"
             "hotkey = the global dictation key: a focused nvim starts/stops its NATIVE session\n"
-            "itself; every other window is a plain toggle (tmux paste + pane seed, or keystrokes).\n"
+            "itself; every other window is a plain toggle (tmux paste or keystrokes; pane seed only with tmux_pane_seed=true).\n"
             "ordinary copy vs explicit recovery: `session [--copy]` prints the last COMPLETED\n"
             "keyboard-typed dictation (--copy = clipboard); `recover [ID]` prints the UNCONFIRMED\n"
             "words of an ENDED native editor session — read-only, never re-inserted, no --copy.\n"
@@ -822,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
         # The focus router's nvim leg lives HERE, client side (2026-11-30): the v1 wire is
         # editor-initiated by design, so the compositor's dictation key asks the FOCUSED nvim
         # to start/stop its own native session over its RPC socket. No nvim focused → this is
-        # exactly `toggle` (the daemon's "auto" backend routes tmux paste + pane seed itself).
+        # exactly `toggle` (the daemon's "auto" backend routes tmux paste itself; pane seed only with tmux_pane_seed=true).
         reply = _hotkey_nvim()
         if reply is not None:
             print(f"voice-typing: nvim: {reply}")

@@ -11,7 +11,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from voice_typing.daemon import VoiceTypingDaemon, _tmux_seed_probe
+
+import test_daemon as td  # noqa: E402 — hermetic ctor fakes (_DaemonFakeFeedback,
+                          # _StubRecorder, _FakeBackend, _ok_probe, hermetic_cfg);
+                          # precedent: test_session_recovery imports test_daemon.
 
 
 def _daemon(probe):
@@ -78,3 +84,69 @@ def test_default_probe_degrades_to_none(monkeypatch):
     assert _tmux_seed_probe() == "$ ls"
     monkeypatch.setattr(focus, "focused_tmux", lambda: (_ for _ in ()).throw(OSError("wedged")))
     assert _tmux_seed_probe() is None
+
+
+# ---------------------------------------------------------------------------
+# P1.M1.T1.S2 — ctor gate: the seed probe is OPT-IN (backend "auto" AND
+# output.tmux_pane_seed=true). The __new__ harness above bypasses the ctor and can
+# never catch a regression here, so these build a REAL daemon (fake recorder/
+# backend/mic; NEVER armed) and inspect _seed_probe.
+# ---------------------------------------------------------------------------
+
+
+def _ctor(cfg):
+    """A real, hermetic, NEVER-armed daemon (fake backend per the PRP gotcha: the
+    test is about the ctor gate, not the backend object)."""
+    cfg = td.hermetic_cfg(cfg)
+    return VoiceTypingDaemon(
+        cfg,
+        td._DaemonFakeFeedback(),
+        recorder=td._StubRecorder(),
+        backend=td._FakeBackend(),
+        mic_prober=td._ok_probe,
+    )
+
+
+def test_ctor_auto_without_key_has_no_probe():
+    """backend="auto" alone (the default tmux_pane_seed=False) arms UNSEEDED — no pane read."""
+    from voice_typing.config import VoiceTypingConfig
+
+    d = _ctor(VoiceTypingConfig.from_toml({"output": {"backend": "auto"}}))
+    assert d._seed_probe is None
+
+
+def test_ctor_auto_with_key_gets_the_tmux_probe():
+    """Opted in: backend="auto" + tmux_pane_seed=true wires the tmux seed probe."""
+    from voice_typing.config import VoiceTypingConfig
+
+    d = _ctor(
+        VoiceTypingConfig.from_toml({"output": {"backend": "auto", "tmux_pane_seed": True}})
+    )
+    assert d._seed_probe is _tmux_seed_probe
+
+
+@pytest.mark.parametrize("backend", ["wtype", "ydotool", "null"])
+def test_ctor_non_auto_has_no_probe(backend):
+    """Every non-auto backend gets NO probe (S1 rejects tmux_pane_seed=True + non-auto at
+    load, so the key defaults False here — the ctor stays None for every reachable config)."""
+    from voice_typing.config import VoiceTypingConfig
+
+    d = _ctor(VoiceTypingConfig.from_toml({"output": {"backend": backend}}))
+    assert d._seed_probe is None
+
+
+def test_ctor_injected_probe_wins():
+    """The explicit seed_probe= kwarg outranks the config gate (the injection seam)."""
+    from voice_typing.config import VoiceTypingConfig
+
+    probe = lambda: "$ x"  # noqa: E731
+    cfg = td.hermetic_cfg(VoiceTypingConfig())  # wtype: no config probe of its own
+    d = VoiceTypingDaemon(
+        cfg,
+        td._DaemonFakeFeedback(),
+        recorder=td._StubRecorder(),
+        backend=td._FakeBackend(),
+        mic_prober=td._ok_probe,
+        seed_probe=probe,
+    )
+    assert d._seed_probe is probe

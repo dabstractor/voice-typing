@@ -1541,12 +1541,18 @@ class VoiceTypingDaemon:
         self._backend = (
             backend if backend is not None else typing_backends.make_backend(cfg.output)
         )
-        # 2026-11-30 focus seed probe: with backend "auto" a plain start/toggle seeds the first
-        # decode with the focused tmux pane's text up to the caret (the §4.8.1 A context prompt,
-        # delivered with ZERO keystrokes). None for every other backend; `seed_probe` injects.
+        # Focus seed probe (OPT-IN, P1.M1.T1.S2 / BUG-001): only with backend "auto" AND
+        # output.tmux_pane_seed=true does a plain start/toggle seed the first decode with the
+        # focused tmux pane's TERMINAL OUTPUT up to the caret (§4.8.1 A context prompt, zero
+        # keystrokes). Off by default — ordinary starts never read the pane (PRD §4.8.1 A).
+        # None for every other backend/config; the `seed_probe` parameter injects (tests).
         self._seed_probe = (
             seed_probe if seed_probe is not None
-            else (_tmux_seed_probe if cfg.output.backend == "auto" else None)
+            else (
+                _tmux_seed_probe
+                if cfg.output.backend == "auto" and cfg.output.tmux_pane_seed
+                else None
+            )
         )
         # P1.M2.T6.S1 (PRD §4.2quater): the streaming-output engine (minimal-diff
         # extend/revise with guards + persistence-debounced revisions: extend-only
@@ -4540,12 +4546,12 @@ class VoiceTypingDaemon:
         return self._start_probed(streaming=streaming)
 
     def _start_probed(self, *, streaming: bool | None = None) -> "ArmOutcome | None":
-        """Plain start/toggle with the focus seed probe (2026-11-30). With backend "auto" and a
-        tmux client under the focused window, the pane text up to the caret seeds the FIRST
-        decode — the same §4.8.1 A context prompt the native editors send, so dictating into a
-        shell/REPL/TUI inside tmux recognizes what is already on screen. Best-effort: a probe
-        that fails or returns "" arms exactly as before; a seed the recognizer child cannot
-        CONFIRM re-arms unseeded (the probe must never refuse an arm).
+        """Plain start/toggle with the (opt-in) focus seed probe. With backend "auto" AND
+        output.tmux_pane_seed=true (P1.M1.T1.S2), the focused tmux pane's text up to the caret
+        seeds the FIRST decode — best-effort: a probe that is absent, fails, or returns "" arms
+        exactly as before (one unseeded fenced start); a seed the recognizer child cannot CONFIRM
+        re-arms unseeded (the probe must never refuse an arm). Off by default: with the key unset
+        `_seed_probe` is None and this is the plain arm.
         """
         if self._seed_probe is None:
             return self._start_fenced(None, streaming=streaming)

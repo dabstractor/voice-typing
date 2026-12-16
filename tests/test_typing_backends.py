@@ -202,11 +202,12 @@ def test_make_backend_ydotool():
     assert isinstance(b, YdotoolBackend)
 
 
-def test_legacy_tmux_config_resolves_to_the_focus_router():
-    """"tmux" (the 2026-11-27 tmux-first name) is the router now — never ydotool-only."""
+def test_legacy_tmux_backend_loads_as_ydotool():
+    """BUG-001 / PRD 'Current output scope': legacy backend="tmux" loads as "ydotool" with
+    NO tmux operations (never the "auto" focus router / TmuxBackend)."""
     cfg = OutputConfig(backend="tmux")
-    assert cfg.backend == "auto"
-    assert isinstance(make_backend(cfg), TmuxBackend)
+    assert cfg.backend == "ydotool"
+    assert isinstance(make_backend(cfg), YdotoolBackend)
 
 
 def test_auto_tmux_paste_into_the_focused_pane_else_keystrokes(recorder, monkeypatch):

@@ -18,7 +18,7 @@
               "type": "Task",
               "id": "P1.M1.T1",
               "title": "Restore the PRD output-scope mapping and gate the tmux pane seed (BUG-001)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "PRD header: legacy backend=\"tmux\" loads as \"ydotool\" with no tmux operations; ordinary starts do not inherit a seed and terminal output is not a seed source by default. The router (backend=\"auto\") stays available as an explicit opt-in; the pane seed moves behind output.tmux_pane_seed (default false).",
               "subtasks": [
                 {
@@ -40,7 +40,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T1.S2",
                   "title": "Gate the tmux pane seed behind tmux_pane_seed and realign consumers",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1"
@@ -66,7 +66,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T2.S1",
                   "title": "Rewrite tmux_text_before_caret: physical rows + cell-column cut",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/focus_router.md Decision 2. focus.py:174-187 runs `tmux capture-pane -p -J -t <pane>` and indexes JOINED rows with the PHYSICAL `#{cursor_y}`/`#{cursor_x}` (TmuxFront :132-142), slicing by codepoint; any wrapped line shifts the cut so text AFTER the caret leaks into the seed; wide chars shift it one codepoint each.\n2. INPUT: TmuxFront(client_pid, session, pane_id, tty, command, cursor_x, cursor_y) from focus.tmux_clients(); `_run(cmd, *, input, timeout, env)` :50-62; `tail_bytes(text, max_bytes)` :190-195; SEED_MAX_BYTES=4096.\n3. LOGIC: drop '-J' (argv `['tmux','capture-pane','-p','-t',pane]`); head rows = `rows[:cursor_y]` rstripped; caret row cut by DISPLAY CELLS: iterate codepoints accumulating width (unicodedata.east_asian_width in W/F -> 2; combining marks and category Cf -> 0; tab -> to the next multiple of 8; else 1) and stop once the column reaches cursor_x (a wide char straddling the caret column is included). Never return text after the caret; cursor_y beyond the rows -> ''. Keep the newest-suffix `max_bytes` behaviour.\n4. OUTPUT: `tmux_text_before_caret(front, *, max_bytes=4096) -> str` with that contract, for P1.M1.T2.S2 (integration test) and the opt-in probe (daemon.py:1234).\n5. MOCKING: tests/test_focus.py style - monkeypatch `focus._run` to return canned capture output; add a wrapped-line case with the caret on the last row, a CJK/emoji row with cursor_x past a wide char, a tab, and ghost text after the caret; no real tmux.\n6. DOCS: none - no user-facing surface change (README wording is P1.M1.T6.S1). Verify: `timeout 120 .venv/bin/python -m pytest tests/test_focus.py -q` (bash 180).",
