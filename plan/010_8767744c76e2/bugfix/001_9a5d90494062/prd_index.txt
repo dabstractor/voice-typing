@@ -1,0 +1,17 @@
+h1.0 Bug Fix Requirements
+ h2.0 Overview
+ h2.1 Critical Issues (Must Fix)
+ h2.2 Major Issues (Should Fix)
+  h3.0 Issue 1: Validation-fix for Issue 2 left a stale test: hermetic suite is RED at HEAD (1 failed)
+ h2.3 Minor Issues (Nice to Fix)
+  h3.1 Issue 1: voicectl vocab list --profile <unknown> errors AND still prints a listing of the selected profile
+  h3.2 Issue 2: Invalid-command guidance lists 13 commands — vocab is missing while --help advertises 14
+  h3.3 Issue 3: Every argparse-level usage error prints the usage block twice
+  h3.4 Issue 4: An unknown config key crash-loops the daemon with a raw dataclass TypeError — and the PRD's own §4.5 sample triggers it
+  h3.5 Issue 5: Vocabulary corrections treat the apostrophe as a word boundary and corrupt contractions
+  h3.6 Issue 6: Native-protocol FrameReader buffers a newline-less peer without bound (violates the read-then-limit rule)
+  h3.7 Issue 7: No control-byte guard before keystroke injection: ESC/NUL/BEL, zero-width and bidi controls pass through clean() to the typing backends
+ h2.4 Testing Summary
+ h2.5 Recommendations
+---
+para:29 list:2

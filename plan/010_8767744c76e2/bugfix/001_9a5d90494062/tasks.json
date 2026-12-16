@@ -1,0 +1,297 @@
+{
+  "backlog": [
+    {
+      "type": "Phase",
+      "id": "P1",
+      "title": "Bug-fix round 001: restore a green suite and harden voicectl, config and text-safety edges",
+      "status": "Planned",
+      "description": "Post-fix bug hunt at plan 010's validation-fix commit e061ffa. One Major (a stale test that leaves the hermetic suite RED at HEAD) plus seven Minor issues across voicectl's error paths, config loading, vocabulary boundaries, the native-protocol FrameReader and the pre-injection text guard. Also fixes the validator harness's stale C2 expectation so future validation runs stop recording a false FAIL against correct behavior. All findings were verified against the code at HEAD and are recorded in plan/010_8767744c76e2/bugfix/001_9a5d90494062/architecture/.",
+      "milestones": [
+        {
+          "type": "Milestone",
+          "id": "P1.M1",
+          "title": "Restore a truthful verification baseline (hermetic suite + validator harness)",
+          "status": "Planned",
+          "description": "Make the hermetic suite green again by fixing the one stale test (BUG-001, Major) and correct the validator harness's C2 check so it expects the first arm to succeed with an unwritable state dir. No product code changes in this milestone.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M1.T1",
+              "title": "Fix the stale voicectl session none-reply test (BUG-001)",
+              "status": "Planned",
+              "description": "tests/test_voicectl_session.py::test_main_session_none_reply_unchanged still asserts the session error on STDOUT; the intended Issue 2 fix (ctl.py ~1246-1253) sends it to stderr with stdout empty. Align the test with its two sibling tests so the hermetic sweep returns to 0 failed.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M1.T1.S1",
+                  "title": "Assert the session none-reply error on stderr with empty stdout",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.2", "h2.2/h3.0", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified at HEAD. tests/test_voicectl_session.py:288-299 `test_main_session_none_reply_unchanged` does `out = capsys.readouterr().out; assert out == 'error: no completed session yet\\n'`, but voice_typing/ctl.py (~1246-1253, the intended Issue 2 fix) prints a session FAILURE's text to stderr and keeps stdout empty so `voicectl session | wl-copy` can never copy an error string. Product code is correct; ONLY the test is stale (see plan/010_8767744c76e2/bugfix/001_9a5d90494062/architecture/system_context.md, BUG-001).\n2. INPUT: The existing test body and its two siblings in the same file (`test_main_session_oversized_reply...` and `test_main_session_incomplete_reply_fails_clean`) which already use `out, err = capsys.readouterr(); assert out == ''; assert '<fixed words>' in err`.\n3. LOGIC: Change ONLY the assertion tail of test_main_session_none_reply_unchanged to mirror the siblings: `out, err = capsys.readouterr()`; `assert code == 1`; `assert out == ''`; `assert err == 'error: no completed session yet\\n'` (the exact text the old assertion expected, now on err); keep `assert calls == []`. Update the test docstring to say the error rides stderr (stdout purity). Do NOT touch voice_typing/ctl.py. If the test cannot pass without a product change, STOP and report: that would contradict the PRD. MOCKING: none new — the test already uses the `_session_wire` fake server and a monkeypatched `_copy_session_to_clipboard`.\n4. OUTPUT: `timeout 120 .venv/bin/python -m pytest tests/test_voicectl_session.py -q` fully green; the hermetic sweep baseline for P1.M5.T1.S1 is 0 failed.\n5. DOCS: none — test-only change, no user-facing/config/API surface change."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M1.T2",
+              "title": "Update validator harness C2 to expect first-arm success with an unwritable state dir",
+              "status": "Planned",
+              "description": "plan/010_8767744c76e2/validate.sh's e2e check `first-arm-write-failure` (C2) still assumes the first arm fails and the second arm recovers; since the Issue 1 fix the first arm succeeds and the second toggles off, so the check records a false FAIL. Rewrite the PASS condition and messages to the correct behavior.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M1.T2.S1",
+                  "title": "Rewrite the C2 first-arm-write-failure check's PASS condition and messages",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — plan/010_8767744c76e2/validate.sh lines 888-900 (check `C2 first-arm-write-failure`): after `chmod 555 \"$RUN/voice-typing\"`, toggle#1 gives rc/out/ph1 (NEVER asserted), `chmod 755`, toggle#2 gives rc2/out2/ph2/lit2, and PASS is exactly `[ $rc2 -eq 0 ] && [ \"$lit2\" = \"true\" ]` where lit2 = `jq -r '.listening' \"$STATE\"` read from the STATE FILE. With the Issue 1 fix toggle#1 SUCCEEDS (rc=0, reply carries 'listening: on') despite the unwritable state dir, so toggle#2 legitimately toggles OFF and lit2=false produces a false FAIL (plan/010_8767744c76e2/bugfix/001_9a5d90494062/architecture/system_context.md, 'Validator harness C2'). The original wedge the check was written against is described in plan/010_8767744c76e2/validation_report.md:36-42.\n2. INPUT: The existing block at lines 888-900 and its helpers `vt`, `vtq`, `st`, `dalive`, `dpid`, `trim` (lines 632-665). Nothing else; no product code is involved.\n3. LOGIC: Rewrite the comment (888-890) to the new desired behavior: the FIRST arm succeeds while the state dir is unwritable (in-memory arm, no wedge), the daemon stays healthy, and arming still works once writable. New PASS condition: toggle#1 `rc -eq 0` AND `out` contains 'listening: on' (and/or `ph1` from `vt status` is the listening/armed phase) AND `dalive c2` AND toggle#2 `rc2 -eq 0` AND `lit2 = false` (a clean toggle-off, now persistable since the dir is writable) AND zero `Traceback` lines in `$SCRATCH/c2/daemon.log`. Use the toggle#1 reply and `status` for the post-arm assertion — NOT the state file (toggle#1 cannot persist it). Rewrite the `bad` message to describe THIS failure mode (arm refused, wedge, daemon died, or second toggle wrong) instead of the retired rc=124 narrative. Keep the id `first-arm-write-failure`, the `ok e2e` / `bad e2e` wrappers, the teardown line (900) and the e2e phase's row count >= 50. Edit ONLY plan/010_8767744c76e2/validate.sh; leave plan/010_8767744c76e2/validation/validate.sh (byte-equal run snapshot), validation_report.md and validation_result.json untouched.\n4. OUTPUT: `bash -n plan/010_8767744c76e2/validate.sh` clean. A live re-run is OPTIONAL and heavyweight: the harness only runs from a checkout root that contains .venv, so use a scratch copy (bounded, torn down), invoke `VALIDATE_PHASES=\"e2e\" timeout 2400 bash validate.sh` under a bash-tool timeout well above that, and verify teardown (`ls /tmp/vt-validate.*` shows no leftovers). The e2e phase uses private runtime dirs and backend=null — do NOT stop or restart the user's live systemd unit. Record which verification was done. MOCKING: the harness supplies its own scripted host.\n5. DOCS: none — the harness is not user-facing documentation; its inline comment is updated as part of the change."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "Milestone",
+          "id": "P1.M2",
+          "title": "voicectl error-path UX (vocab list, invalid-command chooser, argparse usage)",
+          "status": "Planned",
+          "description": "Three Minor fixes in voice_typing/ctl.py's error paths: an unknown `--profile` must not print another profile's listing, the invalid-command chooser must include `vocab`, and argparse usage errors must print the usage block once. All are stderr-only behavior changes with pinned tests to keep green.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M2.T1",
+              "title": "vocab list validates --profile before printing anything (BUG-002)",
+              "status": "Planned",
+              "description": "`voicectl vocab list --profile nope` currently prints the saved profile's header (and rows) to stdout before store.listing() raises unknown_profile. Make the error reply clean: stderr only, empty stdout, rc=1.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T1.S1",
+                  "title": "Call store.listing() before the 'selected profile' header in _run_vocab",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.1", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py `_run_vocab` list branch (~863-864) prints `selected profile: {store.selection()}` BEFORE `rows = store.listing(sub.profile)`; vocabulary.py:374-386 `listing()` raises `VocabularyError('unknown_profile', ...)` for an unknown explicit profile, which the `except VocabularyError` at the bottom of `_run_vocab` turns into `voicectl: vocab: unknown_profile: unknown profile 'nope'` on stderr + rc=1 — but stdout already carries the header (and rows) of the SAVED profile.\n2. INPUT: `_run_vocab(rest)` in ctl.py; `VocabularyStore.listing(profile)` and `.selection()` in vocabulary.py (do not change them).\n3. LOGIC: In the `else:  # list` branch call `rows = store.listing(sub.profile)` FIRST so an unknown profile raises before any stdout write, THEN print the header and rows exactly as today. `--profile` unset (None) keeps listing the selected profile. Reuse the existing except path — no new error text. MOCKING: none — the store is file-based under $XDG_CONFIG_HOME; use tmp_path / monkeypatched XDG_CONFIG_HOME like the existing vocab-group tests in tests/test_voicectl.py and tests/test_vocabulary_store.py. Add a test asserting `vocab list --profile nope` gives rc=1, `out == ''`, the unknown_profile line on stderr, and that a valid `--profile` still prints header + rows.\n4. OUTPUT: Clean error reply for an unknown explicit profile; valid listings unchanged.\n5. DOCS: none — README.md:519 (`voicectl vocab list [--profile NAME]  own vs inherited entries + the selected profile`) and `voicectl vocab --help` stay accurate; no help text changes."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M2.T2",
+              "title": "Invalid-command chooser includes vocab (BUG-003)",
+              "status": "Planned",
+              "description": "`voicectl frobnicate` and the no-command hint list 13 commands without `vocab`, while `--help` advertises 14. Build both chooser strings from _COMMANDS plus `vocab` without modifying the pinned `_COMMANDS` tuple.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T2.S1",
+                  "title": "Build both chooser hints from (*_COMMANDS, 'vocab')",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.2", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py:111 `_COMMANDS` has 13 names (no `vocab`); both chooser hints (~1044-1052: `a command is required; choose from ...` and `invalid command '...'; choose from ...`) are built from `', '.join(_COMMANDS)`. The comment at ~795-801 says `vocab` is DELIBERATELY excluded because pinned tests hold the tuple exact: tests/test_voicectl.py:517 (`set(ctl._COMMANDS) == commands`) and :548 (exact tuple). `--help` (ctl.py ~699-708) already advertises 14 commands including `vocab`.\n2. INPUT: `_COMMANDS` (read-only) and the two print sites in `main()`.\n3. LOGIC: Introduce ONE chooser tuple next to `_COMMANDS`, e.g. `_CHOOSER = (*_COMMANDS, \"vocab\")`, and use it in BOTH hint sites so each lists 14 names ending with `vocab`. Do NOT modify `_COMMANDS` (pinned). Keep rc=64 and stderr. No existing test pins the exact chooser string (verified by grep), so add tests: `voicectl frobnicate` and `voicectl` with no command each give rc 64, stdout empty, stderr containing 'vocab' and all 14 names. MOCKING: `XDG_RUNTIME_DIR` pointed at a nonexistent dir (as the existing usage-error tests do) so no socket is touched.\n4. OUTPUT: Both hints list the same 14 commands as `--help`; tests/test_voicectl.py:496,517,531,548 still pass.\n5. DOCS: none — README.md:51 already documents the full command list; the runtime stderr text is not documented verbatim."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M2.T3",
+              "title": "Argparse usage errors print the usage block once (BUG-004)",
+              "status": "Planned",
+              "description": "parse_argv reprints parser.format_usage() after argparse has already written usage + error to stderr. Drop the duplicate, keep the fixed exit-64 line and the 64-vs-2 contract.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M2.T3.S1",
+                  "title": "Remove the redundant format_usage() in parse_argv",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.3", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py:749-757 `parse_argv` catches argparse's `SystemExit(2)` and prints `parser.format_usage()` again plus the fixed line `voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)`, but argparse has ALREADY written usage + `error:` to stderr, so every argparse-level error shows the usage block twice. `parse_argv` is SHARED by the top-level parser and the vocab sub-parser (`_run_vocab`), so one fix covers `voicectl --bogus`, `voicectl start extra1 extra2`, `voicectl vocab`, `voicectl vocab add --instead-of X`. Pinned tests: tests/test_voicectl.py:1144,1156,1169 (and ~1207) assert the `usage error (exit 64` / `reserved for daemon-not-running` line is on stderr with stdout empty.\n2. INPUT: `parse_argv(parser, argv)`; argparse's documented behavior — `error()` prints usage + message then raises SystemExit(2); `--help` raises SystemExit(0).\n3. LOGIC: Remove the redundant `print(parser.format_usage(), ...)`. Keep the exit-64 line (the 64-vs-2 distinction stays visible), `return None`, the `if e.code == 2` guard and the re-raise for any other code (SystemExit(0) from --help must still exit 0). Update the docstring ('print the usage + a fixed line' -> argparse already printed usage + error; we only add the exit-64 line). Add tests asserting stderr contains exactly ONE 'usage:' line for `--bogus`, an extra positional, and the sub-parser paths `voicectl vocab` and `voicectl vocab add --instead-of X`. MOCKING: XDG_RUNTIME_DIR at a nonexistent dir as the existing usage-error tests do.\n4. OUTPUT: Every argparse-level error prints the usage block once, argparse's error line, then the exit-64 line; rc=64; stdout empty.\n5. DOCS: none — cosmetic stderr change; no help or README text documents the duplicate."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "Milestone",
+          "id": "P1.M3",
+          "title": "Config load robustness (unknown keys, deprecated [output].graceful_stop)",
+          "status": "Planned",
+          "description": "An unknown key inside a known table surfaces as a raw dataclass TypeError and crash-loops the daemon under Restart=on-failure — and PRD §4.5's own sample triggers it. Replace it with the friendly [section] error format and accept the documented misplaced key as a deprecated alias.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M3.T1",
+              "title": "Friendly unknown-key rejection and a deprecated [output].graceful_stop alias (BUG-005)",
+              "status": "Planned",
+              "description": "Make VoiceTypingConfig.from_toml reject unknown keys and tables with the friendly '[section] ...' ValueError format, log config errors as one line in daemon.main, and accept `[output].graceful_stop` with a deprecation warning mapped to `[asr].graceful_stop`.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T1.S1",
+                  "title": "Reject unknown config keys/tables with a friendly [section] error; one-line daemon log",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.4", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/config.py `from_toml._overlay` (~694) does `section_cls(**section)`, so a typo'd key raises a raw `TypeError: OutputConfig.__init__() got an unexpected keyword argument 'graceful_stop'`; unknown top-level tables also raise a raw TypeError (~677-683). daemon.py:6865-6869 catches `Exception`, logs the traceback via `logger.exception('failed to load config; exiting')` and returns 1, so under the shipped unit's Restart=on-failure a one-key typo crash-loops with an unfriendly journal. Pinned tests: tests/test_config.py:138 `test_from_toml_unknown_key_raises`, :341 `test_cancel_unknown_key_raises`, :388/:396/:402 (unknown tables) expect TypeError; the wrong-TYPE tests (:162-171) expect TypeError naming the field and must NOT change.\n2. INPUT: `_overlay(section_cls, table_name)`, `dataclasses.fields(section_cls)` for the known-key list, and the existing friendly typed-error message style (`[asr] post_speech_silence_duration must be ...`).\n3. LOGIC: In `_overlay`, before `section_cls(**section)`, compute the set of section keys minus `{f.name for f in fields(section_cls)}`; if non-empty raise `ValueError` in the friendly format: `[<table>] unknown key(s) a, b (known: ...)`. Give unknown top-level tables the same friendly ValueError (keeping the known-set wording). Wrong-typed values keep raising TypeError exactly as today. Update the `from_toml` docstring (it currently promises 'Unknown keys raise TypeError'). In daemon.py:6865-6869 log a config ValueError/TypeError as ONE `logger.error('failed to load config: %s', exc)` line (no traceback) and keep `logger.exception` for anything else; still return 1. Move the four pinned tests to `pytest.raises(ValueError, match=...)` with the new message; add the PRD repro (`[output] graceful_stop=false` names `[output]` and `graceful_stop` and the known set) and an `[asr] langauge` typo case. MOCKING: none — pure dataclass/TOML tests with tmp_path config files.\n4. OUTPUT: The unknown-key gate in `from_toml` that P1.M3.T1.S2 carves the deprecated alias out of; a friendly one-line daemon boot failure.\n5. DOCS: [Mode A] Update the `from_toml` docstring in voice_typing/config.py. No README change — README documents keys, not error formats (confirm with `grep -n 'unknown key' README.md`)."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M3.T1.S2",
+                  "title": "Accept [output].graceful_stop as a deprecated alias of [asr].graceful_stop",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M3.T1.S1"],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.4", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — the real key is `[asr].graceful_stop` (README.md:102,188,368-373,415); PRD.md §4.5's sample places `graceful_stop` under `[output]` (human-owned spec, validation Issue 3 — do NOT edit PRD.md). After P1.M3.T1.S1, copying the sample yields the friendly unknown-key error instead of a crash-loop; this subtask keeps the documented sample loading.\n2. INPUT: The unknown-key gate from P1.M3.T1.S1 (config.py `_overlay`) and `AsrConfig.graceful_stop` (bool).\n3. LOGIC: In `from_toml`, before the gate runs: if `data['output']` carries `graceful_stop`, remove it and, when `[asr]` did not also set `graceful_stop`, overlay the value onto the asr table; emit exactly ONE deprecation warning ('[output].graceful_stop is deprecated; use [asr].graceful_stop — the value is applied'). Use `warnings.warn(..., DeprecationWarning)` unless the config module already has a load-time warning channel — follow whatever exists. If both tables set it, `[asr]` wins and the `[output]` copy is dropped with the same warning. The value is type-validated like any `asr.graceful_stop` (the existing TypeError path). Tests in tests/test_config.py using `pytest.warns`: the PRD sample loads with `cfg.asr.graceful_stop is False` and one warning; both-set case; no warning when neither is set.\n4. OUTPUT: `VoiceTypingConfig.load()` of the PRD §4.5 sample succeeds with a single deprecation warning; no interface consumed downstream.\n5. DOCS: [Mode A] README.md config section near the `asr.graceful_stop` rows (~368-373): add one sentence that `[output].graceful_stop` is accepted as a deprecated alias of `[asr].graceful_stop` and logs a warning. The PRD.md sample itself is human-owned — note it in the subtask report, do not edit it."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "Milestone",
+          "id": "P1.M4",
+          "title": "Text-safety and protocol hardening (vocabulary boundaries, FrameReader memory, control bytes)",
+          "status": "Planned",
+          "description": "Three defensive fixes: contraction-safe vocabulary word boundaries, a memory-bounded FrameReader runaway drain, and a control-byte/bidi guard on every path that reaches keystroke injection (block finals, streaming partials, user-taught vocabulary fields).",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M4.T1",
+              "title": "Contraction-safe vocabulary boundaries (BUG-006)",
+              "status": "Planned",
+              "description": "`correct()` treats the apostrophe as a word boundary, so a `won -> one` rule rewrites \"I won't go\" to \"I one't go\". Treat U+0027/U+2019 as a word character when sandwiched between two alphanumerics.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M4.T1.S1",
+                  "title": "Treat an apostrophe between alphanumerics as a word character in correct()",
+                  "status": "Planned",
+                  "story_points": 2,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.5", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/vocabulary.py:557-560 `_is_word_char(ch) = ch.isalnum() or ch == '_'`; `correct()` (562-608) tests the left neighbour `text[idx[pos-1]]` and the right neighbour `text[idx[end]]` with it, so `'` is a boundary and `won` matches inside `won't`.\n2. INPUT: `_fold_map(text)` (541-554: casefolded text + `idx` mapping folded position -> original index), `correct()`, and `pending_tail_start()` (610+, same boundary logic); tests/test_vocabulary_correct.py (21 tests incl. test_open_partial_waits_for_right_boundary).\n3. LOGIC: Add a helper that is true when the ORIGINAL char at a given index is `'` (U+0027) or `’` (U+2019) AND both its original neighbours are `str.isalnum()`. Use it at BOTH boundary checks of `correct()`: the LEFT boundary at folded `pos` is NOT a boundary when `text[idx[pos-1]]` is such an apostrophe (a match must not start mid-contraction), and the RIGHT boundary at folded `end` is NOT a boundary when `text[idx[end]]` is one. Guard text start/end and the folded-vs-original index difference through `_fold_map`. Keep right_closed hold semantics, longest-match, no chaining, casefold behavior, and `pending_tail_start` intact (add a test that `pending_tail_start('I won', rules)` still holds). Tests: `correct(\"I won't go\", {'one': ['won']}, right_closed=True)` unchanged; `don't stop` with `do not: [don]` unchanged; `I won the race` still becomes `I one the race`; the typographic `’`; an apostrophe at a word edge (`'won`, `won'`) stays a boundary; case-variant heard forms.\n4. OUTPUT: Contraction stems are never rewritten; whole-word/phrase behavior otherwise unchanged (all 21 existing tests pass).\n5. DOCS: [Mode A] Update the `correct()` and `_is_word_char` docstrings and the module docstring's boundary rule in vocabulary.py. README's vocabulary section does not spell out the boundary rule — no README change."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M4.T2",
+              "title": "Bound FrameReader runaway-drain memory (BUG-007)",
+              "status": "Planned",
+              "description": "editor_protocol.FrameReader._drain_runaway keeps appending chunks until a newline or EOF with no cap, so a newline-less peer grows the buffer to stream size. Discard chunks instead of accumulating; only scan each chunk for the newline.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M4.T2.S1",
+                  "title": "Make _drain_runaway discard chunks instead of accumulating them",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.6", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/editor_protocol.py:135-155 `_drain_runaway` loops `buf += chunk` until a newline/EOF with NO cap; `read_frame_bytes` (110-133) is correct (checks the cap before each recv). The module docstring promises 'never buffers past the cap'. Existing regression guards: tests/test_editor_protocol.py:130 `test_reader_oversize_with_newline_resyncs_then_next_frame`, :141 (coalesced variant), :244 (handle-level).\n2. INPUT: `FrameReader(recv, max_bytes=MAX_FRAME_BYTES, chunk_size=4096)`, the `_unread` protocol-handoff seam, the three resync tests above.\n3. LOGIC: Rewrite `_drain_runaway`: scan the CURRENT `buf` once for `\\n`; then for each further `chunk = self._recv(self._chunk)` search ONLY the chunk — on a hit set `self._unread = chunk[i+1:]` and return; on EOF/OSError clear `_unread` as today. Never append to an accumulating buffer (memory O(chunk_size)). Add a test with a `recv` stub yielding ~3 MiB of `z` in 64 KiB chunks with no newline, then a newline and a valid frame: assert `read_frame_bytes()` raises `FrameError('frame-too-large')`, the next read returns the valid frame (no phantom empty frame), and add a growth guard (e.g. a recv stub that fails the test if the reader's internal buffer exceeds max_bytes + chunk_size). Use a small max_bytes to keep it fast. MOCKING: the plain-callable `recv` already used by the file's tests.\n4. OUTPUT: A bounded drain that still resyncs; the three existing resync tests pass.\n5. DOCS: [Mode A] Update the FrameReader/module docstring wording to state the drain consumes through the newline WITHOUT buffering. No README change (MAX_FRAME_BYTES docs unchanged)."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M4.T3",
+              "title": "Control-byte/bidi guard before keystroke injection (BUG-008)",
+              "status": "Planned",
+              "description": "C0 controls, zero-width and bidi override characters pass through textproc.clean() to the typing backends. Add ONE pure sanitizer/predicate in textproc and apply it on every injection path: clean(), the streaming choke point, and vocabulary field validation.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M4.T3.S1",
+                  "title": "Add textproc.strip_unsafe_controls / has_unsafe_controls and apply in clean()",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": [],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.7", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — textproc.clean step 1 is only `' '.join(text.split())`; ESC/NUL/BEL, U+200B and U+202E/U+202C pass verbatim (PRD repro). `clean()` is called only on the final paths (daemon.py:2308, 4184); typing_backends.py never filters. Vocabulary field validation (vocabulary.py:150-154) rejects only \\n/\\r.\n2. INPUT: `FilterConfig` (voice_typing/config.py:531), the clean() pipeline contract (PRD §4.7), tests/test_textproc.py (31 tests).\n3. LOGIC: Add a PURE `strip_unsafe_controls(text: str) -> str` and a predicate `has_unsafe_controls(text: str) -> bool` in voice_typing/textproc.py, both driven by ONE explicit, documented code-point set: C0 U+0000-U+001F, C1 U+0080-U+009F, zero-width U+200B-U+200D/U+2060/U+FEFF, bidi U+202A-U+202E/U+2066-U+2069. Call the strip in `clean()` step 1 (before the whitespace join; `\\t\\n\\r` are removed by the join anyway — document the order). Tests: `'hello \\x1b[31mworld'` -> `'hello [31mworld'`; `'nul\\x00byte'` -> `'nulbyte'`; `'zero\\u200bwidth'` -> `'zerowidth'`; `'a\\u202Ecb\\u202C'` -> `'acb'`; clean text is byte-identical to today; `min_chars` applies to the stripped result.\n4. OUTPUT: `textproc.strip_unsafe_controls` and `textproc.has_unsafe_controls` exported for P1.M4.T3.S2 (vocabulary validation) and P1.M4.T3.S3 (streaming choke point) — they MUST import these, never re-implement the set.\n5. DOCS: [Mode A] textproc.py module docstring PIPELINE list and `clean()` docstring: add the control-byte/bidi strip step (PRD §4.7 intent, §4.2 R.3 delivery rule)."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M4.T3.S2",
+                  "title": "Reject control/bidi characters in vocabulary term and heard fields",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M4.T3.S1"],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.7", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/vocabulary.py:150-154 field validation raises `invalid_term` for \\n/\\r only, so a user can store a term or heard form carrying ESC/NUL/bidi, which `correct()` later emits verbatim. tests/test_vocabulary_store.py:446 `test_bad_term_raises_invalid_term` parametrizes bad values.\n2. INPUT: `textproc.has_unsafe_controls` from P1.M4.T3.S1 (the ONE definition of the unsafe set), the existing field validator and its `invalid_term` code.\n3. LOGIC: Extend the field validator: after the newline check, raise `VocabularyError('invalid_term', '<field> must not contain control or bidi characters')` when `has_unsafe_controls(value)` — REJECT with a fixed-words message (never echo raw bytes); do not silently strip a user-taught term. Applies to both `term` and `--instead-of` in add/remove. Add the new cases to the `bad` parametrization in test_vocabulary_store.py and one CLI test in tests/test_voicectl.py: `voicectl vocab add $'a\\x1bb'` gives rc=1, stderr with `invalid_term`, stdout empty, store file unchanged. MOCKING: XDG_CONFIG_HOME on tmp_path.\n4. OUTPUT: The store refuses control-carrying fields; the 53 existing store tests pass.\n5. DOCS: [Mode A] Update the field-validation docstring in vocabulary.py ('Multi-line is rejected' -> also controls/bidi). No README change."
+                },
+                {
+                  "type": "Subtask",
+                  "id": "P1.M4.T3.S3",
+                  "title": "Apply the sanitizer at the streaming type_text choke point",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M4.T3.S1"],
+                  "prd_selectors": ["h2.0", "h2.3", "h3.7", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified gap — streaming partials never pass through `clean()`: voice_typing/streaming.py `on_partial` (606) -> `apply_streaming_guards` (~1023) -> `self._backend.type_text(s)` (~1045); `commit()` (842) likewise types the final directly. Only block-mode finals go through clean() (daemon.py:2308/4184). Without this step a STREAM-mode partial carrying a control byte would still be injected.\n2. INPUT: `textproc.strip_unsafe_controls` from P1.M4.T3.S1; the single `_type`/`type_text` wrapper in streaming.py (~1043-1045, 'type_text that fails SAFE').\n3. LOGIC: Apply `strip_unsafe_controls` at that ONE choke point right before `self._backend.type_text(s)`. Verify the committed-text/backspace bookkeeping in `commit()` and `on_partial` records the SAME stripped string that is typed — if the wrapper strips after the committed text is recorded, strip before both so a later backspace count matches what is on screen. Never strip inside the six typing_backends. MOCKING: the recording fake backend used by the hermetic streaming tests (tests/test_streaming_core.py / test_streaming_commit.py) — NOT tests/test_streaming.py, the real-model suite. Tests: a partial `'ab\\x1b[31m'` types `'ab[31m'`; a zero-width/bidi partial is stripped; clean text unchanged.\n4. OUTPUT: No control bytes reach any backend from the streaming path; hermetic streaming tests pass.\n5. DOCS: [Mode A] Comment at the choke point and the streaming.py module docstring CONSUMES line (add textproc.strip_unsafe_controls). No README change."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "Milestone",
+          "id": "P1.M5",
+          "title": "Changeset closeout (final verification sweep, changeset-level docs)",
+          "status": "Planned",
+          "description": "Run the full hermetic + adapter gates once every fix is in, then sweep README.md for anything the whole delta made stale.",
+          "tasks": [
+            {
+              "type": "Task",
+              "id": "P1.M5.T1",
+              "title": "Final hermetic verification sweep",
+              "status": "Planned",
+              "description": "Confirm the hermetic pytest suite is 0 failed and the adapter suites stay green after all fixes, under the repo's AGENTS.md timeout discipline.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M5.T1.S1",
+                  "title": "Run the hermetic sweep and adapter suites; report counts",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M1.T1.S1", "P1.M1.T2.S1", "P1.M2.T1.S1", "P1.M2.T2.S1", "P1.M2.T3.S1", "P1.M3.T1.S1", "P1.M3.T1.S2", "P1.M4.T1.S1", "P1.M4.T2.S1", "P1.M4.T3.S1", "P1.M4.T3.S2", "P1.M4.T3.S3"],
+                  "prd_selectors": ["h2.0", "h2.4", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: AGENTS.md is binding — every non-trivial command under an inner `timeout` plus a bash-tool timeout; NEVER run voice-typing-daemon in the foreground; `voicectl` only under `timeout 30`; do NOT run test_feed_audio.py, test_streaming.py, test_idle_and_gpu.sh or e2e_virtual_mic.sh. At HEAD the hermetic sweep was 1 failed / 1992 passed / 3 skipped (the failure is BUG-001); adapters: integrations/pi `npm test` 312 pass / 3 skipped / 0 fail and `tsc --noEmit` clean; integrations/neovim tests/run.sh green.\n2. INPUT: All 12 implementing subtasks merged (dependencies below).\n3. LOGIC: `timeout 280 .venv/bin/python -m pytest tests/ -q --tb=line -p no:cacheprovider --ignore=tests/test_feed_audio.py --ignore=tests/test_streaming.py` (bash-tool timeout >= 320) expecting 0 failed / 0 errors (skips may differ by environment); `cd integrations/pi && timeout 300 npm test` and `timeout 120 npx tsc --noEmit`; `timeout 300 bash integrations/neovim/tests/run.sh` only if nvim is present. Fix NOTHING here — if anything is red, report the failing ids verbatim and stop.\n4. OUTPUT: A short counts-per-suite report in the subtask result; the baseline P1.M5.T2.S1 summarizes.\n5. DOCS: none — verification only."
+                }
+              ]
+            },
+            {
+              "type": "Task",
+              "id": "P1.M5.T2",
+              "title": "Sync changeset-level documentation",
+              "status": "Planned",
+              "description": "Mode B catch-all: make README.md (and any overview doc spanning the delta) consistent with the whole changeset after every implementing subtask and the verification sweep are done.",
+              "subtasks": [
+                {
+                  "type": "Subtask",
+                  "id": "P1.M5.T2.S1",
+                  "title": "Sweep README.md for staleness against the whole changeset",
+                  "status": "Planned",
+                  "story_points": 1,
+                  "dependencies": ["P1.M1.T1.S1", "P1.M1.T2.S1", "P1.M2.T1.S1", "P1.M2.T2.S1", "P1.M2.T3.S1", "P1.M3.T1.S1", "P1.M3.T1.S2", "P1.M4.T1.S1", "P1.M4.T2.S1", "P1.M4.T3.S1", "P1.M4.T3.S2", "P1.M4.T3.S3", "P1.M5.T1.S1"],
+                  "prd_selectors": ["h2.0", "h2.2", "h2.3", "h2.5"],
+                  "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: No docs/ directory exists; user-facing docs are README.md (voicectl command list ~51, vocab workflow ~519, config table with `asr.graceful_stop` ~368-373) and integrations/*/README.md. Each implementing subtask already carried its Mode A doc (docstrings; the README alias note from P1.M3.T1.S2). PRD.md is human-owned — NEVER edit it.\n2. INPUT: The merged changeset from all 12 implementing subtasks and the verification report from P1.M5.T1.S1.\n3. LOGIC: Sweep README.md for anything the changeset made stale or worth surfacing at the overview level: (a) the voicectl command list / error-path prose matches the 14-command chooser and the single-usage argparse output; (b) the vocabulary section does not contradict the contraction-safe boundary rule or the control-character rejection in `vocab add`; (c) the config table carries the `[output].graceful_stop` deprecated-alias note; (d) any text-filter description mentions the control/bidi strip. Make only edits that reflect behavior already implemented; leave sections that are already accurate. MOCKING: none.\n4. OUTPUT: README.md consistent with the shipped behavior; a list of the exact lines changed (or 'no changes needed' with grep evidence) in the subtask result.\n5. DOCS: this IS the Mode B changeset-level doc task (README.md and any overview doc spanning the delta)."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

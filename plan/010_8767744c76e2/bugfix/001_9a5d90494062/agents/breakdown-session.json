@@ -1,0 +1,20 @@
+{
+  "role": "breakdown",
+  "item": "",
+  "key": "session",
+  "agent": "pizr",
+  "session": "prd-breakdown-001_9a5d90494062",
+  "tag": "breakdown-session-2258921",
+  "cwd": "/home/dustin/projects/voice-typing",
+  "prompt_file": "/home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/agents/breakdown-session.prompt.md",
+  "started": 1797455202,
+  "artifacts": [
+    "PRD as broken down: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/prd_snapshot.md",
+    "Your architecture research: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/architecture/",
+    "The task list you produced: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/tasks.json"
+  ],
+  "args": [
+    "--thinking",
+    "xhigh"
+  ]
+}
