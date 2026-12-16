@@ -11,7 +11,7 @@
           "type": "Milestone",
           "id": "P1.M1",
           "title": "Output scope and focus-router compliance (BUG-001, BUG-002, BUG-003, BUG-007, BUG-008)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "Legacy backend=\"tmux\" loads as ydotool; the tmux pane seed is opt-in and cut on physical rows; ambiguous tmux/nvim targets and socket-less nvim are refused instead of guessed; the Normal-mode hotkey refuses without a mode change; router docs stop recommending/promise-language.",
           "tasks": [
             {
@@ -201,14 +201,14 @@
               "type": "Task",
               "id": "P1.M1.T5",
               "title": "Normal-mode hotkey refuses visibly with no mode change (BUG-008)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "One documented rule: PRD §4.8.1 D, both READMEs and ctl say Start refuses non-Insert mode; hotkey.lua's startinsert exemption is removed and the static tripwire is inverted.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T5.S1",
                   "title": "hotkey.lua Normal-mode refusal; invert the ui_test tripwire; align hint and docs",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/focus_router.md Decision 5. integrations/neovim/lua/voice_typing/hotkey.lua `M.hotkey()` :103-146: Normal mode :123-145 does `vim.cmd('startinsert')` + an InsertEnter pin (`M.PIN_WINDOW_S` :101); header :17-22 documents the relaxation. tests/ui_test.lua static tripwire: forbidden token `startinsert` :95, `ALLOW['hotkey.lua']={startinsert=true}` :112-120, vectors :200-202 assert hotkey.lua CONTAINS startinsert. PRD §4.8.1 D: 'Start refuses non-insert mode in v1'; README.md:249-250 and integrations/neovim/README.md :512 promise a visible refusal with no mode change; doc/voice_typing.txt :64-65 says Normal mode enters Insert; ctl.py `_HOTKEY_HINTS['unsupported_mode']` :699 says 'Insert or Normal mode'.\n2. INPUT: `actions.start()/stop()/state()` (actions.lua); the existing non-Insert branch :117-121 (`vim.notify` WARN + return 'refused: unsupported_mode').\n3. LOGIC: replace the Normal branch with the same refusal (message 'voice-typing: dictation starts from Insert mode only (now: n)'); delete the augroup/InsertEnter pin and `M.PIN_WINDOW_S` if unused; update the header comment. ui_test.lua: remove the ALLOW entry and assert hotkey.lua contains neither `startinsert` nor `stopinsert`; add a BEHAVIOURAL test (actions_test.lua style: stubbed `vim.api.nvim_get_mode`, fake `actions`): hotkey() in mode 'n' returns 'refused: unsupported_mode', `actions.start` is never called, `vim.cmd` is never called with 'startinsert', a WARN notify is shown. ctl.py: `_HOTKEY_HINTS['unsupported_mode']` -> 'Dictation starts from Insert mode only - press i, then the voice key again.'\n4. OUTPUT: one rule across lua, READMEs and ctl.\n5. MOCKING: headless nvim only (run.sh wraps `timeout 20/60 nvim --headless -u NONE -i NONE -n`); never a real user nvim server.\n6. DOCS: [Mode A] integrations/neovim/doc/voice_typing.txt :54-69 (Normal-mode sentence); re-read README.md:249-250 and neovim README :512 - they already promise refusal, change only if wording differs. Verify: `timeout 150 integrations/neovim/tests/run.sh` (bash 200) and `timeout 120 .venv/bin/python -m pytest tests/test_voicectl_hotkey.py -q` (bash 180).",
@@ -225,14 +225,14 @@
               "type": "Task",
               "id": "P1.M1.T6",
               "title": "Router documentation alignment",
-              "status": "Planned",
+              "status": "Researching",
               "description": "One coherent rewrite of the focus-router documentation after the code is final: no 'recommended', legacy mapping stated, opt-in pane seed, physical-row cut, refusals and limitations.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T6.S1",
                   "title": "Align README.md and the Neovim README with the shipped router behaviour",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S2",

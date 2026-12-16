@@ -62,8 +62,9 @@ at `$XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock` (only an instance with a UI
 opens it; no registry file, no editor file I/O).
 
 Dispatch: a live session stops (drain). Insert mode starts. Normal mode
-dictates at the caret: the plugin enters Insert, then pins under the unchanged
-Insert-only rule. Other modes refuse with a desktop notification. A focused
+is refused with a visible warning and nothing is typed / no mode change
+(words in Normal mode are commands); press |i| first. Other modes refuse
+with a desktop notification. A focused
 nvim opened BEFORE the plugin was installed cannot answer: the router says so
 (notification) instead of typing words into it — restart that instance.
 

@@ -51,6 +51,9 @@ timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/setup_test.lua || stat
 echo "== Level 2g: native streaming (partial) suite =="
 timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/partial_test.lua || status=1
 
+echo "== Level 2h: hotkey dispatch suite (P1.M1.T5.S1) =="
+timeout 60 "$NVIM" --headless -u NONE -i NONE -n -S tests/hotkey_test.lua || status=1
+
 echo "== Level 3: real pipe suite =="
 SOCK="$PWD/tests/.pipe_test.sock"
 rm -f "$SOCK"

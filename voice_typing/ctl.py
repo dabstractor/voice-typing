@@ -696,7 +696,7 @@ def _notify(summary: str, body: str = "", *, urgency: str = "normal") -> None:
 
 
 _HOTKEY_HINTS = {
-    "unsupported_mode": "Dictation starts from Insert or Normal mode — press Esc or i, then the voice key again.",
+    "unsupported_mode": "Dictation starts from Insert mode only — press i, then the voice key again.",
     "no voice-typing client registered": (
         "This nvim was opened before the voice-typing plugin was installed: "
         "restart it (or run :lua require('voice_typing').setup{})."

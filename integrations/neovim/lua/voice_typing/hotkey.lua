@@ -15,12 +15,8 @@
 -- claim the keyboard. serverstop() removes the socket again on VimLeavePre.
 --
 -- Dispatch (hotkey): a live generation → stop (drain). Insert mode → the controller's own
--- start(). Normal mode → dictate AT THE CARET: enter Insert (like |i|, before the character
--- under the caret) and pin on the first loop turn where Insert is really active — the
--- controller's Insert-only pin rule is kept, never bypassed. Any other mode refuses visibly.
--- A global dictation key that refuses Normal mode is, to the person holding it, a key that
--- does nothing: that was the first cut of this file and it is the one rule relaxed here
--- against ui_test's do-not-adopt tripwire (startinsert is allowed for THIS file only).
+-- start(). Any other mode, Normal included, refuses VISIBLY (WARN) and changes nothing —
+-- words in Normal mode are commands, so Start is Insert-only in v1 (PRD §4.8.1 D).
 --
 -- When the published nvim predates the plugin nothing answers here; the router tells the
 -- user to restart that instance instead of typing words into it.
@@ -88,17 +84,11 @@ function M.register(actions)
   end
   return function()
     pcall(vim.api.nvim_create_augroup, GROUP .. "Boot", { clear = true })
-    pcall(vim.api.nvim_create_augroup, GROUP .. "Pin", { clear = true })
     M._actions = nil
     published = false
     unregister()
   end
 end
-
--- `nvim --server <socket> --remote-expr "luaeval('require(\"voice_typing\").hotkey()')"` lands here.
--- How long after the key press an InsertEnter may still count as "this key entered Insert":
--- beyond it the one-shot pin is dropped, so a later manual `i` never starts a stale session.
-M.PIN_WINDOW_S = 2.0
 
 function M.hotkey()
   local actions = M._actions
@@ -115,34 +105,12 @@ function M.hotkey()
   if mode == "i" then
     return actions.start() and "start" or "refused"
   end
-  if mode ~= "n" then
-    vim.notify("voice-typing: dictation starts from Insert or Normal mode (now: " .. tostring(mode) .. ")",
-      vim.log.levels.WARN)
-    return "refused: unsupported_mode"
-  end
-  -- Normal mode: dictate AT THE CARET. :startinsert only REQUESTS Insert (restart_edit is
-  -- honored when the main loop regains control) and InsertEnter fires a beat BEFORE the mode
-  -- reads "i", so the pin hangs on InsertEnter and runs ONE loop turn later — exactly when
-  -- Insert is really active. (A vim.schedule poll loop would starve: re-scheduling inside the
-  -- same event-queue drain burns every attempt before restart_edit is ever looked at.)
-  local stamp = vim.loop.hrtime()
-  local pin_group = GROUP .. "Pin"
-  vim.api.nvim_create_augroup(pin_group, { clear = true })
-  vim.api.nvim_create_autocmd("InsertEnter", {
-    group = pin_group,
-    once = true,
-    callback = function()
-      pcall(vim.api.nvim_create_augroup, pin_group, { clear = true })
-      if (vim.loop.hrtime() - stamp) / 1e9 > M.PIN_WINDOW_S then
-        return -- Insert came later, from the keyboard: not this key press
-      end
-      vim.schedule(function()
-        actions.start()
-      end)
-    end,
-  })
-  vim.cmd("startinsert")
-  return "start"
+  -- ONE rule everywhere (PRD §4.8.1 D): Start is Insert-only in v1. Words typed in
+  -- Normal mode run as commands — the mass-deletion class — so every non-Insert mode
+  -- refuses VISIBLY and changes nothing (no mode change, no autocmd, no start).
+  vim.notify("voice-typing: dictation starts from Insert mode only (now: " .. tostring(mode) .. ")",
+    vim.log.levels.WARN)
+  return "refused: unsupported_mode"
 end
 
 return M

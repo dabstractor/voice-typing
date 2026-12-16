@@ -181,3 +181,12 @@ def test_socketless_nvim_is_refused_with_hint_not_blind_toggled(monkeypatch, cap
 def test_generic_without_any_nvim_process_still_toggles(monkeypatch):
     sent, calls, _notes = _wired(monkeypatch, focus.Surface("generic", WINDOW, None, None))
     assert ctl.main(["hotkey"]) == 0 and sent == ["toggle"] and calls == []
+
+
+# === BUG-008 / P1.M1.T5.S1: the hint says the ONE rule — Insert mode only (the refusal
+# test above keys on the hint's KEY and cannot catch wording drift; this pins the TEXT). ===
+
+
+def test_unsupported_mode_hint_says_insert_only():
+    h = ctl._HOTKEY_HINTS["unsupported_mode"]
+    assert "Insert mode only" in h and "Normal" not in h
