@@ -894,7 +894,7 @@
               "type": "Task",
               "id": "P1.M2.T3",
               "title": "Qualify T10 and record outstanding checks",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Run bounded hermetic daemon and real-editor qualification, including the §4.8.1 E reference-reuse limits (borrowed UI only, no adopted audio/process/timer/default-binding behavior, no required reference checkout), record exact versions and no-regression evidence, and separate opt-in T10d from automated claims.",
               "subtasks": [
                 {
@@ -985,7 +985,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T3.S4",
                   "title": "Publish the opt-in T10d checklist and results status",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M2.T3.S1",
