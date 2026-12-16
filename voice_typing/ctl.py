@@ -860,8 +860,10 @@ def _run_vocab(rest: list[str]) -> int:
         elif sub.verb == "use":
             res = store.use(sub.name)
         else:  # list
-            print(f"selected profile: {store.selection()}")
+            # BUG-002: validate --profile BEFORE any stdout — an unknown profile must be a clean
+            # error (stderr + rc 1), never a header/rows of the saved profile followed by an error.
             rows = store.listing(sub.profile)
+            print(f"selected profile: {store.selection()}")
             if not rows:
                 print("no entries")
             for term, heards, inherited in rows:

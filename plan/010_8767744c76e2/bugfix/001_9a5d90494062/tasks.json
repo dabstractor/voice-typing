@@ -73,14 +73,14 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "vocab list validates --profile before printing anything (BUG-002)",
-              "status": "Ready",
+              "status": "Complete",
               "description": "`voicectl vocab list --profile nope` currently prints the saved profile's header (and rows) to stdout before store.listing() raises unknown_profile. Make the error reply clean: stderr only, empty stdout, rc=1.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "Call store.listing() before the 'selected profile' header in _run_vocab",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py `_run_vocab` list branch (~863-864) prints `selected profile: {store.selection()}` BEFORE `rows = store.listing(sub.profile)`; vocabulary.py:374-386 `listing()` raises `VocabularyError('unknown_profile', ...)` for an unknown explicit profile, which the `except VocabularyError` at the bottom of `_run_vocab` turns into `voicectl: vocab: unknown_profile: unknown profile 'nope'` on stderr + rc=1 — but stdout already carries the header (and rows) of the SAVED profile.\n2. INPUT: `_run_vocab(rest)` in ctl.py; `VocabularyStore.listing(profile)` and `.selection()` in vocabulary.py (do not change them).\n3. LOGIC: In the `else:  # list` branch call `rows = store.listing(sub.profile)` FIRST so an unknown profile raises before any stdout write, THEN print the header and rows exactly as today. `--profile` unset (None) keeps listing the selected profile. Reuse the existing except path — no new error text. MOCKING: none — the store is file-based under $XDG_CONFIG_HOME; use tmp_path / monkeypatched XDG_CONFIG_HOME like the existing vocab-group tests in tests/test_voicectl.py and tests/test_vocabulary_store.py. Add a test asserting `vocab list --profile nope` gives rc=1, `out == ''`, the unknown_profile line on stderr, and that a valid `--profile` still prints header + rows.\n4. OUTPUT: Clean error reply for an unknown explicit profile; valid listings unchanged.\n5. DOCS: none — README.md:519 (`voicectl vocab list [--profile NAME]  own vs inherited entries + the selected profile`) and `voicectl vocab --help` stay accurate; no help text changes.",
@@ -97,14 +97,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Invalid-command chooser includes vocab (BUG-003)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "`voicectl frobnicate` and the no-command hint list 13 commands without `vocab`, while `--help` advertises 14. Build both chooser strings from _COMMANDS plus `vocab` without modifying the pinned `_COMMANDS` tuple.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Build both chooser hints from (*_COMMANDS, 'vocab')",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py:111 `_COMMANDS` has 13 names (no `vocab`); both chooser hints (~1044-1052: `a command is required; choose from ...` and `invalid command '...'; choose from ...`) are built from `', '.join(_COMMANDS)`. The comment at ~795-801 says `vocab` is DELIBERATELY excluded because pinned tests hold the tuple exact: tests/test_voicectl.py:517 (`set(ctl._COMMANDS) == commands`) and :548 (exact tuple). `--help` (ctl.py ~699-708) already advertises 14 commands including `vocab`.\n2. INPUT: `_COMMANDS` (read-only) and the two print sites in `main()`.\n3. LOGIC: Introduce ONE chooser tuple next to `_COMMANDS`, e.g. `_CHOOSER = (*_COMMANDS, \"vocab\")`, and use it in BOTH hint sites so each lists 14 names ending with `vocab`. Do NOT modify `_COMMANDS` (pinned). Keep rc=64 and stderr. No existing test pins the exact chooser string (verified by grep), so add tests: `voicectl frobnicate` and `voicectl` with no command each give rc 64, stdout empty, stderr containing 'vocab' and all 14 names. MOCKING: `XDG_RUNTIME_DIR` pointed at a nonexistent dir (as the existing usage-error tests do) so no socket is touched.\n4. OUTPUT: Both hints list the same 14 commands as `--help`; tests/test_voicectl.py:496,517,531,548 still pass.\n5. DOCS: none — README.md:51 already documents the full command list; the runtime stderr text is not documented verbatim.",

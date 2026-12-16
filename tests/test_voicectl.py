@@ -1519,3 +1519,32 @@ def test_status_renders_vocabulary_line_but_never_store_entries(monkeypatch, cap
     out = capsys.readouterr().out
     assert "vocabulary: linux · hints 2 applied, 0 omitted" in out
     assert "systemd" not in out and "System D" not in out  # NEVER a store entry
+
+
+# --- BUG-002 (P1.M2.T1.S1, bugfix/001): vocab list validates --profile before printing -----------
+def test_vocab_list_unknown_profile_prints_only_the_error(tmp_path, monkeypatch, capsys):
+    """BUG-002: `vocab list --profile <unknown>` must be a CLEAN error — rc=1, EMPTY stdout (no header
+    or rows of the saved profile), the existing unknown_profile line on stderr."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert ctl.main(["vocab", "add", "hyprland", "--instead-of", "Hyperland"]) == 0  # non-empty store
+    capsys.readouterr()
+    rc = ctl.main(["vocab", "list", "--profile", "nope"])
+    out, err = capsys.readouterr()
+    assert rc == 1
+    assert out == "", out                      # RED before the fix: carries 'selected profile: ...' + rows
+    assert "unknown_profile" in err and "nope" in err
+
+
+def test_vocab_list_valid_profile_and_unset_print_header_and_rows(tmp_path, monkeypatch, capsys):
+    """A valid --profile and the unset case are unchanged: rc=0, the 'selected profile:' header, the rows."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert ctl.main(["vocab", "add", "hyprland", "--profile", "linux"]) == 0
+    capsys.readouterr()
+    rc = ctl.main(["vocab", "list", "--profile", "linux"])
+    out, err = capsys.readouterr()
+    assert rc == 0 and err == ""
+    assert out.splitlines()[0].startswith("selected profile: ")
+    assert "hyprland" in out
+    rc = ctl.main(["vocab", "list"])            # --profile unset -> unchanged behavior
+    out2, _ = capsys.readouterr()
+    assert rc == 0 and out2.splitlines()[0].startswith("selected profile: ")
