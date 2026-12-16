@@ -552,10 +552,16 @@ voicectl vocab use NAME|default|off                select the profile for future
   from before this changeset refuses a start frame carrying it with `invalid_request`
   (the wire schema is closed — unknown keys are invalid). Upgrade the daemon to apply
   a profile; an unconfigured session's frames are byte-identical either way.
-- **Real-speech evidence (T11c).** The hotword A/B replay (hints off vs on,
-  corrections disabled) is driven by `tools/asr-lab/t11c_replay.py`; results are
-  recorded per run in `tools/asr-lab/README.md` (NOT RUN when the GPU is busy). No
-  numbers are quoted here.
+- **Real-speech evidence (T11c).** The hotword hint benefit is NOT demonstrated on
+  this model yet: the latest recorded run is `Status: NOT RUN` (`reason: gpu_busy` —
+  `free 573 MiB < required 3072 MiB`, i.e. `used 11715 / total 12288`), so no A/B
+  accuracy, latency, or alias figures exist to quote. Explicit `--instead-of HEARD`
+  corrections remain fully supported and tested (T11a/T11b) and do not depend on
+  this result. Still needed: a run with the harness's required free VRAM available
+  (the harness never stops the daemon or kills processes to free it — that is the
+  operator's decision). Record: `plan/010_8767744c76e2/architecture/t11c_results.md`
+  (harness `tools/asr-lab/t11c_replay.py`; per-run default output
+  `tools/asr-lab/results/t11c/`).
 
 ## Feedback surfaces
 

@@ -21,7 +21,9 @@ REAL-TIME pace:
   on with corrections disabled, PLUS a corrections-enabled alias arm that confirms the
   configured spelling (`--alias TERM:HEARD`, default `hyprland:Hyperland`); writes
   `tools/asr-lab/results/t11c/t11c_results.md` by default (NOT RUN + reason when the GPU is
-  busy); a committed copy only via an explicit `--out`/`--copy-to`
+  busy); a committed copy only via an explicit `--out`/`--copy-to`.
+  Latest recorded outcome (plan 010): `Status: NOT RUN` (`reason: gpu_busy`, 2026-12-16) —
+  committed at `plan/010_8767744c76e2/architecture/t11c_results.md`
 - `adapters/whisper_poll.py` — faster-whisper, any CT2 model/dtype (runs under the DAEMON venv — has CUDA)
 - `adapters/vosk_stream.py` — Vosk incremental streaming (CPU)
 - `adapters/sherpa_stream.py` — sherpa-onnx streaming Zipformer transducer (CPU)
@@ -41,7 +43,8 @@ def _d(m):
 print(_d(a)+":"+_d(b))')" && export LD_LIBRARY_PATH="$CUDA_LIBS"
 timeout 240 ../../.venv/bin/python adapters/whisper_poll.py large-v3-turbo float16 > results/t.json
 timeout 600 ../../.venv/bin/python t11c_replay.py   # T11c evidence (exit 3 = NOT RUN)
-# default record: tools/asr-lab/results/t11c/ (gitignored)
+# default record: tools/asr-lab/results/t11c/ (gitignored); the committed evidence copy
+# lives at plan/010_8767744c76e2/architecture/t11c_results.md
 # CPU arms use the lab venv:
 timeout 240 .venv/bin/python adapters/vosk_stream.py models/vosk-model-small-en-us-0.15 > results/v.json
 .venv/bin/python aggregate.py results/*.json
