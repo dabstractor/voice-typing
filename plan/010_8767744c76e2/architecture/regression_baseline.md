@@ -62,3 +62,27 @@ _(P1.M1.T1.S1, P1.M1.T1.S2, P1.M1.T1.S3: append date, HEAD, command, counts, dur
 No round-004 regression found → no fix landed → no re-sweep (Task 4: re-sweep only if code changed).
 
 **Known-good floor for round 010**: `1947 passed, 3 skipped, 1 warning in 126.83s` at HEAD `939f2c2` — green except the one recorded order-dependent red above (passes alone 6/6; both outcomes and the seam-trace evidence are in the triage table). Later subtasks diff deterministic regressions against this floor; a recurrence of this same red is only a NEW failure if isolation evidence ties it to a change (gotcha #7).
+
+### P1.M1.T1.S2 — lint + adapter unit suites at HEAD (2026-12-16, HEAD 03d73a8)
+
+Re-run of the three "never re-observed" rows the round-004 fix commit `62ac79a` claimed but the
+round-003 validation never executed ("Ran now: nothing"). All three legs observed green at HEAD.
+
+| Check | Command (two-timeout) | Result |
+|---|---|---|
+| Lint (ruff F-rules; no repo config — fallback invocation) | `timeout 180 /home/dustin/.local/bin/uvx ruff check --select F tests tools/asr-lab voice_typing` | **All checks passed! (0 findings)** — BUG-004 ("29 pyflakes findings in tests/ and tools/asr-lab/") observed RESOLVED at HEAD |
+| Pi adapter unit suites | `cd integrations/pi && timeout 300 npm test && timeout 300 npm run typecheck` | **310 tests: 307 pass / 0 fail / 3 skipped / 0 cancelled, ~1.9 s; tsc --noEmit exit 0** (node v24.22.0; 16 `.test.ts` files = the canonical `test` script list) |
+| Neovim adapter unit suite | `timeout 300 integrations/neovim/tests/run.sh` | **run.sh: ALL GREEN, exit 0** (nvim v0.12.6) — run.lua 405 assertions, vectors 83/83 OK; target_guard 144 assertions/29 cases; splice 146 assertions (incl. real-runtime PTY undo proof); ui 172; actions 135; setup 100; partial 32; hotkey 52; PIPE OK (21 checks); no stray `.pipe_test.sock` |
+
+- **Skips (by design — inventory, not gaps; nothing un-skipped)**: Pi `test/smoke.test.ts:28`
+  (env-gated `PI_WRAPPER_SMOKE=1`), `test/t10c.test.ts:58` (env-gated `PI_T10C=1`),
+  `test/protocol.test.ts:80` (18 `pad` vectors → S4 `splice_padding`; S2 ships raw scalars only);
+  Neovim "skipping 18 pad cases (S3 splice_padding owns them)" — the mirrored deferral across both
+  adapters. The env-gated PTY legs are S3/T10c territory, not run here.
+- **Pi noise — NOT a failure**: the run can print
+  `voice-typing: session_start setup failed: TypeError: ctx.ui.setWidget is not a function` — that is
+  `index.ts:386`'s own console.error in the `session_start` failure handler, deliberately triggered by
+  `test/ui-tripwire.test.ts`'s negative test (a `ui` without `setWidget` proves log-and-continue).
+  `fail 0` is the verdict; do not "fix" the handler, the test, or the rig.
+- **Fixes: none.** No code changes, no ruff config / lint CI step added, no skip/xfail/noqa introduced,
+  no assertion touched. Scope: only this file changed; tree clean except `plan/`.
