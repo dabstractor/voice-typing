@@ -2231,8 +2231,10 @@ def test_status_snapshot_keys_and_cuda_values(tmp_path, monkeypatch):
             "delivery_reason",
             "last_confirmed_op",
             "native",  # P1.M1.T4.S6: the native editor session block (additive, always present)
+            "vocabulary_profile",  # P1.M4.T3.S2: PRD §4.11 vocabulary status (additive —
+            "vocabulary_hints",  # counts/codes only, never entries)
         }
-    )  # P1.M1.T2.S2: ONE 'model' key (Rev 2); + context_prompt (P1.M2.T5.S2, additive label); + 4 delivery keys (P1.M3.T3.S2)
+    )  # P1.M1.T2.S2: ONE 'model' key (Rev 2); + context_prompt (P1.M2.T5.S2, additive label); + 4 delivery keys (P1.M3.T3.S2); + 2 vocabulary keys (P1.M4.T3.S2)
     assert (
         s["listening"] is False
         and s["partial"] == "world"
@@ -3770,8 +3772,10 @@ def test_status_snapshot_has_single_model_key():
     assert snap["mode"] == "lite"  # constant before AND after arming
     assert "model" in snap
     assert "final_model" not in snap and "realtime_model" not in snap
-    assert len(snap) == 20  # + 'output_mode' (2026-11-27: per-session block/stream);
-    # + 'native' (P1.M1.T4.S6: the native editor session block, additive + always present)
+    assert len(snap) == 22  # + 'output_mode' (2026-11-27: per-session block/stream);
+    # + 'native' (P1.M1.T4.S6: the native editor session block, additive + always present);
+    # + 'vocabulary_profile'/'vocabulary_hints' (P1.M4.T3.S2: PRD §4.11 vocabulary status,
+    # additive — counts/codes only, never entries)
     d.start()
     assert d.status_snapshot()["mode"] == "lite"
 
@@ -6183,7 +6187,7 @@ def test_stop_during_prime_aborts_commit_no_capture():
     d, _fb = _make_lazy_daemon(host_factory=_primeable_factory(_script))
     t = threading.Thread(target=lambda: d.start_with_seed("s"), daemon=True)
     t.start()
-    assert _wait_for(lambda: len(d._host.prime_calls) == 1, 2.0)  # prime in flight (gated)
+    assert _wait_for(lambda: d._host is not None and len(d._host.prime_calls) == 1, 2.0)  # prime in flight (gated); P1.M4.T3.S2: the arm resolves the vocabulary BEFORE the load, so the host can be None for the first poll — the poll must tolerate it
     d.stop()  # the stop lands while the prime is parked (bumps the disarm marker)
     d._host.prime_gate.set()  # NOW the prime returns applied — too late: the commit is fenced
     t.join(3.0)
@@ -6203,7 +6207,7 @@ def test_superseded_arm_stale_result_is_harmless():
     d, _fb = _make_lazy_daemon(host_factory=_primeable_factory(_script))
     t = threading.Thread(target=lambda: d.start_with_seed("first"), daemon=True)
     t.start()
-    assert _wait_for(lambda: len(d._host.prime_calls) == 1, 2.0)
+    assert _wait_for(lambda: d._host is not None and len(d._host.prime_calls) == 1, 2.0)  # P1.M4.T3.S2: None-tolerant poll (vocab resolves before the load)
     d._arm_seq += 1  # simulate the newer reservation superseding the in-flight arm
     d._host.prime_gate.set()  # the FIRST arm's prime returns applied AFTER it went stale
     t.join(3.0)
@@ -6339,7 +6343,7 @@ def test_start_context_busy_while_arming():
     t = threading.Thread(target=lambda: d.start_with_seed("a"), daemon=True)
     t.start()
     try:
-        assert _wait_for(lambda: len(d._host.prime_calls) == 1, 2.0)  # the arm's prime is parked
+        assert _wait_for(lambda: d._host is not None and len(d._host.prime_calls) == 1, 2.0)  # the arm's prime is parked; P1.M4.T3.S2: None-tolerant poll (vocab resolves before the load)
         r = d.start_context("b")
         assert r["ok"] is False and "busy" in r["error"]
         assert len(d._host.prime_calls) == 1  # the context start NEVER primed

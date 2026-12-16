@@ -446,7 +446,7 @@
               "type": "Task",
               "id": "P1.M4.T3",
               "title": "Daemon applies vocabulary at arm: bounded hints on both decode lanes, snapshot, status",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Hints ride the existing confirmed prompt seam into the single faster-whisper transcribe call; the daemon resolves the profile at every arm (explicit > adapter > saved) and publishes profile/hint state in status.",
               "subtasks": [
                 {
@@ -470,7 +470,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S2",
                   "title": "Daemon: resolve the profile at every arm, snapshot hints, publish vocabulary status fields",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T3.S1",
@@ -498,7 +498,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T4.S1",
                   "title": "Correct live partials before the minimal-edit diff (right-boundary rule)",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T1.S2",

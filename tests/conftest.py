@@ -55,6 +55,48 @@ def hermetic_cfg(cfg: VoiceTypingConfig | None = None, *, state_file: str | None
     )
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_vocabulary_store(monkeypatch, tmp_path):
+    """P1.M4.T3.S2 (PRD §4.11 / BUG-005): redirect the vocabulary store's DEFAULT path.
+
+    The REAL VoiceTypingDaemon.__init__ builds `self._store = default_store()` — which calls
+    `voice_typing.vocabulary.store_path()` at construction — at the 117 `_make_daemon` sites
+    and every ctor/native suite. Without a redirect those daemons consult the operator's REAL
+    ~/.config (or $XDG_CONFIG_HOME) store: once it carries hints, every strict-fake arm
+    (prime_prompt WITHOUT **kwargs — tests/test_daemon.py:6041, tests/test_native_socket.py:80,
+    tests/native_editor_harness.py:175) would TypeError -> 'seed-unconfirmed' -> the existing
+    suite goes RED on a machine WITH a real store (a machine-dependent gate). This fixture is
+    AUTOUSE (no test opts in) and patches the MODULE ATTRIBUTE (what default_store() calls at
+    run time — no HOME/XDG env juggling, no test-body edits).
+
+    The wrapper keeps the two legitimate resolutions and redirects only the hazard:
+      * explicit store_path(xdg_config_home=..., home=...) args — the unit-test seam;
+      * a test that redirected XDG_CONFIG_HOME ITSELF to a NON-AMBIENT value (the xdg_store
+        fixture pattern in test_control_socket.py / test_voicectl.py, which rely on call-time
+        env resolution) — the ambient value is snapshotted at setup; only a change delegates.
+    Everything else (the ambient real XDG, unset/blank XDG -> the ~/.config home fallback) resolves
+    to a per-test tmp path that does not exist by default: selection() == "default",
+    effective() == empty hints — the neutral state every suite already assumes.
+    """
+    import os as _os
+
+    import voice_typing.vocabulary as vocabulary_mod  # lazy: fixture invocation, never collection
+
+    original = vocabulary_mod.store_path
+    ambient_xdg = _os.environ.get("XDG_CONFIG_HOME", "")
+    redirected = tmp_path / "vocabulary.json"
+
+    def _hermetic_store_path(xdg_config_home=None, home=None):
+        if xdg_config_home is not None or home is not None:
+            return original(xdg_config_home, home)      # explicit args win (unchanged)
+        env_xdg = _os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if env_xdg and env_xdg != ambient_xdg:
+            return original()                           # the TEST redirected XDG — honor it
+        return redirected                               # ambient/home-fallback = the hazard
+
+    monkeypatch.setattr(vocabulary_mod, "store_path", _hermetic_store_path, raising=True)
+
+
 @pytest.fixture
 def hermetic_daemon_media(monkeypatch, tmp_path):
     """Opt-in hermeticity for daemon-constructing tests (BUG-001 / P1.M1.T1.S1).

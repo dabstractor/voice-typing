@@ -1113,7 +1113,8 @@ _OLD_STATUS_KEYS = {
 def test_generic_paths_unchanged_without_a_native_owner():
     d, fc, mt, rec, be = _make()
     s = d.status_snapshot()
-    assert set(s) == _OLD_STATUS_KEYS | {"native"}  # additive only
+    assert set(s) == _OLD_STATUS_KEYS | {"native", "vocabulary_profile",
+                                         "vocabulary_hints"}  # additive only (+ P1.M4.T3.S2 vocab)
     assert s["native"]["state"] == "inactive"
 
     # the idle-unload guard is a NO-OP without a native owner

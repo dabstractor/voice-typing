@@ -327,6 +327,25 @@ def format_result(cmd: str, response: dict) -> tuple[str, int]:
             text += f"\ndelivery reason: {delivery_reason}"
         if delivery_op:
             text += f"\ndelivery op: {delivery_op}"
+        # P1.M4.T3.S2 (PRD §4.11 / BUG-005): the personal-vocabulary status — ONE line, counts
+        # and codes ONLY (never hint entries or transcript text). Rendered ONLY when the daemon
+        # publishes the keys (older daemons don't): state ok => "vocabulary: <profile> · hints
+        # <applied> applied, <omitted> omitted"; off => "vocabulary: off"; unavailable =>
+        # "vocabulary: unavailable (<code>)"; "none"/unknown => NO line (nothing to tell).
+        vocab_hints = response.get("vocabulary_hints")
+        if isinstance(vocab_hints, dict) and "state" in vocab_hints:
+            vstate = vocab_hints.get("state") or ""
+            vprofile = response.get("vocabulary_profile") or ""
+            if vstate == "ok":
+                text += (f"\nvocabulary: {vprofile or 'unknown'} · hints "
+                         f"{vocab_hints.get('applied', 0)} applied, "
+                         f"{vocab_hints.get('omitted', 0)} omitted")
+            elif vstate == "off":
+                text += "\nvocabulary: off"
+            elif vstate == "unavailable":
+                vreason = vocab_hints.get("reason") or ""
+                text += (f"\nvocabulary: unavailable ({vreason})" if vreason
+                         else "\nvocabulary: unavailable")
         if load_error:  # surface §4.2bis load failures (absent on the happy path)
             text += f"\nload error: {load_error}"
         # P1.M1.T4.S6 (PRD §4.8.1 C): the native editor session's state + last end. Codes and

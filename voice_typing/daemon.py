@@ -1252,6 +1252,30 @@ def _tmux_seed_probe() -> str | None:
         return None
 
 
+@dataclass
+class _VocabSession:
+    """Per-arm vocabulary snapshot (PRD §4.11 / BUG-005; P1.M4.T3.S2).
+
+    Built ONCE per arm by _resolve_vocab (BEFORE the load, outside the lock), primed by the
+    fence's primer call, and INSTALLED by the real _arm from _start_fenced's stash (ONE
+    install/reset mechanism — CRITICAL #9). COUNTS and CODES ONLY: this object (and everything
+    that renders it — status_snapshot, ctl) never carries hint ENTRIES or transcript text.
+
+    `state` ∈ {"ok", "unavailable", "off", "none"}; `reason` is a fixed code when unavailable
+    (broken_store / io_error / unknown_profile / no_primer / unconfirmed / the primer's own
+    hotwords_state). `rules` is the hand-off for P1.M4.T4.S1/S2 (correction application) — this
+    task does NOT apply them.
+    """
+
+    profile: str = ""            # the ACTIVE choice for this arm ("" when nothing resolved)
+    state: str = "none"          # ok | unavailable | off | none
+    reason: str = ""             # fixed code when unavailable
+    hints_total: int = 0         # resolved hint COUNT (entries never ride this object)
+    applied: int = 0             # primer-confirmed hotword count (0 until primed)
+    omitted: int = 0             # primer-omitted hotword count (budget drops)
+    rules: list = field(default_factory=list)   # P1.M4.T4.S1/S2 consume this
+
+
 class VoiceTypingDaemon:
     """The listen-forever daemon core: recorder loop + on_final→type + listening gate + toggle.
 
@@ -1467,6 +1491,14 @@ class VoiceTypingDaemon:
         self._arm_seq = 0
         self._arming: int | None = None
         self._seed_active = False
+        # P1.M4.T3.S2 (PRD §4.11 / BUG-005): vocabulary at EVERY arm. _store is CONSTRUCTED
+        # here and NEVER read at construction (per-arm resolution happens in _start_fenced,
+        # outside the lock); _vocab is the last COMMITTED arm's session, installed by _arm from
+        # _vocab_pending (ONE install/reset mechanism — CRITICAL #9); _vocab_pending starts None
+        # so a direct _arm() with nothing stashed installs fresh defaults.
+        self._store = default_store()
+        self._vocab = _VocabSession()
+        self._vocab_pending: _VocabSession | None = None
         # Stop marker for the same seam: bumped by every disarm (stop/toggle-off/auto-stop) so a
         # stop landing between a reservation and its commit aborts that commit (criterion: "a stop
         # between prime and commit aborts the commit"). Bookkeeping only — disarm logic unchanged.
@@ -2403,6 +2435,12 @@ class VoiceTypingDaemon:
         native arm fence AFTER the mic opens (fail-closed: no fence → no capture).
         """
         self._listening.set()
+        # P1.M4.T3.S2: install THIS arm's vocabulary session — ONE install/reset mechanism
+        # (CRITICAL #9): _start_fenced stashes the resolved session in _vocab_pending just
+        # before the commit's _arm call; a direct _arm() with nothing pending installs fresh
+        # defaults (state "none"). Counts/codes only — the session never carries entries.
+        self._vocab = getattr(self, "_vocab_pending", None) or _VocabSession()
+        self._vocab_pending = None
         self._native_ended_gate = False  # validation Issue 1: a fresh arm re-opens generic
         # admission — the native-ended drop latch must never survive into THIS session.
         # P1.M1.T4.S4: generic-session setup ONLY — a native arm skips the engine output-mode
@@ -3402,10 +3440,74 @@ class VoiceTypingDaemon:
         except Exception:
             logger.exception("host.abort() raised (best-effort; ignored)")
 
+    def _vocabulary_store(self):
+        """The vocabulary store handle, or None for a `__new__`-built daemon (no _store attr).
+
+        getattr, never attribute access: a __new__ fixture must degrade to a state="none"
+        session with NO file access, never AttributeError into an arm (P1.M4.T3.S2).
+        """
+        return getattr(self, "_store", None)
+
+    def _resolve_vocab(self, vocab: object,
+                       vocabulary_profile: object) -> tuple[_VocabSession, list, str | None]:
+        """Resolve the arm's vocabulary BEFORE the load, OUTSIDE the lock; NEVER raises.
+
+        Precedence (architecture contract 4): explicit `vocab` kwarg > adapter
+        `vocabulary_profile` > the store's saved selection. Returns (session, hints, refusal):
+
+          * refusal is not None -> the arm is REFUSED with the fixed-words reason code (an
+            unknown/non-string explicit name — CRITICAL #3); the caller routes it through the
+            existing abort path: no load, no prime, no state change.
+          * "off" -> NO store read at all (CRITICAL #4): state "off", empty hints, no warning
+            even on a broken store — the user asked for off.
+          * broken/unreadable store (or a DANGLING saved selection) -> state "unavailable" +
+            ONE codes-only warning; the arm PROCEEDS (CRITICAL #2: the store's breakage is the
+            user's problem, not a reason to refuse dictation). Logs carry the CODE only — never
+            the store's content, never hint entries (CRITICAL #6).
+          * hints: the resolved EffectiveVocabulary.hints list (rides the primer kwarg only —
+            it NEVER rides the session object, which stays counts-only for status/logs).
+        """
+        explicit = vocab if vocab is not None else vocabulary_profile
+        if isinstance(explicit, str) and explicit == "off":
+            return _VocabSession(profile="off", state="off"), [], None
+        store = self._vocabulary_store()
+        if store is None:
+            # A __new__ fixture (no _store attribute): state "none", hints empty, NO file read.
+            return _VocabSession(), [], None
+        try:
+            if explicit is not None:
+                if not isinstance(explicit, str):
+                    # No str() coercion (contract 6 discipline): refuse with fixed words.
+                    return _VocabSession(), [], "vocab-unknown"
+                eff = store.effective(explicit)
+            else:
+                eff = store.effective(store.selection())
+        except VocabularyError as exc:
+            if exc.code == "unknown_profile" and explicit is not None:
+                # CRITICAL #3: an UNKNOWN EXPLICIT name refuses the arm (fixed words, no
+                # entries). A DANGLING SAVED selection is not explicit — it degrades like a
+                # broken store (arm proceeds, one codes-only warning, CRITICAL #2/#8).
+                return _VocabSession(), [], "vocab-unknown"
+            logger.warning("vocabulary: store unusable (%s); arming with vocabulary off", exc.code)
+            return _VocabSession(state="unavailable", reason=exc.code), [], None
+        except OSError as exc:
+            logger.warning("vocabulary: store unreadable (%s); arming with vocabulary off",
+                           type(exc).__name__)
+            return _VocabSession(state="unavailable", reason="io_error"), [], None
+        except Exception as exc:  # defensive: a misbehaving store — TYPE name only (no text)
+            logger.warning("vocabulary: store resolution raised (%s); arming with vocabulary off",
+                           type(exc).__name__)
+            return _VocabSession(state="unavailable", reason="unavailable"), [], None
+        return (_VocabSession(profile=eff.profile, state="ok",
+                              hints_total=len(eff.hints), rules=list(eff.rules)),
+                list(eff.hints), None)
+
     def _start_fenced(self, seed: str | None, *, streaming: bool | None = None,
                       timeout: float = _START_DEADLINE_S,
                       reject_busy: bool = False,
-                      native_tok: int | None = None) -> ArmOutcome:
+                      native_tok: int | None = None,
+                      vocab: str | None = None,
+                      vocabulary_profile: str | None = None) -> ArmOutcome:
         """Reserve → load → prime → atomic revalidate → arm (P1.M1.T2.S3; §4.8.1).
 
         P1.M1.T2.S5 (Mode A docs): with reject_busy=True (context-only starts) the reserve
@@ -3454,6 +3556,12 @@ class VoiceTypingDaemon:
             self._arming = tok  # a newer reservation supersedes an older one
             stop_seq0 = self._stop_seq
         try:
+            # --- P1.M4.T3.S2: vocabulary resolution BEFORE the load, OUTSIDE the lock, never
+            # raises (CRITICAL #2/#3). An unknown/non-string explicit profile refuses the arm
+            # here — no load, no prime; the reservation token is cleared by the finally block.
+            vocab_sess, vocab_hints, vocab_refusal = self._resolve_vocab(vocab, vocabulary_profile)
+            if vocab_refusal is not None:
+                return self._abort_start(tok, None, vocab_refusal)
             # --- load OUTSIDE the lock (single-flight inside _load_host; it re-acquires the lock) ---
             if not self._load_host():
                 return self._abort_start(tok, None, "load-failed")
@@ -3462,18 +3570,39 @@ class VoiceTypingDaemon:
             remaining = max(0.0, timeout - (time.monotonic() - t0))
             want_seed = seed is not None
             need_clear = (not want_seed) and self._seed_active
+            # P1.M4.T3.S2 (PRD §4.11): hints ride the confirmed prime — CRITICAL #5: warm
+            # UNSEEDED arms need hints too, so the condition gains bool(hints); CRITICAL #5b:
+            # the kwargs are built CONDITIONALLY (never hotwords=None — a host that predates
+            # the kwarg must never see it).
+            want_hints = vocab_sess.hints_total > 0 and bool(vocab_hints)
             result = None
-            if callable(primer) and (want_seed or need_clear):
+            if callable(primer) and (want_seed or need_clear or want_hints):
                 # --- confirmed prime OUTSIDE the lock, bounded by the start deadline ---
                 budget = min(_PRIME_BUDGET_S, remaining)
+                kw: dict = {"timeout": budget}
+                if want_hints:
+                    kw["hotwords"] = vocab_hints
                 try:
-                    result = primer(seed if want_seed else None, timeout=budget)
+                    result = primer(seed if want_seed else None, **kw)
                 except Exception as exc:  # defensive: a misbehaving host — TYPE name only (no text)
                     logger.warning(
                         "start: prime_prompt raised (%s) — treating as unconfirmed",
                         type(exc).__name__,
                     )
                     result = None
+                # --- vocabulary counts (COUNTS ONLY — never entries/text; CRITICAL #6). Read
+                # ONLY when hotwords were actually sent (an older PrimeResult lacks the fields;
+                # getattr defaults keep that path working).
+                if "hotwords" in kw:
+                    if result is None:
+                        vocab_sess.state, vocab_sess.reason = "unavailable", "unconfirmed"
+                    else:
+                        hs = getattr(result, "hotwords_state", "unavailable")
+                        vocab_sess.applied = int(getattr(result, "hotwords_applied", 0) or 0)
+                        vocab_sess.omitted = int(getattr(result, "hotwords_omitted", 0) or 0)
+                        vocab_sess.state = ("ok" if hs == "applied"
+                                            else ("none" if hs == "none" else "unavailable"))
+                        vocab_sess.reason = "" if vocab_sess.state == "ok" else str(hs)
                 state = getattr(result, "state", "unconfirmed")
                 if want_seed and state not in ("applied", "clear"):
                     # UNKNOWN prompt state and the user asked for a SEEDED session: fail closed —
@@ -3484,6 +3613,9 @@ class VoiceTypingDaemon:
                     # isolate the host so the next arm cold-loads a prompt-None child (fail closed).
                     self._isolate_host("prompt-unconfirmed")
                     return ArmOutcome(False, False, "prompt-unconfirmed", None, None, tok)
+            elif want_hints:
+                # No confirmed prime channel (CRITICAL #7): vocabulary unavailable, arm proceeds.
+                vocab_sess.state, vocab_sess.reason = "unavailable", "no_primer"
             installed = bool(
                 want_seed and result is not None and getattr(result, "state", None) == "applied"
             )
@@ -3531,6 +3663,10 @@ class VoiceTypingDaemon:
                     # else: plain arm, channel present, no prior seed → prompt provably None: skip
                     self._load_error = None
                     self._arming = None
+                    # P1.M4.T3.S2: the resolved session installs at the commit — ONE mechanism
+                    # (CRITICAL #9): the real _arm consumes _vocab_pending. A refused/failed arm
+                    # never reaches here, so no stale armed-active profile can survive.
+                    self._vocab_pending = vocab_sess
                     # P1.M1.T4.S4: a native token's commit arms the NATIVE route — the fence
                     # latch + offer queue are built inside _arm under this same lock hold.
                     self._arm(streaming=streaming, native=native_tok is not None)
@@ -4400,7 +4536,8 @@ class VoiceTypingDaemon:
                 return
         out = self._start_fenced(seed, streaming=streaming,
                                  timeout=max(0.0, remaining(r.owner.deadline, self._native_clock())),
-                                 reject_busy=True, native_tok=token)
+                                 reject_busy=True, native_tok=token,
+                                 vocabulary_profile=None)  # P1.M4.T3.S2: adapter profiles arrive in T5
         with self._lock:
             mine = self._native is r and r.live
             if not out.ok and mine:
@@ -4433,6 +4570,7 @@ class VoiceTypingDaemon:
         *,
         streaming: bool | None = None,
         timeout: float = _START_DEADLINE_S,
+        vocab: str | None = None,
     ) -> dict:
         """§4.8.1 A context-only start for NON-integrated callers (P1.M1.T2.S5; Mode A docs).
 
@@ -4454,7 +4592,7 @@ class VoiceTypingDaemon:
             elif not self._cfg.asr.context_prompt:
                 seed, unseeded_reason = None, "disabled"
             out = self._start_fenced(
-                seed, streaming=streaming, timeout=timeout, reject_busy=True
+                seed, streaming=streaming, timeout=timeout, reject_busy=True, vocab=vocab
             )
             return self._context_reply(out, unseeded_reason=unseeded_reason)
         except Exception:
@@ -4480,6 +4618,10 @@ class VoiceTypingDaemon:
                 "load-failed": f"model load failed: {self._load_error}",
                 "aborted": "start-context aborted",
                 "superseded": "start-context superseded",
+                # P1.M4.T3.S2: an unknown/non-string explicit vocabulary profile refuses the arm
+                # (fixed words — CRITICAL #3; the socket layer pre-rejects, this is the daemon-side
+                # defence for the start-context/native/adapter paths). No entries, ever.
+                "vocab-unknown": "start-context rejected: unknown vocabulary profile",
             }
             error = errors.get(out.reason, f"start-context failed: {out.reason}")
             return {"ok": False, "listening": False, "context_seeded": False, "error": error}
@@ -4494,9 +4636,15 @@ class VoiceTypingDaemon:
         return {"ok": True, "context_seeded": False,
                 "context_reason": unseeded_reason or "unavailable", **self.status_snapshot()}
 
-    def start(self, streaming: bool | None = None) -> "ArmOutcome | None":
+    def start(self, streaming: bool | None = None, *,
+              vocab: str | None = None) -> "ArmOutcome | None":
         """Arm the mic (lazy-loading the recorder-host child on the first arm) — via the fenced
         start seam (P1.M1.T2.S3).
+
+        P1.M4.T3.S2 (PRD §4.11): `vocab` is the explicit per-arm vocabulary profile (keyword-only,
+        default None = the store's saved selection; "off" skips the store entirely). It rides
+        through _start_probed -> _start_fenced's resolution — CRITICAL #1: _dispatch ALREADY
+        passes vocab= from _arm_kwargs, so this kwarg must exist or every --vocab arm TypeErrors.
 
         P1.M1.T3.S4: returns the outcome — reason 'busy' while a native editor session owns the
         mic (nothing reserved).
@@ -4510,7 +4658,7 @@ class VoiceTypingDaemon:
         matches the pre-seam sequence (load → arm; the best-effort prompt clear still precedes the
         mic cmd for hosts without a confirmed channel). A load failure still leaves _load_error set
         so the control socket reports ok:false via _arm_response."""
-        return self._start_probed(streaming=streaming)
+        return self._start_probed(streaming=streaming, vocab=vocab)
 
     def stop(self) -> None:
         # Graceful stop: if an utterance is in flight, let the final model finish + emit its text
@@ -4520,9 +4668,13 @@ class VoiceTypingDaemon:
             return
         self._request_stop()
 
-    def toggle(self, streaming: bool | None = None) -> "ArmOutcome | None":
+    def toggle(self, streaming: bool | None = None, *,
+               vocab: str | None = None) -> "ArmOutcome | None":
         """Single-path toggle (Rev 2 §4.2quater): disarm iff listening, arm otherwise.
         `streaming` only matters on the arm side (None = config default; see _arm).
+
+        P1.M4.T3.S2: `vocab` is the explicit per-arm vocabulary profile (keyword-only, default
+        None; see start()) — CRITICAL #1: _dispatch passes it, so the kwarg must exist.
 
         P1.M1.T3.S4: returns the outcome — reason 'busy' while a native editor session owns
         the mic. §4.8.1 B (validation Issue 2): that busy fence covers the WHOLE toggle —
@@ -4553,30 +4705,44 @@ class VoiceTypingDaemon:
         if listening:
             self._request_stop()  # armed → disarm
             return
-        return self._start_probed(streaming=streaming)
+        return self._start_probed(streaming=streaming, vocab=vocab)
 
-    def _start_probed(self, *, streaming: bool | None = None) -> "ArmOutcome | None":
+    def _start_probed(self, *, streaming: bool | None = None,
+                      vocab: str | None = None,
+                      vocabulary_profile: str | None = None) -> "ArmOutcome | None":
         """Plain start/toggle with the (opt-in) focus seed probe. With backend "auto" AND
         output.tmux_pane_seed=true (P1.M1.T1.S2), the focused tmux pane's text up to the caret
         seeds the FIRST decode — best-effort: a probe that is absent, fails, or returns "" arms
         exactly as before (one unseeded fenced start); a seed the recognizer child cannot CONFIRM
         re-arms unseeded (the probe must never refuse an arm). Off by default: with the key unset
         `_seed_probe` is None and this is the plain arm.
+
+        P1.M4.T3.S2: forwards the vocabulary choice (explicit `vocab` / adapter
+        `vocabulary_profile`) to EVERY _start_fenced arm — including the unseeded re-arm after an
+        unconfirmed focus seed (a vocabulary refusal is NOT in the re-arm set: it returns as-is).
+        The kwargs ride ONLY when present (the _arm_kwargs discipline): duck-typed test daemons
+        that stub _start_fenced with a narrow signature keep working (both default to None —
+        omitting them is byte-equivalent for the real daemon).
         """
+        kw: dict = {}
+        if vocab is not None:
+            kw["vocab"] = vocab
+        if vocabulary_profile is not None:
+            kw["vocabulary_profile"] = vocabulary_profile
         if self._seed_probe is None:
-            return self._start_fenced(None, streaming=streaming)
+            return self._start_fenced(None, streaming=streaming, **kw)
         try:
             seed = self._seed_probe()
         except Exception:  # noqa: BLE001 — defensive: a misbehaving probe arms unseeded
             logger.warning("seed probe raised (%s)", type(sys.exc_info()[1]).__name__)
             seed = None
         if not seed:
-            return self._start_fenced(None, streaming=streaming)
-        out = self._start_fenced(seed, streaming=streaming)
+            return self._start_fenced(None, streaming=streaming, **kw)
+        out = self._start_fenced(seed, streaming=streaming, **kw)
         if out.ok or out.reason not in ("seed-unconfirmed", "prompt-unconfirmed"):
             return out
         logger.info("focus seed unconfirmed (%s); arming unseeded", out.reason)
-        return self._start_fenced(None, streaming=streaming)
+        return self._start_fenced(None, streaming=streaming, **kw)
 
     def request_shutdown(self) -> None:
         """Signal run() to exit + tear down the child so a blocked text() unblocks (BUG-1 fix).
@@ -4752,9 +4918,10 @@ class VoiceTypingDaemon:
     def status_snapshot(self) -> dict:
         """The status payload for the control socket `status`/`toggle`/`start`/`stop` cmds.
 
-        Returns {listening, mode, phase, models_loaded, load_error, partial, last_final, uptime_s,
-        device, compute_type, model, mic_ok, mic_error, context_prompt, delivery_mode,
-        delivery_state, delivery_reason, last_confirmed_op, native} — 19 keys. `mode` is the
+        Returns {listening, mode, output_mode, phase, models_loaded, load_error, partial,
+        last_final, uptime_s, device, compute_type, model, mic_ok, mic_error, context_prompt,
+        delivery_mode, delivery_state, delivery_reason, last_confirmed_op, native,
+        vocabulary_profile, vocabulary_hints} — 22 keys. `mode` is the
         Rev 2 CONSTANT "lite" (§4.6 schema stability: state.json/ctl rendering unchanged; there is
         only one mode). phase/models_loaded come from the LIVE in-memory Feedback state (the lazy-load lifecycle,
         §4.2bis — unloaded/loading/idle/listening/speaking + models resident bool); load_error is
@@ -4814,7 +4981,54 @@ class VoiceTypingDaemon:
             "last_confirmed_op": snap.get("last_confirmed_op", ""),
             "native": self._native_status.as_dict(),  # P1.M1.T4.S6: lock-free,
             # transcript-free (§4.8.1 C) — codes/ids only; ALWAYS present (inactive default)
+            # P1.M4.T3.S2 (PRD §4.11 / BUG-005): vocabulary status — ADDITIVE keys, counts/codes
+            # ONLY (never hint entries or transcript text). Armed => the ACTIVE choice + primed
+            # counts from the committed session; idle => the saved selection (raw, even dangling).
+            **self._vocab_status(),
         }
+
+    def _vocab_status(self) -> dict:
+        """The two additive vocabulary status keys (P1.M4.T3.S2; CRITICAL #8).
+
+        Armed (listening) => the ACTIVE choice + primed counts from the committed _vocab session.
+        Idle => the SAVED selection (raw — a dangling name is reported as-is with state
+        "unavailable" + its code, NEVER silently "default") resolved against the store. A daemon
+        without a _store (the __new__ fixtures) reports profile "" + state "none" with NO file
+        access. Counts/codes only; never raises (status runs on the socket thread).
+        """
+        if self.is_listening():
+            v = getattr(self, "_vocab", None)
+            if v is None:
+                v = _VocabSession()
+            hints = {"state": v.state, "applied": v.applied, "omitted": v.omitted}
+            if v.state == "unavailable" and v.reason:
+                hints["reason"] = v.reason
+            return {"vocabulary_profile": v.profile, "vocabulary_hints": hints}
+        store = self._vocabulary_store()
+        if store is None:
+            return {"vocabulary_profile": "",
+                    "vocabulary_hints": {"state": "none", "applied": 0, "omitted": 0}}
+        saved = ""
+        try:
+            saved = store.selection()
+            if saved == "off":
+                return {"vocabulary_profile": "off",
+                        "vocabulary_hints": {"state": "off", "applied": 0, "omitted": 0}}
+            eff = store.effective(saved)
+        except VocabularyError as exc:
+            # Dangling saved name / broken store: report the raw selection + the CODE (CRITICAL #8).
+            return {"vocabulary_profile": saved,
+                    "vocabulary_hints": {"state": "unavailable", "applied": 0, "omitted": 0,
+                                         "reason": exc.code}}
+        except OSError:
+            return {"vocabulary_profile": saved,
+                    "vocabulary_hints": {"state": "unavailable", "applied": 0, "omitted": 0,
+                                         "reason": "io_error"}}
+        except Exception:  # defensive: status NEVER raises (socket thread)
+            return {"vocabulary_profile": "",
+                    "vocabulary_hints": {"state": "none", "applied": 0, "omitted": 0}}
+        return {"vocabulary_profile": eff.profile,
+                "vocabulary_hints": {"state": "ok", "applied": 0, "omitted": 0}}
 
     def _resolved_device(self) -> dict[str, str]:
         """Resolved {device,compute_type,model}, cached.
