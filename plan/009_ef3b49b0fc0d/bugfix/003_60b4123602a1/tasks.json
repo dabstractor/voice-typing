@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Bug-fix round 003: PRD compliance, safe focus routing, CLI contracts and personal vocabulary",
-      "status": "Ready",
+      "status": "Complete",
       "description": "Close the nine findings of round 003 (hunt on 5c03d9d): restore the PRD output-scope mapping and make the opt-in focus router safe (BUG-001/002/003/007/008), fix the socket cancel rewind and the voicectl exit-code contract (BUG-004/009), keep the whole-directory hermetic sweep green (BUG-006), and implement PRD §4.11 personal vocabulary (BUG-005). Research findings: plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/architecture/.",
       "milestones": [
         {
@@ -610,14 +610,14 @@
           "type": "Milestone",
           "id": "P1.M5",
           "title": "Changeset documentation and regression sweep",
-          "status": "Ready",
+          "status": "Complete",
           "description": "Changeset-level docs (README features/usage/exit codes, adapter manuals, config reference) after every implementing subtask, then the full regression sweep under AGENTS.md timeouts.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M5.T1",
               "title": "Sync changeset-level documentation",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Mode-B catch-all: README.md, integrations/neovim/README.md, integrations/pi/README.md + docs/client-api.md, config.toml comments; then the final sweep.",
               "subtasks": [
                 {
@@ -662,7 +662,7 @@
                   "type": "Subtask",
                   "id": "P1.M5.T1.S2",
                   "title": "Final regression sweep: hermetic pytest, Neovim and Pi suites, CLI probes",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M5.T1.S1",
