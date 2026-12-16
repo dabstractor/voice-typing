@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Ship opt-in contextual editor dictation",
-      "status": "Ready",
+      "status": "Complete",
       "description": "Ship private prompt seeding and native pinned final-only dictation for Pi, stock Pi-Bolt and Neovim on the existing local recorder. Preserve generic dictation and retire public Rev 4 bulk delivery.",
       "milestones": [
         {
@@ -600,7 +600,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "Native editors and verification",
-          "status": "Ready",
+          "status": "Complete",
           "description": "Ship independent opt-in editor clients, adapting small self-contained UI pieces from the §4.8.1 E reference projects (pi-voice-stt for Pi, whisper.nvim for Neovim) as development references only and under their do-not-adopt limits, and verify them with fake ASR and isolated real editors; report any unrun hardware checks honestly.",
           "tasks": [
             {
@@ -1015,14 +1015,14 @@
               "type": "Task",
               "id": "P1.M2.T4",
               "title": "Sync changeset-level documentation",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Align the top-level README with all shipped behavior and the evidence boundary after implementing and qualifying the delta.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T4.S1",
                   "title": "Refresh README.md across the changeset",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",

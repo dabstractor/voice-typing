@@ -10,12 +10,21 @@ them).
 
 ## Requirements
 
-- Linux with a working systemd user session for the supplied installer and service.
-- Optional: an NVIDIA GPU with CUDA drivers. The daemon falls back to CPU (slower).
+- Linux with PipeWire (the daemon records the system default source).
+- PortAudio (PyAudio dependency; install it with your distro's package manager).
+- `uv` (the installer uses it to create/refresh `.venv/`).
 - For default focus-based delivery: `wtype` and a Wayland compositor that supports its
   virtual keyboard protocol. Existing `hyprctl` toasts are optional, not a requirement.
-- PipeWire (the daemon records the system default source).
-- PortAudio (PyAudio dependency; install it with your distro's package manager).
+- Optional: an NVIDIA GPU with CUDA drivers. The daemon falls back to CPU (slower).
+- `wl-copy` — needed ONLY for `voicectl session --copy` (Wayland clipboard staging).
+- systemd user session — required ONLY for the supplied installer/service
+  (`./install.sh` installs and manages `voice-typing.service`). Running
+  `.venv/bin/voice-typing-daemon` directly is supported without the unit. Keybindings
+  are user-owned either way (this project does not ship or modify desktop keybindings —
+  bind the `voicectl` commands in your own compositor config, see
+  [Dictation commands](#dictation-commands-and-optional-shortcuts)), and when the unit
+  is in use a wedged control socket can be stopped out of band with
+  `systemctl --user stop voice-typing` (then `start` to resume).
 
 ## Install
 
@@ -27,17 +36,23 @@ From the repo root:
 
 The script is idempotent and re-runnable. It does, in order:
 
-1. Checks that `portaudio` (PyAudio's system dependency) is installed. On Arch it runs
-   `pacman -Q portaudio`; if that fails it aborts with the exact
-   `sudo pacman -S --noconfirm portaudio` command and asks you to re-run `./install.sh`.
-   Hosts without `pacman` get a warning and continue (install portaudio yourself).
+1. Checks that `portaudio` (PyAudio's system dependency) is installed — phrased per
+   distro where it can be: e.g. on Arch it runs `pacman -Q portaudio`, and if that fails
+   it aborts with the exact `sudo pacman -S --noconfirm portaudio` command and asks you
+   to re-run `./install.sh`. Hosts without `pacman` get a warning and continue (install
+   portaudio yourself with your package manager).
 2. `uv sync` (creates or refreshes `.venv/`).
 3. A CUDA smoke that prints `VERDICT=cuda-ok` or `VERDICT=cpu-fallback-required`.
 4. Prefetches the whisper models into `~/.cache/huggingface` (warn-only on miss).
 5. Installs, daemon-reloads, enables, and restarts the systemd user unit.
 6. Copies `config.toml` to `~/.config/voice-typing/config.toml` if absent (never
    overwrites an existing one).
-7. Prints CLI usage and troubleshooting commands. It does not install keyboard bindings.
+7. Prints CLI usage and troubleshooting commands — a short usage SUBSET
+   (`toggle|start|stop|status|cancel|session|recover|quit` plus session/recover notes);
+   this README documents the full thirteen-command list. It does not install keyboard
+   bindings — keybindings are user-owned (bind the `voicectl` commands in your own
+   compositor config; see
+   [Dictation commands](#dictation-commands-and-optional-shortcuts)).
 
 When install.sh finishes, the daemon is **running, NOT listening, and NOT loaded**
 (~0 VRAM). It never hot-mics on boot and loads no models until the first
@@ -86,6 +101,15 @@ in your own configuration.
 
 - `voicectl toggle` arms or immediately stops dictation using `[output] streaming`
   (stop is IMMEDIATE by default — see `asr.graceful_stop` in the config table).
+- `voicectl hotkey` — the focus router's single bind: a focused Neovim with its client
+  starts/stops its NATIVE session itself; every other window is a plain toggle (tmux
+  paste + pane seed, or keystrokes). See
+  [One key for tmux AND nvim](#one-key-for-tmux-and-nvim-voicectl-hotkey--backend--auto).
+- The rest of the surface: `voicectl start` / `start-block` / `start-stream` arm only
+  (never disarm); `voicectl stop` disarms only; `voicectl status` prints the live state;
+  `voicectl quit` shuts the daemon down. `install.sh` prints only a short usage subset —
+  this README is the full list (thirteen commands, the same set `voicectl --help`
+  documents).
 - `voicectl toggle-block` / `start-block` type only finalized text; `toggle-stream` /
   `start-stream` also type live partials. Both use system-wide keyboard injection by
   default: **block means final-only, not paste**. `voicectl status` reports the active mode
@@ -116,6 +140,31 @@ in your own configuration.
 
 ## Editor dictation (integrations/pi, integrations/neovim)
 
+**Four ways text reaches a field** (pick one; details in the sections linked):
+
+1. **Generic stream** — `toggle` / `start` / `toggle-stream` / `start-stream`:
+   system-wide injection, live typed partials, minimal-diff revision →
+   [Streaming dictation](#streaming-dictation).
+2. **Generic block** — `toggle-block` / `start-block`: same system-wide injection,
+   FINAL-ONLY typing (not paste) →
+   [Dictation commands](#dictation-commands-and-optional-shortcuts).
+3. **Focus context-only** — `voicectl start` / `start-block` / `start-stream
+   --context-stdin <file>`: generic injection, but the ASR context is seeded from a
+   file/stdin (the route for editors WITHOUT an adapter). Bounded 4 KiB read, trimmed
+   to the model's prompt budget; fail-closed (`load_failed`) if the seed can't be proven
+   to fit → the `--context-stdin` paragraph in
+   [Dictation commands](#dictation-commands-and-optional-shortcuts).
+4. **Pinned native editors** — `integrations/pi`, `integrations/neovim`, or
+   `voicectl hotkey` with `backend = "auto"`: the editor owns the session; verified,
+   undoable splices at the caret; Stop always drains, Cancel discards, target loss is
+   recovery-only → the adapter bullets below and
+   [One key for tmux AND nvim](#one-key-for-tmux-and-nvim-voicectl-hotkey--backend--auto).
+
+**Recover vs session:** `voicectl recover [ID]` prints the UNCONFIRMED words of an ENDED
+native editor session (memory-only, never re-inserted, no `--copy`). `voicectl session`
+prints the last COMPLETED generic dictation; `--copy` stages it to the Wayland clipboard
+(needs `wl-copy`).
+
 System-wide injection types into whatever window has focus. For editors that can cooperate,
 the native v1 editor-session protocol (PRD §4.8.1) scopes dictation to the editor itself:
 the daemon seeds the session with the text before your caret, splices every accepted final
@@ -139,7 +188,8 @@ what was or was not typed), keyed to the session id.
 
 - **`integrations/pi`** — the [Pi](https://github.com/earendil-works/pi) coding agent:
   an opt-in extension loaded with `pi -e integrations/pi/index.ts` (or `pi-bolt`;
-  `install.sh` does not install it). Verified on upstream Pi and Pi-Bolt. Surface:
+  `install.sh` does not install it). Verified on upstream Pi and Pi-Bolt — isolated-PTY
+  T10c evidence only (see [Verification status](#verification-status)). Surface:
   `voice-start`/`voice-stop`/`voice-cancel` commands, `[start]`/`[stop]`/`[cancel]`
   border controls, opt-in shortcuts via the mappings API (a registered Stop/Cancel
   shortcut dispatches without revoking the pinned target), and typed commands — in a
@@ -201,6 +251,38 @@ Neovim is Insert-only by its own pin-first rule: a Normal-mode press is refused 
 an error, never a blind keystroke toggle. Discovery needs no registry file: a UI nvim only
 opens its RPC socket, and the router lists that directory plus `/proc`.
 
+### Verification status
+
+The T10 acceptance ledger is `tests/ACCEPTANCE.md` (row #14 + its dated per-gate sections);
+this table mirrors it gate-for-gate — it is the README's only status claim:
+
+| Gate | Status |
+| --- | --- |
+| T10a — priming/compatibility (automated, hermetic) | **PASS** |
+| T10b — native v1 lifecycle/recovery (automated, hermetic) | **PASS** |
+| T10c — Pi + stock Pi-Bolt (isolated PTYs, 8/8 per binary) | **PASS** |
+| T10c — Neovim (isolated PTYs, 9/9; named undo-granularity deviation OBS-2) | **PASS** |
+| T10d — operator opt-in checklist | **pending** — checklist published in `tests/ACCEPTANCE.md` (P1.M2.T3.S4) |
+
+Automated/hermetic and isolated-PTY evidence does not equal operator-hardware acceptance;
+`tests/ACCEPTANCE.md` is the dated record (counts are cited there, never re-counted here),
+and the T10d opt-in checklist remains for an operator to run.
+
+### Attribution and references
+
+The two adapters adapt UI pieces from two MIT-licensed reference projects, used strictly as
+development references:
+
+- **pi-voice-stt** (MIT, commit `1e134b9`, v0.11.0) → `integrations/pi`.
+- **whisper.nvim** (MIT, commit `43b9317`; the reference is dual-licensed MIT OR
+  Apache-2.0 and we rely on the MIT option) → `integrations/neovim`.
+
+Both are **development reference only — no reference checkout is required at install or
+at runtime**, and no code path reads them; the license/attribution notices are preserved
+in `integrations/pi/THIRD_PARTY_NOTICES.md` and
+`integrations/neovim/THIRD_PARTY_NOTICES.md`. System-wide dictation is separate from both
+adapters and works without them.
+
 ## Upgrading from Rev 1 (two-mode builds)
 
 Rev 2 collapsed the two ASR modes into one streaming model, and the CLI shrank to six
@@ -209,9 +291,9 @@ commands: `toggle`, `start`, `stop`, `status`, `cancel`, `quit` (Rev 4 later add
 [Session recovery](#session-recovery-voicectl-session) — and the native editor
 integration added `recover` plus the `start-context`/`--context-stdin` route, and the
 per-session mode commands `toggle-block`/`toggle-stream`/`start-block`/`start-stream`
-landed: twelve commands in total (`toggle`, `start`, `toggle-block`, `toggle-stream`,
-`start-block`, `start-stream`, `stop`, `status`, `quit`, `cancel`, `session`,
-`recover`), see [Dictation commands](#dictation-commands-and-optional-shortcuts)
+landed: thirteen commands in total (`toggle`, `hotkey`, `start`, `toggle-block`,
+`toggle-stream`, `start-block`, `start-stream`, `stop`, `status`, `quit`, `cancel`,
+`session`, `recover`), see [Dictation commands](#dictation-commands-and-optional-shortcuts)
 and [Editor dictation](#editor-dictation-integrationspi-integrationsneovim)). If you have
 custom shortcuts that predate the change:
 
@@ -701,9 +783,10 @@ The pytest suite is hermetic: daemon-constructing tests build against a fake med
 `tests/conftest.py` (`hermetic_daemon_media` / `hermetic_cfg()`), so running pytest never
 touches your live session bus or pauses your playing media, and the subprocess-recorder tests
 stay order-independent. `tests/test_daemon.py` is CPU-only (~16 s — no CUDA, no model load)
-and is expected to pass CLEAN (291 passed / 0 failed as of 2026-11-28): the formerly-failing
-lazy-separator expectations were all fixed (the named inventory is in `tests/G1_BASELINE.md`,
-closed by its dated 2026-11-28 note), so any FAILED name there is a new failure. Run one test file per call under
+and is expected to pass CLEAN: compare any FAILED name against `tests/G1_BASELINE.md`'s
+CPU addendum (the named inventory, closed by its dated note) — a FAILED name not in that
+addendum is a new failure. Dated pass counts live in `tests/ACCEPTANCE.md`'s T10a/b +
+generic regression gate section; cite that record rather than a standing number. Run one test file per call under
 GNU `timeout`, e.g. `timeout 300 .venv/bin/python -m pytest tests/test_daemon.py -q`; there is
 no ruff/mypy gate — pytest is the gate. Never run bare `pytest` (full discovery collects the
 GPU/audio suites).
