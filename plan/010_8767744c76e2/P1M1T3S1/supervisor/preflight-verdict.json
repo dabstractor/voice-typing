@@ -1,0 +1,10 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "other",
+      "detail": "Conflicting expected value for the same pre-fix gate. Task 1's RUN line says 'expect exactly TWO reds at HEAD — the joint-bound test and the hf-tokenizer-lookup test' (and test_rolling_fit_uses_the_install_tokenizer_lookup's own comment says its joint-bound assertion FAILS at HEAD), but the Final Validation Checklist > Technical Validation says 'L2: exactly one RED before the fix (joint bound)' and the Confidence Score paragraph repeats the \"exactly one RED\" check. An implementer running Level 2 before Task 2 will observe TWO reds and, trusting the checklist, may hunt a non-existent problem or try to make the hf-tokenizer test pass at HEAD (impossible by design).",
+      "fix": "In the Final Validation Checklist (Technical Validation, L2 item) and the Confidence Score paragraph, replace 'exactly one RED before the fix (joint bound)' / \"exactly one RED\" with 'exactly TWO reds before the fix: test_rolling_context_with_hints_stays_within_the_joint_budget and test_rolling_fit_uses_the_install_tokenizer_lookup (both on the joint bound)'. No other change needed."
+    }
+  ]
+}

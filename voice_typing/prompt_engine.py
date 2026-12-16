@@ -458,11 +458,39 @@ class PromptedExecutor:
     def set_prompt(self, text: str | None) -> None:
         """Replace the rolling context prompt (whitespace-trimmed to the cap). None/"" clears.
 
+        When a hint set is installed (§4.11), the rolling text is additionally fitted to
+        budget − hint_tokens so prompt + hints NEVER exceed the model's prompt window — the
+        joint bound (T11b / P1.M1.T3.S1). Without hints the path is byte-identical to the old
+        trim-only behaviour (the overwhelming majority of updates).
+
         Never raises (a bad update is logged and the previous prompt kept) and never logs the
         prompt TEXT above DEBUG — it is user dictation content.
         """
         try:
             trimmed = trim_prompt(text) if text else None
+            if trimmed and self._hotwords:
+                # T11b: fit the rolling text into the window the hints do NOT use, through the
+                # SAME tokenizer/budget accessors install_initial_prompt uses (hf_tokenizer
+                # first, .tokenizer fallback — a .tokenizer-only lookup would silently skip the
+                # fit on real faster-whisper 1.x). Any failure keeps the unfitted trim: a
+                # dropped rolling update is acceptable, an exception on the cmd loop is not.
+                try:
+                    model = self._model
+                    budget = prompt_token_budget(model) if model is not None else None
+                    tok = model_tokenizer(model) if model is not None else None
+                    enc = getattr(tok, "encode", None)
+                    dec = getattr(tok, "decode", None)
+                    if budget and callable(enc) and callable(dec):
+                        hint_tokens = len(_encode_ids(tok, " " + self._hotwords))
+                        room = budget - hint_tokens
+                        if room >= 1:
+                            fitted = fit_initial_prompt(
+                                trimmed, encode=enc, decode=dec, budget=room
+                            )
+                            if fitted:
+                                trimmed = fitted
+                except Exception:  # noqa: BLE001 — the fit is best-effort; keep the trim
+                    pass
             self._prompt = trimmed
             logger.debug(
                 "context-prompt: set (%d words)",

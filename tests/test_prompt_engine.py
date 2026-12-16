@@ -1017,3 +1017,119 @@ def test_hint_text_never_reaches_logs_or_result_repr(caplog):
         assert marker not in repr(r)
     for rec in caplog.records:
         assert marker not in rec.getMessage()          # CRITICAL #4: counts/state only
+
+
+# ===================== T11b (P1.M1.T3.S1) — joint budget, cap, seed, privacy =====================
+#
+# The hints path's five contract properties at the executor level, under the same doubles as
+# §4.11 (a FAKE tokenizer/model — no torch, no CUDA, no RealtimeSTT import; the installed
+# faster-whisper is importable for the REAL fit only, per this file's existing pattern).
+
+
+def test_rolling_context_with_hints_stays_within_the_joint_budget():
+    """§4.8.4 + §4.11: prompt + hints <= the model's prompt window — the JOINT bound, on the
+    ROLLING path with an installed hint set. At HEAD set_prompt trims to a word cap and relies
+    on faster-whisper's silent get_prompt clip, so a long dictation plus a fat hint set
+    EXCEEDS the window (the research reproduced it: 1025 vs 223). The fix fits the rolling
+    text to budget − hint_tokens so the pair always fits; the assertion is on the SUM."""
+    hints = ["alpha", "beta", "gamma", "delta"]
+    model = _hw_warm_model()
+    ex = _warm_executor(model)
+    ex.install_initial_prompt("seed context for the rolling update", hotwords=hints)
+    budget = prompt_engine.prompt_token_budget(model)
+    assert budget is not None                      # 448 // 2 - 1 == 223 on this double
+    tok = ex._model.hf_tokenizer if hasattr(ex._model, "hf_tokenizer") else ex._model.tokenizer
+    hint_tokens = len(prompt_engine._encode_ids(tok, " " + ", ".join(hints)))
+    assert hint_tokens > 0
+    # Grow the dictation until the UNFIT pair would overflow, then prove the fit keeps it in.
+    words = 10
+    while words < 199:
+        ex.set_prompt("word " * words)
+        p = ex.prompt or ""
+        p_toks = len(prompt_engine._encode_ids(tok, p))
+        assert p_toks + hint_tokens <= budget, f"joint overflow at {words} words"
+        words += 5
+    assert p_toks > budget // 2, "the control must be a NON-TRIVIAL fit, not an empty prompt"
+
+
+def test_rolling_fit_uses_the_install_tokenizer_lookup():
+    """CRITICAL #2 mirror: the rolling fit must resolve the tokenizer through the SAME
+    `model_tokenizer` helper install uses (hf_tokenizer FIRST, .tokenizer fallback) — a
+    .tokenizer-only lookup would silently skip the fit for real faster-whisper 1.x models.
+    The discriminator: a model that exposes ONLY hf_tokenizer."""
+
+    class _HfOnlyModel:
+        max_length = 448
+
+        def __init__(self):
+            self.hf_tokenizer = _FakeTokenizer()
+
+        def transcribe(self, audio, **kwargs):
+            return iter([_FakeSegment("ok")]), prompt_engine.TranscriptionInfo("en", 0.9)
+
+    ex = _warm_executor(_HfOnlyModel())
+    ex.install_initial_prompt("seed context", hotwords=["alpha", "beta"])
+    tok = ex._model.hf_tokenizer
+    before = ex.prompt
+    ex.set_prompt("word " * 60)
+    p = ex.prompt or ""
+    p_toks = len(prompt_engine._encode_ids(tok, p))
+    hint_tokens = len(prompt_engine._encode_ids(tok, " " + ", ".join(["alpha", "beta"])))
+    assert p != before, "the rolling update was applied (a skipped fit would pass `!= before`)"
+    assert p_toks + hint_tokens <= prompt_engine.prompt_token_budget(ex._model)
+
+
+def test_rolling_fit_without_hints_is_the_old_trim_unchanged():
+    """CONTROL (no-op when no hints): the hint-free path stays byte-identical to trim_prompt —
+    the fit must not touch the overwhelming majority of dictation updates."""
+    ex = _warm_executor()
+    ex.set_prompt("word " * 300)
+    assert ex.prompt == prompt_engine.trim_prompt("word " * 300)
+    assert ex.prompt is not None and len(ex.prompt.split()) <= 200
+
+
+def test_hint_cap_bounds_hints_without_a_seed():
+    """CRITICAL #3: a hint set cannot grow without bound — _HINT_TOKEN_CAP (96) bounds what
+    install can accept even with NO seed competing (the seed path's room is cap − seed_tokens;
+    with no seed the cap alone binds). The dropped tail is reported as an omitted COUNT."""
+    hints = [f"h{i:02d}" for i in range(40)]     # 40 single tokens > the 96-token cap
+    ex = _warm_executor(_hw_warm_model())          # hotword-capable double (transcribe **kwargs)
+    res = ex.install_initial_prompt(None, hotwords=hints)
+    assert res.state.value == "clear"              # a CLEAR request with hints: state stays clear
+    assert res.hotwords_state == "applied"
+    assert 0 < res.hotwords_applied < len(hints)
+    assert res.hotwords_omitted == len(hints) - res.hotwords_applied
+    tok = ex._model.tokenizer
+    assert len(prompt_engine._encode_ids(tok, " " + ex._hotwords)) <= prompt_engine._HINT_TOKEN_CAP
+
+
+def test_hints_never_clip_the_editor_seed():
+    """CRITICAL #1: the seed survives INTACT even when the hint set is huge — hints carve out
+    of the SAME window AFTER the seed fits; a seed that alone exceeds the budget is the seed
+    path's own business (fit_initial_prompt), never the hints'."""
+    seed = "word " * 15                            # ~74 tokens of the 223-token window
+    hints = [f"term{i}" for i in range(12)]        # ~66 tokens — more than the remaining room
+    ex1 = _warm_executor(_hw_warm_model())
+    res = ex1.install_initial_prompt(seed, hotwords=hints)
+    ex0 = _warm_executor(_hw_warm_model())
+    without = ex0.install_initial_prompt(seed, hotwords=None)
+    assert res.state.value == "applied"
+    assert ex1.prompt == ex0.prompt, "the seed text was modified by hints"
+    assert res.tokens == without.tokens
+    assert res.hotwords_omitted > 0, "the control must be non-vacuous: hints DID get dropped"
+
+
+def test_executor_hint_surface_is_counts_only(caplog):
+    """PRP Success Criteria (5) at the executor level: the prompt/rolling surface logs counts
+    and states — the hint TEXT never appears above DEBUG (the hints are the operator's
+    vocabulary; the seed is the operator's code; both are user content)."""
+    marker = "TOPSECRET-HINT"
+    caplog.set_level(logging.DEBUG, logger="voice_typing.prompt_engine")
+    hints = ["alpha", marker]
+    ex = _warm_executor()
+    ex.install_initial_prompt("secret seed text", hotwords=hints)
+    ex.set_prompt("rolling secret text")
+    for rec in caplog.records:
+        assert marker not in rec.getMessage()
+        assert "secret seed text" not in rec.getMessage()
+        assert "rolling secret text" not in rec.getMessage()

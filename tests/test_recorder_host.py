@@ -1878,3 +1878,86 @@ def test_prime_result_maps_hotwords_and_legacy_ack_defaults():
     host3 = _make_host()
     res3 = host3.prime_prompt("seed", hotwords=["a"], timeout=0.05)  # timeout → defaults
     assert (res3.hotwords_state, res3.hotwords_applied, res3.hotwords_omitted) == ("none", 0, 0)
+
+
+# ===================== T11b (P1.M1.T3.S1) — child-level hint aggregation =====================
+
+
+class _HwFakeExecutor:
+    """Duck-typed executor whose install_initial_prompt ACCEPTS the hotwords keyword (the
+    T11a wire shape) and reports its own per-lane hint counts (consumed by attribute)."""
+
+    def __init__(self, *, state="applied", applied=0, omitted=0):
+        self._state = state
+        self._applied = applied
+        self._omitted = omitted
+        self.texts: list = []
+        self.kwargs: list = []
+
+    def install_initial_prompt(self, text, **kw):
+        self.texts.append(text)
+        self.kwargs.append(kw)
+        return SimpleNamespace(
+            state=SimpleNamespace(value=self._state),
+            tokens=7 if self._state == "applied" else None,
+            hotwords_state=self._state,
+            hotwords_applied=self._applied,
+            hotwords_omitted=self._omitted,
+        )
+
+
+def test_child_prime_hotwords_aggregate_across_both_lanes(monkeypatch, caplog):
+    """CRITICAL #4 (child level): two DISTINCT lanes each install the SAME hint set; the ack
+    reports the SUM of per-lane counts (4 applied / 2 omitted), the keyword rides the wire to
+    BOTH executors exactly once, and NO hint text appears in any log record above DEBUG-free
+    scrubbing (the child logs the seed path at WARNING/DEBUG — hints must stay counts-only)."""
+    hints = ["hw-alpha", "hw-beta", "hw-gamma"]
+    e1 = _HwFakeExecutor(applied=2, omitted=1)
+    e2 = _HwFakeExecutor(applied=2, omitted=1)
+    monkeypatch.setattr(recorder_host, "_prompt_targets", lambda _pe: [e1, e2])
+    caplog.set_level(logging.DEBUG, logger="voice_typing.recorder_host")
+    q: queue.Queue = queue.Queue()
+    recorder_host._handle_prime(
+        {"token": 1, "generation": 1, "text": "seed text", "hotwords": hints}, e1, q
+    )
+    kind, payload = q.get_nowait()
+    assert kind == "prime_ack"
+    assert payload["state"] == "applied" and payload["lanes"] == 2
+    assert payload["hotwords_state"] == "applied"
+    assert payload["hotwords_applied"] == 4 and payload["hotwords_omitted"] == 2
+    for ex in (e1, e2):
+        assert ex.texts == ["seed text"]
+        assert ex.kwargs == [{"hotwords": hints}], "the keyword must ride the wire exactly once"
+    for rec in caplog.records:
+        assert "hw-alpha" not in rec.getMessage()
+        assert "hw-gamma" not in rec.getMessage()
+
+
+def test_child_prime_non_list_hints_are_dropped_not_passed(monkeypatch, caplog):
+    """A non-list `hotwords` payload value is UNUSABLE → hints None → the legacy call shape
+    (no keyword at all) and counts-only ack (none/0/0). A list with non-str members is
+    FILTERED to the str members before riding the wire. Neither leaks hint text into logs."""
+    caplog.set_level(logging.DEBUG, logger="voice_typing.recorder_host")
+    # (a) a STRING (not a list) — dropped entirely
+    e1, e2 = _HwFakeExecutor(), _HwFakeExecutor()
+    monkeypatch.setattr(recorder_host, "_prompt_targets", lambda _pe: [e1, e2])
+    q: queue.Queue = queue.Queue()
+    recorder_host._handle_prime(
+        {"token": 2, "generation": 1, "text": "seed", "hotwords": "hw-alpha,hw-beta"}, e1, q
+    )
+    _, payload = q.get_nowait()
+    assert e1.kwargs == [{}] and e2.kwargs == [{}], "no keyword may ride a non-list payload"
+    assert "hotwords_state" not in payload, "counts ride ONLY a hints request (legacy shape)"
+    # (b) a list with a non-str member — filtered to the str members
+    e3, e4 = _HwFakeExecutor(), _HwFakeExecutor()
+    monkeypatch.setattr(recorder_host, "_prompt_targets", lambda _pe: [e3, e4])
+    q2: queue.Queue = queue.Queue()
+    recorder_host._handle_prime(
+        {"token": 3, "generation": 1, "text": "seed", "hotwords": ["hw-alpha", 7]}, e3, q2
+    )
+    _, payload2 = q2.get_nowait()
+    for ex in (e3, e4):
+        assert ex.kwargs == [{"hotwords": ["hw-alpha"]}], "non-str members must be filtered"
+    assert payload2["hotwords_state"] == "applied"
+    for rec in caplog.records:
+        assert "hw-alpha" not in rec.getMessage()

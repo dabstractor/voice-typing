@@ -74,10 +74,10 @@ Defects (Save locally; apply on the next start): none — interfaces unchanged.
 
 | PRD sentence | Code | State | Test |
 |---|---|---|---|
-| bounded preferred terms on BOTH partial and final decoding (hotwords) | recorder_host.py:1601-1673; prompt_engine.py:475 | V | test_prompt_engine, test_daemon_vocab |
-| soft hints; coexist with editor seed + rolling context; no pre-caret capture | `_fit_hotwords` prompt_engine.py:290 (joint budget with seed) | V (code) | ? per case |
-| profile terms prioritized under tight budget; omissions discoverable | `_fit_hotwords` own-first; `hotwords_omitted` COUNT | V | ? |
-| hints unavailable → dictation + corrections keep working | `_supports_hotwords` :270 → `hotwords_state='unavailable'` | V (code) | ? |
+| bounded preferred terms on BOTH partial and final decoding (hotwords) | recorder_host.py:1601-1673; prompt_engine.py:475 | V | test_prompt_engine, test_daemon_vocab + test_recorder_host.py::test_child_prime_hotwords_aggregate_across_both_lanes (added P1.M1.T3.S1) |
+| soft hints; coexist with editor seed + rolling context; no pre-caret capture | `_fit_hotwords` prompt_engine.py:290 (joint budget with seed) | V (code) | test_seed_plus_hints_never_exceed_the_prompt_budget; test_hints_never_clip_the_editor_seed; test_rolling_context_with_hints_stays_within_the_joint_budget (closed P1.M1.T3.S1) |
+| profile terms prioritized under tight budget; omissions discoverable | `_fit_hotwords` own-first; `hotwords_omitted` COUNT | V | test_hints_fit_drops_inherited_first_and_reports_omitted; test_hint_cap_bounds_hints_without_a_seed; test_own_profile_hints_ride_before_inherited_on_the_wire (closed P1.M1.T3.S1) |
+| hints unavailable → dictation + corrections keep working | `_supports_hotwords` :270 → `hotwords_state='unavailable'` | V (code) | test_unavailable_model_omits_kwarg_and_dictation_continues; test_unavailable_hotwords_keep_dictation_and_instead_of_corrections_working (closed P1.M1.T3.S1) |
 | `--instead-of`: literal, case-insensitive WHOLE word/phrase, not substring | `correct` :562, `_is_word_char` :557 | V | test_vocabulary_correct |
 | preserve punctuation; exact configured spelling/casing | `correct` | V | test_vocabulary_correct |
 | term with a correction also normalizes case variants of itself | self-rule in `compile_rules` :195 | V | test_vocabulary_store |
@@ -88,7 +88,9 @@ Defects (Save locally; apply on the next start): none — interfaces unchanged.
 | continuation casing guards do not undo preferred casing | textproc.py:85-119, `_sync_preferred_terms` daemon.py:3024 | V | test_streaming_vocab_casing |
 | same corrected final for stream, block, native offers, feedback, recovery | `_apply_vocabulary` at both acceptance points (daemon.py:2333, :4158) | V (code) | test_daemon_vocab_final, test_native_vocab_profile — block ? |
 | keep filter / minimal-edit / cancel / stop / pinned-target guarantees | `correct` never called on stop/drain/cancel | V (docstring) | ? |
-| vocabulary entries and editor seeds are not logged | counts/codes only | V (code) | ? |
+| vocabulary entries and editor seeds are not logged | counts/codes only | V (code) | test_hint_text_never_reaches_logs_or_result_repr; test_hint_and_seed_markers_never_reach_status_replies_or_logs (closed P1.M1.T3.S1) |
+
+Defect closed in P1.M1.T3.S1: `set_prompt` now reserves hint room (joint overflow on the rolling path).
 
 ## T11b named inputs
 
@@ -99,7 +101,7 @@ Defects (Save locally; apply on the next start): none — interfaces unchanged.
 | neighbor `Hyperlander` untouched (no substring) | test_vocabulary_correct | D |
 | overlapping + Unicode phrases | test_vocabulary_correct | ? |
 | rejected / cancelled finals | test_daemon_vocab_final | ? |
-| terms/seeds absent from logs and status metadata | — | ? |
+| terms/seeds absent from logs and status metadata | test_daemon_vocab_hints.py::test_hint_and_seed_markers_never_reach_status_replies_or_logs | V (closed P1.M1.T3.S1) |
 
 ## T11a "same choice from each adapter"
 
