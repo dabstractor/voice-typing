@@ -40,3 +40,25 @@ CI legs were never observed. So nothing in the tree has been re-verified since t
 ## Results appended by implementing subtasks
 
 _(P1.M1.T1.S1, P1.M1.T1.S2, P1.M1.T1.S3: append date, HEAD, command, counts, duration, and every fix made.)_
+
+### P1.M1.T1.S1 — whole-directory hermetic sweep (2026-12-16)
+
+- **HEAD**: `939f2c2` ("Add task breakdown and architecture research" — plan-docs-only on top of round-004 `62ac79a`); tree clean except `plan/` at launch.
+- **Command** (contracted, two-timeout rule: inner `timeout 1500`, bg outer 1700 s; the bg wrapper appended `2>&1 | tail -60` purely to bound output):
+  `timeout 1500 .venv/bin/python -m pytest tests -q -p no:cacheprovider -rs --ignore=tests/test_feed_audio.py --ignore=tests/test_streaming.py`
+- **Result**: `1 failed, 1947 passed, 3 skipped, 1 warning in 126.83s (0:02:06)` — pytest exit 1 (1 failed); the bg task completed normally (not killed; wall ~128 s). The wrapper-recorded exitCode 0 is `tail`'s, not pytest's.
+- **Exclusions honored**: exactly the two REAL-MODEL suites (`test_feed_audio.py`, `test_streaming.py`); 67 test `.py` files exist, 65 ran. No other `--ignore`, no blanket skips.
+- **Skips (3, all env-gated opt-in by design — S3's CI legs)**: `test_native_editor_journeys.py` ×2 "set VT_NVIM_PTY=1 to run the PTY journey", ×1 "set VT_PI_NET=1 to run the Pi production-stack journey". (Prior record was "2 skipped" on the pre-vocab tree; the skip sets differ — noted, not investigated further per gotcha #8.)
+- **Warning (1)**: `PytestUnknownMarkWarning: Unknown pytest.mark.native_editor` at `test_native_editor_journeys.py:53` — unregistered marker, cosmetic.
+- **`tests/test_daemon.py`: CLEAN** — the sweep's short summary lists exactly one FAILED line and it is NOT from `test_daemon.py` (see triage). Per AGENTS.md there are no NEW daemon failures.
+- **Duration**: 126.83 s pytest / ~128 s wall — on par with the last record's 126.26 s.
+
+#### Triage (1 FAILED — set-diff per Critical #4 / gotcha #7)
+
+| FAILED | Alone? | Classification | Evidence |
+|---|---|---|---|
+| `tests/test_native_editor_harness.py::test_loss_with_inflight_drains_to_recovery` | passes alone 3/3 (`timeout 180 ... -q`, exit 0, 0.15–0.61 s); passes file-level 3/3 (`13 passed` ×3, ~2.7 s each) | **order-dependent** — in-sweep red, recorded as evidence, NOT a fix target (PRP gotcha #7) | In-sweep failure is an event-ordering race: `assert 'ended' == 'finishing'` — the loss wind-down emitted `ended` (reason=target_lost, from=draining) before the `finishing` announcement; captured log shows the target_lost end path overtaking the drain wind-down. NEW vs the last green record (the test file is an ancestor of `a4e330b`, so it ran in the 1930-green tree and passed). NOT traceable to any round-004 seam: the assertion is daemon session-lifecycle event ordering on the loss-drain path, while the round-004 diffs are `daemon.py` `_sync_preferred_terms` (vocab sync), `streaming.py` pending-candidate hold / pure-correction exemption (text output), `focus.py` editor counting, `vocabulary.py` rule compile/merge — none is on this path, and the failure does not reproduce in isolation (6/6 passes). Absent from `tests/G1_BASELINE.md` and the round-003 validation report, so it is not a documented pre-existing red either. Both outcomes recorded; no code change, no skip/xfail added. |
+
+No round-004 regression found → no fix landed → no re-sweep (Task 4: re-sweep only if code changed).
+
+**Known-good floor for round 010**: `1947 passed, 3 skipped, 1 warning in 126.83s` at HEAD `939f2c2` — green except the one recorded order-dependent red above (passes alone 6/6; both outcomes and the seam-trace evidence are in the triage table). Later subtasks diff deterministic regressions against this floor; a recurrence of this same red is only a NEW failure if isolation evidence ties it to a change (gotcha #7).
