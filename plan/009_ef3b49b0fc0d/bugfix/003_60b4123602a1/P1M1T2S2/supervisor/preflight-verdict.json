@@ -1,0 +1,15 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "missing_file",
+      "detail": "Documentation & References cites the MUST READ research note at `plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/research/private_tmux_server_recipe.md` (no such file). The note actually lives one level down, under the task directory.",
+      "fix": "Change the docfile path to `plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/P1M1T2S2/research/private_tmux_server_recipe.md` (verified present)."
+    },
+    {
+      "kind": "check_cannot_fail",
+      "detail": "Task 3 / Success Criterion (c) / CRITICAL #6 claim `test_private_tmux_cjk_caret_row_cuts_by_cells` discriminates a CELL cut from a CODEPOINT slice (`row[:cursor_x]`). It cannot: in a `cat` pane the caret row is only the typed text plus blank padding, so for the caret row `日本語` with cx=6 a codepoint cut `row[:6]` yields `日本語` (+ spaces that S1's `.rstrip()` removes) — identical to the cell cut. All three assertions (`rows[-1] == '日本語'`, `cell_width == cx`, `len < cx`) therefore pass against BOTH the correct cell cut and the buggy codepoint cut; the test proves nothing about cells vs codepoints. Related: Success (g) / GOTCHA #8 scopes the item's explicit requirement 'a caret row with text after the caret … never contains the after-caret text' out as 'unreachable in a cat pane', which is only true of typing order — it IS reachable (see fix), so that requirement is dropped on an incorrect premise.",
+      "fix": "Put non-blank text to the RIGHT of the caret on the caret row instead of relying on typing order. E.g. start the pane with `bash --noprofile --norc -c 'printf \"日本語abc\\033[3D\"; exec cat'` (cursor-left 3 → caret at cell 6, `abc` after it), confirm with the stability poll that cx==6, then assert `rows[-1] == '日本語'`, `cell_width(rows[-1]) == cx`, `'abc' not in rows[-1]`, and `len(rows[-1]) < cx`. A codepoint cut `row[:6]` returns `日本語a` → RED. This simultaneously satisfies the item's 'never contains the after-caret text' requirement; update (g)/GOTCHA #8 to claim it. If the implementer cannot get a stable mid-row cursor this way, the honest fallback is to delete the 'discriminator' claim (c), CRITICAL #6, and rename the test — do not leave a test asserting it proves something it cannot."
+    }
+  ]
+}

@@ -6,11 +6,21 @@ Pins the three routing facts the typing router, the ASR seed probe and `voicectl
 depend on: (1) the tmux client is found by ANCESTRY under the focused window pid, never by
 guessing a session; (2) `tmux capture-pane` is cut at the pane cursor, newest ≤ 4 KiB on a
 UTF-8 boundary; (3) nvim wins by pane TTY, then by process ancestry, else tmux, else generic.
+
+EXCEPTION (P1.M1.T2.S2, at the END of this file): two tests drive the REAL tmux against a
+PRIVATE server (`-L vt-seed-test -f /dev/null`) pinned by the TMUX env var — the pure unit
+tests fake `_run`, so they prove the arithmetic but not that `capture-pane` without `-J`
+yields physical rows whose index `cursor_y` is the caret's row on a live server. They skip
+cleanly without tmux and can never reach the user's default server (tripwire-asserted).
+See the banner at the bottom of the file.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import time
+import unicodedata
 
 import pytest
 
@@ -261,3 +271,184 @@ def test_real_proc_stat_fields_shape():
     fields = focus._stat_fields(me)  # (pgrp, tty_nr, tpgid) — three ints, pgrp > 0
     assert isinstance(fields, tuple) and len(fields) == 3 and fields[0] > 0
     assert focus._stat_fields(2147483647) is None
+
+
+# ===========================================================================
+# P1.M1.T2.S2 — private tmux server (real capture-pane; pinned TMUX env)
+# ---------------------------------------------------------------------------
+# Proves P1.M1.T2.S1's physical-row / display-cell cut on a REAL tmux, which the faked `_run`
+# unit tests above cannot. The pane runs `cat` (literal echo, stable cursor — a detached
+# readline pane emits raw escapes and reports the cursor mid-repaint). Every BARE `tmux` the
+# code under test runs inherits this process env, so `TMUX=<sock>,<pid>,0` pins it to the
+# PRIVATE server; unpinned it reaches the machine's REAL default server (tripwire-asserted).
+# No row/column is hard-coded: every expectation is a relationship READ from tmux.
+# ===========================================================================
+_SOCK_NAME = "vt-seed-test"
+
+# A pane whose FIRST row is filler and whose caret row is `日本語abc` with the caret three
+# cells back — i.e. `abc` sits to the RIGHT of the caret (6 cells of 日本語 before it).
+# Positioned by OUTPUT (printf, then cursor-left 3), never by typing or by cursor KEYS: an
+# output escape is consumed by the terminal emulator, whereas `send-keys Left` would be echoed
+# by cat as a raw byte. Text after the caret on the caret row is what makes the cell cut
+# distinguishable from a codepoint slice (see the test's docstring).
+_CARET_ROW_PANE = (
+    "bash --noprofile --norc -c 'printf \"LINE-ABOVE\\n"
+    "日本語abc\\033[3D\"; exec cat'"
+)
+
+
+def _cell_width(s: str) -> int:
+    """Display width in screen cells (East Asian Wide/Fullwidth = 2) — what tmux counts."""
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in s)
+
+
+@pytest.fixture
+def private_tmux(monkeypatch):
+    """Factory yielding `start(pane_cmd) -> run(*args) -> str` over a PRIVATE tmux server.
+
+    A factory rather than a bare runner because the two tests need DIFFERENT pane contents,
+    and the cell-cut discriminator needs text pre-seeded to the RIGHT of the caret. `run`
+    prepends ['timeout', '20', 'tmux', '-L', _SOCK_NAME]; the function under test is reached
+    through the BARE form, pinned by TMUX. Teardown ALWAYS runs (C-d, then an idempotent
+    kill-server): C-d alone is NOT sufficient — with input pending, the first C-d flushes the
+    partial line instead of EOF-ing cat, verified to leave the server and its socket alive.
+    """
+    if shutil.which("tmux") is None:
+        pytest.skip("tmux not installed")
+    sock = f"/tmp/tmux-{os.getuid()}/{_SOCK_NAME}"
+
+    def start(pane_cmd: str):
+        def run(*args: str) -> str:
+            cmd = ["timeout", "20", "tmux", "-L", _SOCK_NAME, *args]
+            return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+        # A server left over from an earlier test would SILENTLY cross-talk (verified: a second
+        # `new-session` on a live server keeps `%0` pointing at the FIRST pane) — refuse, never
+        # reuse.
+        if subprocess.run(["timeout", "20", "tmux", "-L", _SOCK_NAME, "list-sessions"],
+                          capture_output=True).returncode == 0:
+            raise RuntimeError(f"a tmux server is already running on the private {_SOCK_NAME!r}")
+        # `-f /dev/null` MUST precede the command: otherwise the private server sources the
+        # user's REAL ~/.tmux.conf (present on this machine) — a remain-on-exit / binding /
+        # default-terminal there changes echo, cursor or teardown behaviour (not hermetic).
+        run("-f", "/dev/null", "new-session", "-d", "-x", "40", "-y", "12", pane_cmd)
+        pid = run("display-message", "-p", "#{pid}").strip()
+        monkeypatch.delenv("TMUX", raising=False)  # pytest may itself run inside tmux
+        monkeypatch.setenv("TMUX", f"{sock},{pid},0")
+        bare = subprocess.run(
+            ["timeout", "20", "tmux", "display-message", "-p", "#{socket_path}"],
+            check=True, capture_output=True, text=True).stdout.strip()
+        assert bare == sock, f"bare tmux reached {bare!r}, expected the private {sock!r}"
+        return run
+
+    try:
+        yield start
+    finally:
+        for args in (["send-keys", "-t", "%0", "C-d"], ["kill-server"]):
+            subprocess.run(["timeout", "20", "tmux", "-L", _SOCK_NAME, *args],
+                           capture_output=True)  # idempotent; nonzero swallowed
+        # tmux 3.8 LEAVES A STALE SOCKET INODE behind once the server exits (verified on all
+        # three paths: natural C-d EOF, kill-server, and both — the server is gone but the file
+        # remains), so "no private socket survives" needs the unlink to be literally true.
+        # GUARDED: only unlink after the server is confirmed dead, and only ever this fixture's
+        # own private path — a live server's socket must never be removed out from under it.
+        for _ in range(20):
+            if subprocess.run(["timeout", "20", "tmux", "-L", _SOCK_NAME, "list-sessions"],
+                              capture_output=True).returncode != 0:
+                break
+            time.sleep(0.05)
+        else:  # still alive after 1 s — leave the socket alone rather than orphan a server
+            return
+        try:
+            os.unlink(sock)
+        except FileNotFoundError:
+            pass  # tmux already removed it
+
+
+def _stable_cursor(run, *, budget: float = 2.0) -> tuple[int, int]:
+    """Poll until two consecutive cursor reads agree (a single read can land mid-render)."""
+
+    def read() -> tuple[int, int]:
+        cx, cy = run("display-message", "-p", "-t", "%0", "#{cursor_x} #{cursor_y}").split()
+        return int(cx), int(cy)
+
+    deadline = time.monotonic() + budget
+    prev = read()
+    while True:
+        time.sleep(0.05)
+        cur = read()
+        if cur == prev:
+            return cur
+        prev = cur
+        if time.monotonic() > deadline:
+            raise AssertionError(f"cursor never stabilized: {cur}")
+
+
+def _type(run, text: str, *, enter: bool = False) -> None:
+    run("send-keys", "-l", "-t", "%0", text)
+    if enter:
+        run("send-keys", "-t", "%0", "Enter")
+
+
+def _seed(run) -> tuple[str, int, int]:
+    """The production seed call against the private server + the cursor it was cut at."""
+    cx, cy = _stable_cursor(run)
+    front = focus.TmuxFront(client_pid=0, session="0", pane_id="%0", tty=None,
+                            command="cat", cursor_x=cx, cursor_y=cy)
+    return focus.tmux_text_before_caret(front), cx, cy
+
+
+def test_private_tmux_wrapped_line_cuts_at_the_caret(private_tmux):
+    """BUG-002 on a real tmux: a WRAPPED line (two PHYSICAL rows) and a CJK row above the caret
+    must not shift the cut — `capture-pane -J` joined wrapped rows, so every row below a wrap
+    was misindexed by the physical `#{cursor_y}` and whole rows at/below the caret leaked in.
+
+    Relationships only, read from tmux: the seed has exactly `cursor_y + 1` rows (the
+    `cursor_y` physical rows above the caret PLUS the caret row — S1's kept list is
+    `rows[:cursor_y]` + the caret-row prefix, so a `-J` collapse leaves it one row SHORT); its
+    last line is the typed caret-row prefix with display width == `cursor_x`. (In a `cat` pane
+    an Enter-terminated line is echoed TWICE — tty ECHO plus cat's write-back — while the final
+    unterminated caret row appears once; the exact layout is irrelevant because nothing here is
+    a literal coordinate.)
+    """
+    run = private_tmux('bash --noprofile --norc -c "cat"')
+    _type(run, "LONG-" + "x" * 49, enter=True)  # 54 cells in a 40-col pane -> wraps to 2 rows
+    _type(run, "日本語abc", enter=True)          # 9 cells; ends in the `abc` tail
+    _type(run, "日本")                          # the CARET ROW (4 cells), typed LAST
+    seed, cx, cy = _seed(run)
+    rows = seed.split("\n")
+    assert len(rows) == cy + 1, f"seed rows {len(rows)} != cursor_y + 1 ({cy + 1}): {rows!r}"
+    assert rows[-1] == "日本", f"caret row must be the typed prefix: {rows[-1]!r}"
+    assert _cell_width(rows[-1]) == cx, f"caret-row width {_cell_width(rows[-1])} != cursor_x {cx}"
+    assert "abc" not in rows[-1], "the CJK row above leaked its tail into the caret row"
+    assert "日本語abc" in seed, "rows above the caret must be kept whole (positive control)"
+    # ONE typed line spans TWO distinct physical rows: row 0 starts `LONG-` and the x-run
+    # continuation is a SEPARATE row above the caret (a `-J` collapse would merge them).
+    assert rows[0].startswith("LONG-"), rows
+    assert any(r.startswith("x" * 14) for r in rows[1:cy]), rows
+
+
+def test_private_tmux_cjk_caret_row_cuts_by_cells(private_tmux):
+    """`cursor_x` is a CELL column, not a codepoint index: the caret row `日本語abc` with the
+    caret at cell 6 cuts to `日本語` — display width 6 == `cursor_x` — while a codepoint slice
+    `row[:cursor_x]` returns `日本語abc` (6 codepoints, 12 cells), over-cutting past the caret.
+
+    The caret row is pre-seeded by OUTPUT (printf, then cursor-left 3) so NON-BLANK TEXT SITS
+    AFTER the caret. That is what makes this a discriminator: with the caret at the END of a
+    typed row (the typing-order recipe) the caret row holds only the typed text plus tmux's
+    blank padding, and a codepoint slice rstrips to the SAME string as the cell cut — the test
+    could not fail. Here a codepoint cut is caught three independent ways: width, length, and
+    the leaked `abc`.
+    """
+    run = private_tmux(_CARET_ROW_PANE)
+    seed, cx, cy = _seed(run)
+    rows = seed.split("\n")
+    assert len(rows) == cy + 1, f"seed rows {len(rows)} != cursor_y + 1 ({cy + 1}): {rows!r}"
+    assert rows[-1] == "日本語", f"cell cut must stop at the caret: {rows[-1]!r}"
+    assert _cell_width(rows[-1]) == cx, f"caret-row width {_cell_width(rows[-1])} != cursor_x {cx}"
+    assert len(rows[-1]) < cx, (
+        f"a codepoint slice row[:{cx}] would return {rows[-1]!r} "
+        f"({len(rows[-1])} codepoints), not the {cx}-cell prefix"
+    )
+    assert "abc" not in rows[-1], "text after the caret leaked into the seed"
+    assert "LINE-ABOVE" in seed, "rows above the caret must be kept whole (positive control)"

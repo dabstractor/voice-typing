@@ -59,7 +59,7 @@
               "type": "Task",
               "id": "P1.M1.T2",
               "title": "Cut the tmux pane seed on physical rows and cell columns (BUG-002)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "focus.tmux_text_before_caret must never include text after the caret: capture physical rows (no -J), index with the physical cursor row, cut the caret row by display cells (wide chars, combining marks, tabs).",
               "subtasks": [
                 {
@@ -81,7 +81,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T2.S2",
                   "title": "Prove the pane-seed cut against a private tmux server (pinned TMUX env)",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T2.S1"
@@ -107,7 +107,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T3.S1",
                   "title": "focus.py: tmux_focus/descendants/nvim_processes + 'ambiguous' Surface kind",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/focus_router.md Decision 3. focus.focused_tmux :161-171 returns the FIRST attached client descending from the window pid (list order, not focus); resolve :290-313 takes the first foreground nvim else `max(cands, key=pid)`; Surface(kind, window, tmux, nvim) :280-287; only an upward `is_descendant` :116-124 exists (no child enumerator). hyprctl yields ONE pid per Wayland window.\n2. INPUT: `focused_window()` :84-103, `tmux_clients()` :145-158, `_ppid` :106-113, `is_descendant`, `_proc_comm_tty(pid)` :274-277, `nvim_servers()` :246-271, TmuxFront.\n3. LOGIC: (a) `descendants(ancestor: int, *, max_procs=4096) -> set[int]`: ONE pass over /proc/[0-9]*/stat building a ppid map (reuse the split-after-last-')' parsing of `_ppid`), then BFS from ancestor. (b) `tmux_focus(window=None, fronts=None) -> tuple[str, TmuxFront|None]` -> ('none'|'single'|'ambiguous', front when single) over ALL attached clients whose client_pid descends from the window pid; `focused_tmux()` becomes a wrapper returning the front only when 'single'. (c) `nvim_processes(window_pid) -> list[int]` = descendants whose comm starts with 'nvim'. (d) Surface gains `detail: str|None = None` (existing constructors stay valid); `resolve()` returns `Surface('ambiguous', window, None, None, detail='tmux')` when >1 tmux client and `detail='nvim'` when >1 nvim process sits under the focused window, checked BEFORE the nvim-by-server leg picks one.\n4. OUTPUT: helpers and kinds consumed by P1.M1.T3.S2 (TmuxBackend), P1.M1.T3.S3 and P1.M1.T4.S1 (ctl leg).\n5. MOCKING: tests/test_focus.py pattern - patch `focus._ppid`, `focus.tmux_clients`, `focus.focused_window`, `focus.nvim_servers`, `_proc_comm_tty`; a fake /proc root (tmp_path with `<pid>/stat` files) for `descendants`; cases: two clients under one pid -> ambiguous; one -> single; none -> none; two nvims -> ambiguous.\n6. DOCS: none (README limitation text is P1.M1.T6.S1). Verify: `timeout 120 .venv/bin/python -m pytest tests/test_focus.py -q` (bash 180).",
