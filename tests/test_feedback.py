@@ -20,6 +20,7 @@ lands.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import time
@@ -94,12 +95,142 @@ def feedback(monkeypatch, tmp_path):
     clock = _Clock()
     monkeypatch.setattr(time, "monotonic", clock.monotonic)
     fb = Feedback(_cfg(tmp_path))
-    return fb, rec, clock
+    yield fb, rec, clock
+    # validation 2026-12-16 Issue 4: no stray trailing-flush Timer may outlive the test
+    fb.cancel_pending_partial_flush()
 
 
 def _read_state(tmp_path) -> dict:
     with open(tmp_path / "state.json", "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+# ---------------------------------------------------------------------------
+# Trailing partial flush (validation 2026-12-16 Issue 4)
+# ---------------------------------------------------------------------------
+
+def test_throttle_trailing_flush_writes_latest_partial(feedback, tmp_path):
+    """A throttled partial schedules a TRAILING flush: the latest words reach state.json
+    within one throttle window even with no later event (the e2e 'state-throttle-consistent'
+    lag). The Timer target is driven directly here (real-time timer -> deterministic assert)."""
+    fb, _rec, clock = feedback
+    fb.update_partial("first")               # writes (clock=1000.0)
+    clock.advance(0.01)
+    fb.update_partial("throttle one two")    # throttled -> trailing flush scheduled
+    assert _read_state(tmp_path)["partial"] == "first"
+    fb._trailing_partial_flush()             # what the Timer would do
+    assert _read_state(tmp_path)["partial"] == "throttle one two"
+
+
+def test_throttle_reschedule_refreshes_baseline(feedback, tmp_path):
+    """Each throttled partial reschedules the flush (one Timer, latest deadline); the
+    trailing write refreshes the throttle baseline, so a partial right after it is
+    throttled against THIS write (never exceeding the 10 Hz cap)."""
+    fb, _rec, clock = feedback
+    fb.update_partial("a")
+    clock.advance(0.05)
+    fb.update_partial("b")                   # throttled; timer armed
+    clock.advance(0.02)
+    fb.update_partial("c")                   # still throttled; timer rescheduled
+    fb._trailing_partial_flush()
+    assert _read_state(tmp_path)["partial"] == "c"
+    clock.advance(0.01)                      # 10 ms after the flush -> under the cap
+    fb.update_partial("d")                   # throttled again
+    assert _read_state(tmp_path)["partial"] == "c"
+    fb._trailing_partial_flush()
+    assert _read_state(tmp_path)["partial"] == "d"
+
+
+def test_cancel_pending_partial_flush_is_idempotent(feedback):
+    fb, _rec, clock = feedback
+    fb.update_partial("first")
+    clock.advance(0.01)
+    fb.update_partial("second")              # schedules the trailing flush
+    fb.cancel_pending_partial_flush()
+    fb.cancel_pending_partial_flush()        # no Timer pending -> no-op, never raises
+    assert fb._partial_flush_timer is None
+
+
+# ---------------------------------------------------------------------------
+# State-write failure discipline (validation 2026-12-16 Issue 1 — MAJOR)
+# ---------------------------------------------------------------------------
+
+def test_write_oserror_is_swallowed_with_one_rate_limited_warning(feedback, tmp_path, caplog):
+    """An OSError on the state-file path (the 2026-12-03 ENOSPC journal) must NEVER
+    propagate — set_phase/record_final/set_listening keep working (no boot crash-loop,
+    no first-arm wedge, no broken stop reply), ONE warning names the failure, and the
+    write resumes when the path recovers. The dir is unwritable AND state.json does not
+    exist yet, so BOTH the atomic path and the degraded direct write fail."""
+    fb, _rec, clock = feedback
+    tmp_path.chmod(0o555)
+    try:
+        with caplog.at_level(logging.WARNING, logger="voice_typing.feedback"):
+            fb.set_phase("idle")                 # would have crashed the daemon at boot
+            fb.record_final("typed.")            # the final is still recorded in memory
+            fb.set_listening(True)               # and the listening gate still flips
+            warns = [r for r in caplog.records if "state-file write failed" in r.getMessage()]
+            assert len(warns) == 1               # rate-limited: one line per window
+            assert "Permission denied" in warns[0].getMessage()
+        tmp_path.chmod(0o755)                    # path recovered
+        fb.set_phase("listening")                # real write again
+        assert _read_state(tmp_path)["phase"] == "listening"
+        # the failed writes left no .state.*.tmp litter
+        assert not list(tmp_path.glob(".state.*.tmp"))
+    finally:
+        tmp_path.chmod(0o755)
+
+
+def test_write_error_warnings_are_rate_limited_with_count(feedback, tmp_path, caplog):
+    """Failures inside the 30 s window are counted and reported with the NEXT warning
+    (an ENOSPC crash loop must not flood journald)."""
+    fb, _rec, clock = feedback
+    tmp_path.chmod(0o555)
+    try:
+        with caplog.at_level(logging.WARNING, logger="voice_typing.feedback"):
+            fb.set_phase("a")                    # failure #1 -> warns immediately
+            fb.set_phase("b")                    # failure #2 -> swallowed, counted
+            clock.advance(31.0)                  # past the 30 s window
+            fb.set_phase("c")                    # failure #3 -> warns again, carrying the count
+        msgs = [r.getMessage() for r in caplog.records if "state-file write failed" in r.getMessage()]
+        assert len(msgs) == 2
+        assert "1 failure(s)" in msgs[0]
+        assert "2 failure(s)" in msgs[1]         # the suppressed #2 + #3, reported together
+    finally:
+        tmp_path.chmod(0o755)
+
+
+def test_write_non_oserror_still_propagates(monkeypatch):
+    """The RuntimeError from resolved_state_file (empty state_file + no XDG_RUNTIME_DIR)
+    is a MISCONFIGURATION and still fails clearly — only OSError is swallowed (Issue 1)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    fb = Feedback(FeedbackConfig(state_file="", hypr_notify=False, notify_ms=2500))
+    with pytest.raises(RuntimeError):
+        fb.set_phase("idle")
+
+
+def test_write_falls_back_to_direct_write_when_dir_unwritable(feedback, tmp_path):
+    """Validation 2026-12-16 Issue 1 (armed-write-failure probe): the runtime dir going
+    unwritable mid-session (chmod 555 — the tmpfs-full shape) fails the atomic path
+    (mkstemp + rename need dir WRITE permission), but an EXISTING 0600 state.json can
+    still be updated directly — finals keep landing in the file (the state surface stays
+    truthful) instead of freezing."""
+    fb, _rec, clock = feedback
+    fb.set_phase("idle")                       # creates state.json via the atomic path
+    assert (tmp_path / "state.json").exists()
+    tmp_path.chmod(0o555)
+    try:
+        fb.record_final("During the failure.")  # atomic path fails -> degraded direct write
+        assert _read_state(tmp_path)["last_final"] == "During the failure."
+        fb.set_phase("listening")              # and phase updates keep landing
+        assert _read_state(tmp_path)["phase"] == "listening"
+    finally:
+        tmp_path.chmod(0o755)
+
+
+# ---------------------------------------------------------------------------
+# (the boot-shape warning path is covered by test_write_oserror_is_swallowed_with_one_
+#  rate_limited_warning above: unwritable dir + no existing state.json)
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +338,7 @@ def test_throttle_skips_write_within_0_1s(feedback, tmp_path):
     fb.update_partial("first")          # writes (clock=1000.0)
     clock.advance(0.05)                 # 50 ms later — under the 0.1 s cap
     fb.update_partial("second")         # throttled: NOT written to disk
+    fb.cancel_pending_partial_flush()   # deterministic: no trailing Timer can fire mid-assert
     assert _read_state(tmp_path)["partial"] == "first"  # disk still shows first
 
 

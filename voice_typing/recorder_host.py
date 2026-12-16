@@ -1128,6 +1128,13 @@ def _worker_main(
         level=_child_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # Validation 2026-12-16 (Issue 9): faster_whisper logs a per-decode INFO trail
+    # ("Processing audio …", "VAD filter removed …", "Detected language …") — 6,126 of
+    # 12,047 unit journal lines in 14 days, drowning the daemon's own decisions. Pin that
+    # ONE chatty library to WARNING at the normal INFO level; an explicit DEBUG log level
+    # keeps it (the operator asked for internals).
+    if _child_level != "DEBUG":
+        logging.getLogger("faster_whisper").setLevel(logging.WARNING)
 
     # Lazy import: ONLY the child imports daemon.build_recorder (which lazy-imports RealtimeSTT).
     # This keeps the daemon process CUDA-free (the daemon imports only the RecorderHost handle).

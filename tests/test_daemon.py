@@ -3683,6 +3683,30 @@ def test_load_host_total_failure_stays_unloaded(monkeypatch):
     assert d._load_error is not None
 
 
+def test_load_host_feedback_failure_clears_loading_and_does_not_wedge(monkeypatch):
+    """Validation 2026-12-16 Issue 1 (MAJOR): a feedback raise while MARKING the load must
+    clear _loading (a stuck flag made every later arm wait on _load_cond forever — the
+    first-arm wedge: rc=124 on every subsequent toggle, zero tracebacks) and return False
+    honestly; a second attempt with a working feedback must NOT hang."""
+    factory = _fake_host_factory(spawn_result=True)
+    d, fb = _make_lazy_daemon(host_factory=factory)
+
+    class _BadFeedback:
+        def __getattr__(self, _name):
+            def _raise(*_a, **_k):
+                raise RuntimeError("state write exploded")
+            return _raise
+
+    d._feedback = _BadFeedback()
+    assert d._load_host() is False
+    assert d._loading is False               # NOT stuck -> no wedge
+    assert d._load_error is not None
+    assert d._host is None                   # the load aborted before any spawn
+    d._feedback = fb                         # recover
+    assert d._load_host() is True            # does NOT hang on _load_cond
+    assert d._models_loaded is True
+
+
 def test_start_on_lazy_daemon_triggers_load_then_arms(monkeypatch):
     """start() on an unloaded daemon spawns the host, then arms (set_microphone True)."""
     factory = _fake_host_factory(spawn_result=True)

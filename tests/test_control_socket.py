@@ -129,6 +129,32 @@ def server(tmp_path):
     srv.stop()
 
 
+def test_dispatch_exception_gets_one_error_reply_and_connection_survives(tmp_path):
+    """Validation 2026-12-16 Issue 1 (layer 3): an exception ESCAPING _dispatch (a daemon
+    arm path blowing up) must NOT kill the per-connection worker — the client gets ONE
+    generic error reply (instead of 'daemon closed the connection without replying') and
+    the connection keeps serving."""
+
+    class _ExplodingDaemon(_StubDaemon):
+        def toggle(self):
+            raise RuntimeError("arm path exploded")
+
+    path = str(tmp_path / "control.sock")
+    srv = daemon.ControlServer(_ExplodingDaemon(), socket_path=path)
+    srv.start()
+    try:
+        # ONE connection, TWO requests: the failing toggle AND a healthy status after it.
+        lines = _send_lines(path, {"cmd": "toggle"}, {"cmd": "status"})
+        assert len(lines) == 2               # one reply per request — the worker survived
+        first = json.loads(lines[0])
+        assert first["ok"] is False
+        assert first["error"] == "internal daemon error"
+        second = json.loads(lines[1])
+        assert second["ok"] is True          # the connection keeps serving
+    finally:
+        srv.stop()
+
+
 # --- A. dispatch logic (no socket) --------------------------------------------------------
 
 def _disp(msg_obj_or_str):

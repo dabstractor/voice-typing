@@ -282,6 +282,11 @@ def format_result(cmd: str, response: dict) -> tuple[str, int]:
         uptime = response.get("uptime_s", 0.0)
         device = response.get("device", "unknown")
         compute_type = response.get("compute_type", "unknown")
+        # Validation 2026-12-16 (Issue 8): with models NOT resident (boot / idle-unloaded)
+        # the config-derived device line ("device: cuda (float16)" beside "phase:
+        # unloaded") reads as a live model — report the residency truth instead. The key
+        # defaults True so an OLDER daemon without models_loaded keeps today's line.
+        models_loaded = response.get("models_loaded", True)
         load_error = (
             response.get("load_error", "") or ""
         )  # P1.M2.T2.S1: last load failure
@@ -310,6 +315,11 @@ def format_result(cmd: str, response: dict) -> tuple[str, int]:
             mic_line = f"mic: unavailable ({mic_error})"
         else:
             mic_line = "mic: unavailable"
+        # Issue 8: the device line carries the RESIDENCY truth (see models_loaded above).
+        if models_loaded:
+            device_line = f"device: {device} ({compute_type})"
+        else:
+            device_line = "device: none (models not loaded)"
         text = (
             f"listening: {listening}\n"
             f"mode: {mode}\n"
@@ -318,7 +328,7 @@ def format_result(cmd: str, response: dict) -> tuple[str, int]:
             f"partial: {partial}\n"
             f"last: {last_final}\n"
             f"uptime: {uptime}s\n"
-            f"device: {device} ({compute_type})\n"
+            f"{device_line}\n"
             f"{mic_line}\n"
             f"context-prompt: {context_prompt}\n"
             f"delivery: {delivery_mode} ({delivery_state})"
@@ -689,7 +699,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "cmd",
         nargs="?",
-        help="toggle | hotkey | start | stop | status | quit | cancel | session | recover",
+        # Validation 2026-12-16 (Issue 7): the usage line lists ALL 14 commands (the 9
+        # core + the 4 per-session mode variants + the daemon-less `vocab` group) — the
+        # block/stream variants used to appear only in the epilog prose.
+        help=(
+            "toggle | hotkey | start | stop | status | quit | cancel | session | recover | "
+            "toggle-block | toggle-stream | start-block | start-stream | vocab "
+            "(14 commands; the epilog + README carry the full table)"
+        ),
     )
     parser.add_argument(
         "id",
@@ -1226,6 +1243,14 @@ def main(argv: list[str] | None = None) -> int:
             "voice-typing and restart the unit; nothing was armed",
             file=sys.stderr,
         )
+    if cmd == "session" and code != 0:
+        # Validation 2026-12-16 (Issue 2): a session FAILURE's error text goes to STDERR —
+        # stdout stays EXACTLY the session text (empty on failure), so
+        # `voicectl session | wl-copy` can never copy an error string. Mirrors recover's
+        # stdout-purity discipline (P1.M1.T5.S2): the none-case is a logical failure, not
+        # content.
+        print(text, file=sys.stderr)
+        return code
     if cmd == "session" and code == 0:
         # P1.M6.T2.S3: truncation warning -> STDERR (stdout purity); then either the
         # --copy flow (stage + verify + 'copied N chars') or the plain print below. The

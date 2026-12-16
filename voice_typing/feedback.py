@@ -43,7 +43,20 @@ NEVER on update_partial. NEVER on set_phase (VAD phase flips are not start/final
 
 THROTTLE: update_partial is capped at >=10 Hz max (min 0.1 s between disk writes). The
 in-memory partial is ALWAYS updated (so the next flush captures the latest words); only
-the disk write is throttled. set_phase / record_final / set_listening always write.
+the disk write is throttled. A throttled partial schedules ONE trailing flush (a daemon
+threading.Timer, rescheduled per throttled partial) so state.json never lags the live
+typed tail while the stream is quiet (validation 2026-12-16 Issue 4) — the trailing
+write lands within one throttle window of the last partial. set_phase / record_final /
+set_listening always write.
+
+WRITE FAILURE DISCIPLINE (validation 2026-12-16 Issue 1): an OSError from the state-file
+path (ENOSPC on the tmpfs runtime dir, EACCES on an unwritable dir, ...) is SWALLOWED —
+ONE rate-limited WARNING (first failure immediately, then at most every 30 s carrying
+the suppressed count), never re-raised. The state file is an informational surface: a
+transient write failure must never crash the daemon at boot (the 2026-12-03 journal's
+185-restart crash loop), wedge the first arm (_loading left set), or break the stop
+reply. Non-OSError raises (e.g. the resolved_state_file RuntimeError for an unset
+XDG_RUNTIME_DIR) still propagate — a misconfiguration fails clearly.
 
 ATOMIC WRITE: tempfile.mkstemp(dir=<target dir>) + os.replace(tmp, target) is a
 same-filesystem atomic rename (POSIX) — a concurrent reader (voicectl status, the E2E
@@ -79,6 +92,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 import time
 
 from voice_typing.config import FeedbackConfig
@@ -89,6 +103,11 @@ logger = logging.getLogger(__name__)
 # clock is time.monotonic() (never time.time() — wall clock can jump backward on NTP and
 # would freeze the partial forever). The ts FIELD still uses time.time() (wall epoch).
 _PARTIAL_WRITE_MIN_INTERVAL = 0.1
+
+# Validation 2026-12-16 (Issue 1): minimum seconds between two "state-file write failed"
+# WARNINGS — an ENOSPC crash loop must not flood journald. Failures inside the window are
+# counted and reported with the next warning (the suppressed count).
+_WRITE_ERROR_LOG_INTERVAL = 30.0
 
 # P1.M3.T3.S2: bulk-delivery status surface (PRD §4.2sexies R.5). The vocabularies mirror
 # the planning round (d2_bulk_delivery_map.md §4): modes mirror the [output] delivery value
@@ -151,6 +170,18 @@ class Feedback:
         }
         # Throttle baseline: 0.0 so the FIRST update_partial always writes (monotonic() >> 0.1).
         self._last_partial_write = 0.0
+        # Validation 2026-12-16 (Issue 4): trailing partial flush — a throttled
+        # update_partial schedules ONE Timer that writes the (always-current) in-memory
+        # state within the throttle window, so state.json never lags the live typed tail
+        # while the stream is quiet. _flush_lock serializes the timer HANDLE only (the
+        # write itself stays the lock-free atomic tempfile+replace).
+        self._partial_flush_timer: threading.Timer | None = None
+        self._flush_lock = threading.Lock()
+        # Validation 2026-12-16 (Issue 1): state-write failure bookkeeping — the first
+        # OSError warns immediately, further ones are counted and logged at most every
+        # _WRITE_ERROR_LOG_INTERVAL seconds.
+        self._write_error_count = 0
+        self._last_write_error_log = 0.0
 
     # --- public API (the daemon calls these) ---
 
@@ -158,14 +189,54 @@ class Feedback:
         """Record a realtime partial; THROTTLED disk write (>=10 Hz max); NEVER notify.
 
         The in-memory partial is updated unconditionally so the next flush (from any
-        method) captures the latest words — only the disk write is throttled.
+        method) captures the latest words — only the disk write is throttled. A
+        throttled partial schedules the TRAILING flush (Issue 4): the latest words still
+        reach state.json within one throttle window even if no later event follows.
         """
         self._state["partial"] = text
         now = time.monotonic()
         if now - self._last_partial_write < _PARTIAL_WRITE_MIN_INTERVAL:
-            return  # throttled: skip this disk write; memory already holds the latest partial
+            # throttled: skip this disk write; memory already holds the latest partial.
+            # Schedule/refresh the trailing flush so the state file catches up on its own.
+            self._schedule_partial_flush(now)
+            return
         self._last_partial_write = now
         self._write()
+
+    def _schedule_partial_flush(self, now: float) -> None:
+        """(Re)arm the trailing partial flush for the remaining throttle window (Issue 4).
+
+        ONE Timer per Feedback: each throttled partial CANCELS the pending one and
+        schedules a fresh write for the remaining window — so the flush always lands one
+        window after the LAST partial, and never more often than the 10 Hz cap.
+        """
+        delay = max(0.0, _PARTIAL_WRITE_MIN_INTERVAL - (now - self._last_partial_write))
+        with self._flush_lock:
+            if self._partial_flush_timer is not None:
+                self._partial_flush_timer.cancel()
+            timer = threading.Timer(delay, self._trailing_partial_flush)
+            timer.daemon = True  # never keeps the process alive
+            self._partial_flush_timer = timer
+            timer.start()
+
+    def _trailing_partial_flush(self) -> None:
+        """The Timer target: write the CURRENT in-memory state (latest partial included).
+
+        Writes unconditionally (no throttle re-check — the Timer fires at/after the
+        remaining-window deadline by construction) and refreshes the throttle baseline,
+        so a partial arriving right after the flush is throttled against THIS write.
+        """
+        with self._flush_lock:
+            self._partial_flush_timer = None
+        self._last_partial_write = time.monotonic()
+        self._write()
+
+    def cancel_pending_partial_flush(self) -> None:
+        """Cancel any scheduled trailing flush (teardown / deterministic tests). Idempotent."""
+        with self._flush_lock:
+            if self._partial_flush_timer is not None:
+                self._partial_flush_timer.cancel()
+                self._partial_flush_timer = None
 
     def set_phase(self, phase: str) -> None:
         """Record a VAD/recording phase (idle/listening/speaking); always write; never notify.
@@ -338,26 +409,81 @@ class Feedback:
         Sets ts=time.time() (wall epoch). Creates the parent dir 0o700. The temp file is
         created IN THE TARGET DIRECTORY (same filesystem → os.replace is atomic) and starts
         mode 0o600 (Python 3 mkstemp default), which the renamed state.json inherits.
-        Raises propagate (a state-write failure is a real error the daemon should log) —
-        but the temp file is cleaned up first so no .tmp litters the dir.
+
+        FAILURE DISCIPLINE (validation 2026-12-16 Issue 1): an OSError (ENOSPC on the
+        tmpfs runtime dir, EACCES, ...) is SWALLOWED into ONE rate-limited WARNING — the
+        state file is informational, and a transient write failure must never crash the
+        daemon at boot, wedge the first arm, or break the stop reply. Before giving up,
+        _write falls back to a DEGRADED DIRECT write of the target file when the atomic
+        path fails (mkstemp + rename need WRITE permission on the target DIR; an unwritable
+        dir still allows updating an EXISTING 0600 state.json in place — the state surface
+        stays truthful mid-failure instead of freezing; non-atomic, retried atomically on
+        the next write). The temp file is still cleaned up on failure so no .tmp litters
+        the dir. Non-OSError raises (e.g. the resolved_state_file RuntimeError for an
+        unset XDG_RUNTIME_DIR) PROPAGATE — a misconfiguration fails clearly instead of
+        silently never publishing state.
         """
-        self._state["ts"] = time.time()
-        path = self._cfg.resolved_state_file()  # raises RuntimeError if empty AND XDG unset
-        directory = os.path.dirname(path)
-        os.makedirs(directory, exist_ok=True, mode=0o700)
-        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".state.", suffix=".tmp")
+        path = None
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(self._state, fh)
-            os.replace(tmp, path)
-        except BaseException:
-            # Clean up the orphaned temp file on ANY failure (incl. json/replace errors)
-            # so a crash mid-write doesn't leave .state.*.tmp littering the runtime dir.
+            self._state["ts"] = time.time()
+            path = self._cfg.resolved_state_file()  # raises RuntimeError if empty AND XDG unset
+            directory = os.path.dirname(path)
+            os.makedirs(directory, exist_ok=True, mode=0o700)
+            fd, tmp = tempfile.mkstemp(dir=directory, prefix=".state.", suffix=".tmp")
             try:
-                os.unlink(tmp)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(self._state, fh)
+                os.replace(tmp, path)
+            except BaseException:
+                # Clean up the orphaned temp file on ANY failure (incl. json/replace errors)
+                # so a crash mid-write doesn't leave .state.*.tmp littering the runtime dir.
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError as exc:
+            # Degraded fallback (validation 2026-12-16 Issue 1, armed-write-failure probe):
+            # write the target file DIRECTLY (no new file in the dir, no rename — both need
+            # dir WRITE permission). Non-atomic — a concurrent reader could catch a partial
+            # line for the sub-ms write window — but strictly better than a frozen file, and
+            # the atomic path is retried on EVERY write, so recovery is automatic. If the
+            # direct write fails too (no file yet, ENOSPC, ...) -> ONE rate-limited warning;
+            # never raise.
+            try:
+                if path is not None:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        json.dump(self._state, fh)
+                    logger.debug(
+                        "state-file atomic write failed (%s); used the degraded direct "
+                        "write (non-atomic) — the atomic path retries on the next write",
+                        exc,
+                    )
+                    return
             except OSError:
                 pass
-            raise
+            self._note_write_error(exc)
+
+    def _note_write_error(self, exc: OSError) -> None:
+        """Rate-limited journal warning for a swallowed state-write OSError (Issue 1).
+
+        The FIRST failure warns immediately; failures inside the next
+        _WRITE_ERROR_LOG_INTERVAL seconds are counted and reported with the next warning
+        (an ENOSPC crash loop must not flood journald — one line per window, carrying the
+        suppressed count).
+        """
+        self._write_error_count += 1
+        now = time.monotonic()
+        if now - self._last_write_error_log >= _WRITE_ERROR_LOG_INTERVAL:
+            self._last_write_error_log = now
+            suppressed = self._write_error_count
+            self._write_error_count = 0
+            logger.warning(
+                "state-file write failed (%s); state.json is best-effort — continuing "
+                "(%d failure(s) since the last warning)",
+                exc,
+                suppressed,
+            )
 
     def _notify(self, msg: str) -> None:
         """Fire-and-forget `hyprctl notify`. Swallow ALL errors (missing binary / non-Hyprland).

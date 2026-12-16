@@ -169,8 +169,19 @@ class AudioDucker:
             # compare-before-restore: the user changed the volume mid-dictation — THEIR value wins.
             logger.info("ducking: volume was changed mid-dictation (%.0f%%); keeping user value", current)
             return
-        self._call("set_sink_volume_pct", lambda: self._backend.set_sink_volume_pct(snapshot), False)
-        logger.info("ducking: restored sink volume %.0f%%", snapshot)
+        # Validation 2026-12-16 (Issue 9): the restore log used to fire UNCONDITIONALLY —
+        # a FAILED set still journaled "restored sink volume", hiding the failure. Report
+        # the actual result; the failure is a WARNING (best-effort discipline: never raises).
+        ok = self._call(
+            "set_sink_volume_pct", lambda: self._backend.set_sink_volume_pct(snapshot), False
+        )
+        if ok:
+            logger.info("ducking: restored sink volume %.0f%%", snapshot)
+        else:
+            logger.warning(
+                "ducking: FAILED to restore sink volume to %.0f%% — the sink stays ducked",
+                snapshot,
+            )
 
     # --- discipline ---
 

@@ -104,6 +104,25 @@ def test_format_status_shows_unloaded_state_and_load_error():
     assert "load error: CUDA load failed" in text
 
 
+def test_format_status_device_line_reports_residency_not_stale_cache():
+    """Validation 2026-12-16 Issue 8: with models NOT loaded the device line says so
+    (the config-derived cache must not read as a live model beside 'phase: unloaded');
+    loaded → today's line unchanged; an OLD daemon without models_loaded keeps the
+    device line (defensive default True)."""
+    resp = {**_STATUS_ON, "phase": "unloaded", "models_loaded": False,
+            "device": "cuda", "compute_type": "float16"}
+    text, code = ctl.format_result("status", resp)
+    assert code == 0
+    assert "device: none (models not loaded)" in text
+    assert "cuda" not in text  # the stale resolved device is NOT rendered when unloaded
+    resp_on = {**_STATUS_ON, "models_loaded": True, "device": "cuda", "compute_type": "float16"}
+    text, _code = ctl.format_result("status", resp_on)
+    assert "device: cuda (float16)" in text
+    resp_old = {k: v for k, v in resp_on.items() if k != "models_loaded"}
+    text, _code = ctl.format_result("status", resp_old)
+    assert "device: cuda (float16)" in text  # old daemon (no key) -> unchanged line
+
+
 def test_format_status_shows_mic_ok_when_healthy():
     text, code = ctl.format_result("status", _STATUS_ON)
     assert code == 0
@@ -509,6 +528,17 @@ def test_help_surfaces_list_all_commands():
         assert stale not in ctl.__doc__, f"{stale!r} still in the module docstring"
 
 
+def test_help_cmd_usage_line_lists_all_14_commands():
+    """Validation 2026-12-16 Issue 7: the `cmd` positional's OWN help line lists ALL
+    fourteen commands (the 9 core + the 4 per-session mode variants + `vocab`) — the
+    variants used to appear only in the epilog prose."""
+    parser = ctl._build_parser()
+    cmd_action = next(a for a in parser._actions if a.dest == "cmd")
+    usage_help = cmd_action.help or ""
+    for name in (*ctl._COMMANDS, "vocab"):
+        assert name in usage_help, f"{name!r} missing from the cmd usage line: {usage_help}"
+
+
 # --- P1.M2.T7.S1: 'cancel' subcommand -------------------------------------------------------
 
 
@@ -653,9 +683,10 @@ def test_main_session_round_trip_prints_text(capsys, running_server):
 
 
 def test_main_session_none_exits_1_no_subprocess(monkeypatch, capsys, running_server):
-    """No completed session → exit 1, 'error: no completed session yet' on stdout, and ZERO
-    subprocesses (clipboard untouched — G1/G10 by construction: ok:false → code 1 → the
-    --copy orchestration never runs)."""
+    """No completed session → exit 1, the error on STDERR (stdout purity — validation
+    2026-12-16 Issue 2: `voicectl session | wl-copy` must never copy an error string),
+    and ZERO subprocesses (clipboard untouched — G1/G10 by construction: ok:false →
+    code 1 → the --copy orchestration never runs)."""
 
     def _boom(*_a, **_k):
         raise AssertionError("subprocess spawned on the none path")
@@ -663,9 +694,10 @@ def test_main_session_none_exits_1_no_subprocess(monkeypatch, capsys, running_se
     monkeypatch.setattr(ctl.subprocess, "run", _boom)
     srv, _path = running_server   # default stub: _session is None
     code = ctl.main(["session"])
-    out = capsys.readouterr().out
+    out, err = capsys.readouterr()
     assert code == 1
-    assert out == "error: no completed session yet\n"
+    assert out == ""                                  # stdout stays EMPTY on failure
+    assert "no completed session yet" in err          # the error rides STDERR
 
 
 def test_main_session_truncation_warns_on_stderr(capsys, running_server):

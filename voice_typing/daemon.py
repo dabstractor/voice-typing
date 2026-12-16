@@ -1799,87 +1799,117 @@ class VoiceTypingDaemon:
                 return self._models_loaded
             self._loading = True  # we are the loader
             self._load_error = None
-            self._feedback.set_phase("loading")
-            self._feedback.set_models_loaded(False)  # models not resident while loading
+            # Validation 2026-12-16 (Issue 1): the loading-mark feedback writes are
+            # best-effort — Feedback._write swallows OSError, and this guard covers ANY
+            # other raise (e.g. the resolved_state_file RuntimeError) so _loading is
+            # NEVER left set: a stuck _loading made every later arm wait on _load_cond
+            # forever (the first-arm wedge the validation reproduced — rc=124 on every
+            # subsequent toggle, zero tracebacks in the journal).
+            try:
+                self._feedback.set_phase("loading")
+                self._feedback.set_models_loaded(False)  # models not resident while loading
+            except Exception:
+                self._loading = False
+                self._load_error = "state write failed while marking load"
+                self._load_cond.notify_all()
+                logger.exception(
+                    "feedback failed while marking host loading; load aborted (staying unloaded)"
+                )
+                return False
         # Cold-load UX toast (see _COLD_LOAD_NOTIFY_LOADING): fires for cold loads (any heavy work
         # ahead) so the hotkey isn't a silent gap. Gated by hypr_notify.
-        self._feedback.notify(_COLD_LOAD_NOTIFY_LOADING)
         # --- heavy spawn OUTSIDE _lock (status/stop stay responsive during the ~1–3 s child load) ---
         factory = self._host_factory or RecorderHost
+        host = None
+        ok = False
+        try:
+            self._feedback.notify(_COLD_LOAD_NOTIFY_LOADING)
         # Issue 2 residual gate: the real RecorderHost gets an is_listening predicate so stray
         # ('vad', ...) events racing a disarm cannot flip phase while listening: off. We snapshot
         # is_listening (a bound method on _listening) here; it is queried on the host reader thread.
         # Test fakes (self._host_factory) keep the old surface; only the real RecorderHost takes it
         # (and only the real RecorderHost takes feed_input — the G5 lab seam; never sent in
         # production, so the default path stays byte-identical).
-        if self._host_factory is None:
-            host = factory(
-                self._cfg,
-                self._feedback,
-                self._latency,
-                self.on_final,
-                self._on_partial,
-                self._touch_speech,
-                is_listening=self.is_listening,
-                feed_input=self._feed_input,
-                partial_source=self._partial_source,
-            )
-        else:
-            host = factory(
-                self._cfg,
-                self._feedback,
-                self._latency,
-                self.on_final,
-                self._on_partial,
-                self._touch_speech,
-            )
-        ok = host.spawn()
+            if self._host_factory is None:
+                host = factory(
+                    self._cfg,
+                    self._feedback,
+                    self._latency,
+                    self.on_final,
+                    self._on_partial,
+                    self._touch_speech,
+                    is_listening=self.is_listening,
+                    feed_input=self._feed_input,
+                    partial_source=self._partial_source,
+                )
+            else:
+                host = factory(
+                    self._cfg,
+                    self._feedback,
+                    self._latency,
+                    self.on_final,
+                    self._on_partial,
+                    self._touch_speech,
+                )
+            ok = host.spawn()
+        except Exception:
+            # Validation 2026-12-16 (Issue 1): a factory/spawn RAISE (not just a False
+            # return) must still publish a failed load — _loading clears + waiters wake
+            # in the block below; the caller gets the honest False (load failed) instead
+            # of a wedged _loading or a dead control worker.
+            logger.exception("recorder host factory/spawn raised; treating as load failure")
+            ok = False
         # --- re-acquire _lock to publish the result + wake any waiters ---
         with self._lock:
             self._loading = False
-            if ok:
-                self._host = host
-                self._models_loaded = True
-                self._load_error = None
-                # Seed the status device cache from the CHILD's 'ready' dict (the daemon must NOT probe
-                # CUDA itself — the child owns the cuda_check resolution now). Replaces the old in-process
-                # _resolved_device() probe at load time.
-                self._resolved_device_cache = host.device
-                # P1.M2.T5.S2: the SAME 'ready' dict carries the additive context_prompt
-                # flag (True iff the child's PromptedExecutor armed; False on the
-                # config-off/probe-failure degrade). Gates every prompt push/clear;
-                # a missing key (test fakes predating S1) degrades to False.
-                self._context_prompt_active = bool(
-                    host.device.get("context_prompt", False)
-                )
-                self._feedback.set_phase("idle")
-                self._feedback.set_models_loaded(
-                    True
-                )  # P1.M2.T2.S1: models now resident
-                self._load_cond.notify_all()
-                success = True
-            else:
-                # NO half-built host (§4.2bis): stop the child (best-effort) + drop the handle.
-                try:
-                    host.stop()
-                except Exception:
-                    logger.exception(
-                        "failed to stop a half-spawned host (best-effort; ignored)"
+            try:
+                if ok and host is not None:
+                    self._host = host
+                    self._models_loaded = True
+                    self._load_error = None
+                    # Seed the status device cache from the CHILD's 'ready' dict (the daemon must NOT probe
+                    # CUDA itself — the child owns the cuda_check resolution now). Replaces the old in-process
+                    # _resolved_device() probe at load time.
+                    self._resolved_device_cache = host.device
+                    # P1.M2.T5.S2: the SAME 'ready' dict carries the additive context_prompt
+                    # flag (True iff the child's PromptedExecutor armed; False on the
+                    # config-off/probe-failure degrade). Gates every prompt push/clear;
+                    # a missing key (test fakes predating S1) degrades to False.
+                    self._context_prompt_active = bool(
+                        host.device.get("context_prompt", False)
                     )
-                self._load_error = (
-                    "recorder host spawn failed"  # child reports the detail in its log
-                )
-                self._models_loaded = False
-                self._host = None
-                self._context_prompt_active = (
-                    None  # P1.M2.T5.S2: no child -> no capability
-                )
-                self._feedback.set_phase("unloaded")
-                self._feedback.set_models_loaded(
-                    False
-                )  # P1.M2.T2.S1: models not resident
+                    self._feedback.set_phase("idle")
+                    self._feedback.set_models_loaded(
+                        True
+                    )  # P1.M2.T2.S1: models now resident
+                    success = True
+                else:
+                    # NO half-built host (§4.2bis): stop the child (best-effort) + drop the handle.
+                    if host is not None:
+                        try:
+                            host.stop()
+                        except Exception:
+                            logger.exception(
+                                "failed to stop a half-spawned host (best-effort; ignored)"
+                            )
+                    self._load_error = (
+                        "recorder host spawn failed"  # child reports the detail in its log
+                    )
+                    self._models_loaded = False
+                    self._host = None
+                    self._context_prompt_active = (
+                        None  # P1.M2.T5.S2: no child -> no capability
+                    )
+                    self._feedback.set_phase("unloaded")
+                    self._feedback.set_models_loaded(
+                        False
+                    )  # P1.M2.T2.S1: models not resident
+                    success = False
+            finally:
+                # Validation 2026-12-16 (Issue 1): waiters ALWAYS wake — even if a publish
+                # feedback write raised, _loading is already False and a missed notify would
+                # wedge every later arm on _load_cond.
                 self._load_cond.notify_all()
-                success = False
         # Log OUTSIDE _lock (status/logging is ~ms; don't hold the lock for it).
         if success:
             self._log_resolved_device()  # log the ACTUAL loaded device (CRITICAL #8 — now from the child)
@@ -6093,7 +6123,17 @@ class ControlServer:
                     ):  # a refusal already wrote {ok:false,error} + EOF
                         self._run_native_session(sess)
                     return  # the generic loop NEVER runs on an owner connection again
-                response = self._dispatch(stripped)
+                # Validation 2026-12-16 (Issue 1): _dispatch promises "never raises", but a
+                # daemon-side failure escaping an arm path (a feedback seam, a bug in a
+                # command handler) must NOT kill this worker — the client would see
+                # "daemon closed the connection without replying" and the documented
+                # one-reply-per-request lockstep would break. ONE generic error reply keeps
+                # the contract; the connection keeps serving.
+                try:
+                    response = self._dispatch(stripped)
+                except Exception:
+                    logger.exception("control dispatch failed; replying generic error")
+                    response = {"ok": False, "error": "internal daemon error"}
                 # P1.M1.T5.S1: the recovery reply is the ONE response with its own bound
                 # (7 MiB incl. newline — NOT the 32 KiB live-frame limit) and its own
                 # whole-write cap (2 s via send_line_capped): a client that stops reading

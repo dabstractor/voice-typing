@@ -161,6 +161,38 @@ def test_volume_release_skips_restore_when_user_changed(caplog):
     assert keeping[0].levelno == logging.INFO
 
 
+def test_volume_release_restore_failure_logs_warning_not_restored(caplog):
+    """Validation 2026-12-16 Issue 9: a FAILED restore set must log a WARNING (the sink
+    stays ducked) — never the unconditional 'restored sink volume' info line."""
+
+    class _RestoreFailsBackend(_FakeBackend):
+        """The engage duck lands; the release restore is REFUSED (backend returns False,
+        no state change — the wpctl-failure shape)."""
+
+        def __init__(self, volume=50.0):
+            super().__init__(volume=volume)
+            self.restore_attempts = 0
+
+        def set_sink_volume_pct(self, pct):
+            if self.set_calls:                  # any set AFTER the engage duck is the restore
+                self.restore_attempts += 1
+                return False
+            self.set_calls.append(float(pct))
+            self.volume = float(pct)
+            return True
+
+    b = _RestoreFailsBackend(volume=50.0)
+    d = AudioDucker(b, mode="volume", volume_pct=15)
+    d.engage()
+    with caplog.at_level(logging.INFO):
+        d.release()
+    assert b.restore_attempts == 1
+    assert b.set_calls == [15.0]              # only the successful duck write
+    failed = [r for r in caplog.records if "FAILED to restore" in r.getMessage()]
+    assert len(failed) == 1 and failed[0].levelno == logging.WARNING
+    assert not any("restored sink volume" in r.getMessage() for r in caplog.records)
+
+
 # --- 3. Idempotence + no-op gates ---
 
 def test_engage_idempotent_double_engage():
