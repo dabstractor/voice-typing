@@ -386,6 +386,10 @@ Safety rails:
   last shown, a journal warning (and, if notifications are on, a brief toast) says
   `filtered hallucination — not typed; keep dictating`, and live typing resumes with
   your next words.
+- **Control characters never reach the keyboard.** Independently of the blocklist, every typed
+  text is stripped of control and bidi characters (C0/C1 controls, zero-width space, bidi
+  overrides) before it reaches the typing backend, and `voicectl vocab add` rejects such
+  characters in terms and heard spellings.
 - **Your keystrokes win.** Any real keypress while dictation is armed HALTS dictation
   entirely by default (`cancel.keypress_action = "disarm"`, Rev 3): the mic disarms
   immediately — no late keystrokes, no typing over your cursor; re-arm with your hotkey
@@ -615,7 +619,7 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `output.append_space` | `true` | append one trailing space after each commit. |
 | `output.streaming` | `true` | type stabilized partials live + revise in place as the utterance grows. `false` = append-only finals (rollback hatch to the pre-Rev-2 typing behavior). |
 | `output.stream_chunks` | `"char"` | Live-stream flush granularity, ONLY while `output.streaming = true`: `"char"` types each stabilized partial's delta letter-by-letter; `"word"` holds the delta until the next non-word character and then types the whole word-chunk at once (steadier reading, slightly later text). Any other value is rejected at config load with `ValueError` (`[output] stream_chunks must be "char" or "word"`). Ignored when `streaming = false`. |
-| `asr.graceful_stop` | `false` | stop = IMMEDIATE disarm (mic off now; the racing final is dropped, the tail stays typed as-is). `true` = the old drain: wait up to ~5 s for the in-flight final to land before disarming (opt-in, Rev 3: "all the way, no exceptions"). |
+| `asr.graceful_stop` | `false` | stop = IMMEDIATE disarm (mic off now; the racing final is dropped, the tail stays typed as-is). `true` = the old drain: wait up to ~5 s for the in-flight final to land before disarming (opt-in, Rev 3: "all the way, no exceptions"). The older `[output].graceful_stop` placement is accepted as a deprecated alias (applied, one `DeprecationWarning`). |
 | `output.delivery` | `"stream-edit"` | RETIRED — any other value (`"bulk-text"`, the Rev-4 lab experiment) is rejected at config load with a migration `ValueError`; the daemon refuses to start until the key is removed. See [Bulk text delivery](#bulk-text-delivery-retired-lab-archive). |
 | `cancel.on_backspace` | `true` | enable the physical-Backspace cancel gesture while a fragment is pending (the fragment is erased and the utterance's audio dropped; see [Backspace-cancel](#backspace-cancel-erase-the-in-flight-fragment)). |
 | `cancel.keypress_action` | `"disarm"` | what a real (non-modifier) keypress while armed does: `"disarm"` = HALT dictation entirely (Rev 3 default — mic off, no late keystrokes; re-arm with the hotkey); `"freeze"` = the legacy per-utterance freeze (the pending fragment stops revising; typing resumes at the boundary). |
@@ -642,7 +646,9 @@ constants in `voice_typing/daemon.py` (the `_FIXED_KWARGS` dict).
 
 To change VAD sensitivity, edit `daemon.py` and restart the daemon. Do **not** add
 these names to `config.toml`. The config loader (`config.py`) rejects unknown keys —
-and unknown top-level tables — with `TypeError`, so a stray key *or a mistyped section
+and unknown top-level tables — with a `ValueError` naming the table and the key(s)
+(`[asr] unknown key(s) graceful_stopp (known: …)`), and the daemon logs that one line
+(`failed to load config: …`) — so a stray key *or a mistyped section
 name* makes the daemon fail to load and systemd's `Restart=on-failure` loops it
 forever. A value of the **wrong type** is rejected the same way: `auto_stop_idle_seconds = "thirty"` (a string where a number is expected)
 or `device = 123` (a number where a string is expected) raises `TypeError` at load
