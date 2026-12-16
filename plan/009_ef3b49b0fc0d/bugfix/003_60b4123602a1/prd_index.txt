@@ -1,0 +1,18 @@
+h1.0 Bug Fix Requirements
+ h2.0 Overview
+ h2.1 Critical Issues (Must Fix)
+ h2.2 Major Issues (Should Fix)
+  h3.0 Issue 1: The "auto" focus router contradicts the PRD's output scope (app-specific tmux paste chosen from compositor/tmux focus) and legacy backend="tmux" loads as "auto" instead of "ydotool"
+  h3.1 Issue 2: tmux context seed (focus.tmux_text_before_caret) indexes JOINED capture-pane -J rows with the PHYSICAL cursor row — any wrapped line on screen shifts the cut so the seed includes text after/below the caret (or silently drops the oldest lines)
+  h3.2 Issue 3: Focus router cannot tell two tmux clients / two nvims under ONE terminal process apart (splits, tabs) — voicectl hotkey + backend="auto" pastes into, or starts dictation in, the wrong split's session/editor
+  h3.3 Issue 4: voicectl cancel (the documented evdev-free keybind fallback) always rewinds len(tail) − 1, so it leaves the FIRST character of the cancelled fragment on screen and fuses it onto the next utterance
+  h3.4 Issue 5: PRD §4.11 Personal vocabulary is entirely unimplemented: no voicectl vocab commands, no --instead-of corrections, no profiles, no --vocab session override, no local store, no tests, no README section
+ h2.3 Minor Issues (Nice to Fix)
+  h3.5 Issue 1: Whole-directory hermetic pytest run is red: test_cuda_check imports torch/ctranslate2 in-process, so test_native_editor_harness's 'torch must never load' assertion fails in any full-suite run (order-dependent false failure)
+  h3.6 Issue 2: voicectl hotkey blind-toggles keystrokes into a Neovim that has no client socket when nvim runs outside tmux (bare terminal/GUI, or under a wrapper command) — README promises this is 'an error, never a blind keystroke toggle'
+  h3.7 Issue 3: Normal-mode hotkey silently switches Neovim to Insert and starts dictation, while both READMEs and PRD §4.8.1 D say Start refuses non-Insert mode with no mode change
+  h3.8 Issue 4: voicectl argparse-level usage errors exit 2 — the code the CLI reserves for 'daemon not running'
+ h2.4 Testing Summary
+ h2.5 Recommendations
+---
+para:32 list:2
