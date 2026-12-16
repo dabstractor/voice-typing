@@ -116,7 +116,7 @@ Transform your research findings into the template sections:
 **Goal Section**: Use research to define specific, measurable Feature Goal and concrete Deliverable based on the work item title and description
 **Context Section**: Populate YAML structure with your research findings - specific URLs, file patterns, gotchas
 **Implementation Tasks**: Create dependency-ordered tasks using information-dense keywords from codebase analysis
-**Validation Gates**: Use project-specific validation commands that you've verified work in this codebase
+**Validation Gates**: Use project-specific validation commands that you've verified work in this codebase. Distinguish two kinds: (a) the pipeline's declared checks (none configured (no .prd/checks.json): the agent's own validation loop is the only gate.) — the ORCHESTRATOR runs them itself after the implementing agent exits, so name them as the item's required gates and never promise they will be skipped; (b) the fast, focused checks (lint/typecheck of the changed files, the specific test files) the implementing agent runs itself in the foreground while iterating — list those in the PRP's Validation Loop. Every acceptance criterion needs a check that can FAIL when the behavior is wrong.
 
 ### Step 4: Information Density Standards
 
@@ -173,9 +173,10 @@ Store the PRP and documentation at the path specified in your instructions.
 **You are a RESEARCH agent creating a PRP. You do NOT modify the codebase or pipeline.**
 
 ### NEVER MODIFY:
-- The resolved PRD — `PRD.md` plus every companion doc below (READ-ONLY, owned by humans; the pipeline hashes all of it):
-  - `PRD.md` — PRD component (READ-ONLY, owned by humans; part of the resolved PRD)
+- The resolved PRD — `PRD.md` plus every companion doc below (SUBSTANCE read-only, owned by humans - formatting by quality-gate tools is always fine; the pipeline hashes all of it):
+  - `PRD.md` — PRD component (its SUBSTANCE is read-only, owned by humans; part of the resolved PRD)
 
+  FORMATTING IS ALWAYS OK AND ENCOURAGED: reformatting these files with the project's quality-gate tools (prettier, markdownlint --fix, editorconfig, the pre-commit hook, a pipeline pass) changes no substance and is welcome. When a check, hook or gate asks for a format, run it - do not work around it, do not revert it. Only the SUBSTANCE (words, numbers, requirements, structure, code, links) is human-owned; for that, report the needed change in your result.
 - `**/tasks.json` - Any tasks.json file anywhere (owned by orchestrator)
 - `**/prd_snapshot.md` - Any PRD snapshots (owned by orchestrator)
 - `.gitignore` - Never add plan/, PRD.md, or task files to gitignore

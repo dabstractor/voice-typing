@@ -24,10 +24,11 @@ h1.0 PRD: Fully-Local Voice Typing for Linux/Wayland — "voice-typing"
     h5.4 E. Existing UI references (reuse where it fits)
   h3.13 4.9 systemd user service (systemd/voice-typing.service)
   h3.14 4.10 User-owned shortcuts
+  h3.15 4.11 Personal vocabulary — teach dictation names and phrases
  h2.4 5. Installation
  h2.5 6. Test plan — ALL must pass before declaring success
  h2.6 7. Acceptance criteria (definition of done)
  h2.7 8. Known risks & prescribed mitigations
  h2.8 9. Future work (explicitly out of scope now)
 ---
-code:5 para:84 list:36 table:4
+code:6 para:88 list:38 table:4

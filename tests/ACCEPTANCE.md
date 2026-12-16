@@ -44,7 +44,7 @@ and spuriously fail the "no finals" assertion).
 | 12 | **Cancel fallback:** with evdev unavailable, `voicectl cancel` performs the same rewind over the socket (T8e) and the daemon logs the listener failure once at arm | **PASS with 3 NEW daemon-level reds named in Evidence** (core cancel claims all green) | Same rewind over the socket: `tests/test_streaming.py::test_e_cancel` (cancel performs the identical rewind — `press_backspace(len(tail)−1)`, buffered audio dropped, `listening` stays on, a second cancel is a no-op) + socket surface `test_dispatch_cancel_routes_to_daemon_cancel_and_returns_shape` (`tests/test_control_socket.py:326`, green). Evdev-unavailable fallback: `voicectl cancel` armed no-op smoke — **REGENERATED shell evidence** (`[PASS] T7 cancel smoke` line + evidence block below; recorded run). Listener failure logged once at arm: `test_zero_keyboard_warning_fires_once_at_first_arm` (`tests/test_key_listener.py:459`, green). Re-said sentence after a cancel streams live (BUG-002): `test_cancel_then_next_utterance_streams_live_daemon_level` + `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel` (tests/test_daemon.py, mocked **LIVE** — they drive `daemon.cancel()`, the same path `voicectl cancel` routes to). Cancel-then-stop disarms immediately — no ~5 s drain (BUG-007): `test_stop_after_cancel_disarms_immediately` + `test_next_utterance_after_cancel_rearms_final_pending` (tests/test_daemon.py); re-measured 2026-11-23 @ `8778fb2`: `timeout 300 uv run pytest tests/test_daemon.py -q -k "cancel_then_next_utterance or cancel_suppression_drops or stop_after_cancel or next_utterance_after_cancel"` → **3 passed / 1 failed** — the 1 is `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel`, the NEW eager-separator-shaped red named in row 11. **D3 regression coverage (names verified at HEAD, re-measured)** — D3.2 auto-repeat compensation: `test_autorepeat_ignored` + `test_repeated_backspace_presses_route_one_cancel_each` (`tests/test_key_listener.py`, green); D3.3 suppression-window latch bound (the 4× incident sequence → drop-cap force-close + sentinel self-heal): `test_cancel_suppression_drop_cap_force_closes_window_and_processes_final`, `test_arm_clears_stale_cancel_suppression`, `test_fresh_arm_clears_suppress_since`, `test_cancel_suppression_repress_restamp_does_not_reset_drop_counter`, `test_cancel_suppression_drop_counter_resets_on_sentinel_close` (green); one re-run command: `timeout 300 uv run pytest tests/test_daemon.py tests/test_key_listener.py -q -k "autorepeat or suppression or sentinel or repeated_backspace" --tb=no` → **7 passed / 3 failed**; the 3 reds are **NEW failures, not in G1's table** (same eager-separator shape — the post-close/self-heal commit types the glued-separator payload instead of the eager standalone `' '` op), named + escalated, never reclassified: `test_cancel_suppression_drops_racing_final_and_clears_on_sentinel` (row 11's NEW red) + `test_lost_sentinel_self_heals_after_timeout` (the self-heal itself fired — `suppression window open >5.0s … closing the window and processing this final` WARNING logged — the typed-list assert carries the separator expectation) + `test_sentinel_consume_clears_suppress_since` (same shape). Core claims re-verified unchanged: socket rewind identical (`tests/test_streaming.py::test_e_cancel` green), second cancel a no-op (green), listener failure logged once at arm (`test_zero_keyboard_warning_fires_once_at_first_arm`, `tests/test_key_listener.py:459` — whole file green in the 2026-11-23 re-run: key_listener + control_socket = **64 passed**). |
 | D1 | **Media ducking (§4.2quinquies — NOT a §7 row):** music playing → arm → pauses ≤~1 s and resumes at stop; `duck_mode="volume"` ducks to `duck_volume_pct` and restores exactly; user media/volume changes mid-dictation never overridden; `duck_mode="off"` byte-identical to pre-D1; flipped default engages with no `[audio]` key | **PASS** | Scripted-LIVE 2026-11-23 (HEAD `b9da1eb` at recording): `timeout 900 bash tests/d1_duck_evidence.sh` → exit 0, **12/12 scenario checks** — the five §4.2quinquies acceptance rows mapped to scripted checks incl. **107 ms** MPRIS pause after arm-return (resume at stop, also 107 ms) and the exact 40%→15%→40% volume cycle; sovereignty ×4 (user-resume honored, user-paused stays paused, mid-arm 60% kept); `off` = zero `ducking:` journal lines; default engages with `[audio]` omitted (post-flip default `mpris`). Evidence: `tests/D1_DUCK_EVIDENCE.md` (journal-line excerpts verbatim; re-runnable command above). Unit: mocked-backend `tests/test_ducking.py` + `test_ducking_mpris.py` + `test_ducking_volume.py` + `test_ducking_async.py` = **69 passed** (17.6s, re-measured @ `8778fb2`). |
 | 13 | **Bulk text (§4.2sexies):** with `delivery="bulk-text"` every recognition update is visible in the focused field with no character-typing fallback; corrections replace verified owned text in one visible edit; unchanged results emit zero edits; any takeover/refusal/unknown stops delivery without retries or post-stop writes; `voicectl session [--copy]` recovers the last nonempty session; graduation to default requires G3+G6 — until then opt-in with claims reported unverified | **PASS-as-specified: shipped OPT-IN, claims reported UNVERIFIED** (G6: STAY OPT-IN) | Mode live behind `output.delivery="bulk-text"` (default `"stream-edit"` unchanged — the G6 consequence executed). Evidence (recorded lab registers, read-only): G2 controller gate **13/13** fake-target traces (`plan/008_a47116bb2b79/architecture/g2_gate_record.md`); G3 field matrix with honest rows — GTK-class full, pi-prompt **not verified** (visibility instrumentation absent; `passed:true` still counts unverified per R.2), browser insert-only (correction **REFUSED** by the ownership guard), `edit-count-law` **FAILED** ("warm-up overcount") (`g3_field_matrix.md`, `pi_row_verdicts.jsonl` 24 rows, `editor_browser_row_verdicts.jsonl` 17 rows); G4 clipboard gate L1 unprovable → refuse, L2–L6 verified (`g4_clipboard_verdicts.jsonl`); G5 timing BOTH routes failing — im-gtk backlog sustained (20 inserts / 0 corrections < 100 floor), pi-ghostty speech→visible 12.6 s median (`tests/G5_TIMING_EVIDENCE.md`); **`G6 DECISION: STAY OPT-IN (unmet: A-g3-matrix, B-integrity, C-g5-timing, D-sessions)`** — 0 of ≥3 operator writing sessions (`tests/G6_WRITING_SESSIONS.md`; decision line verbatim from `tests/G6_GRADUATION.md`); re-derive: `timeout 60 .venv/bin/python tests/g6_assessment.py`. `voicectl session [--copy]`: unit-tested (`tests/test_voicectl.py` session block), prints the recovered text exactly (no added newline), exit 1 when no completed session exists, `--copy` stages the Wayland clipboard + prints `copied N chars` and is a usage error (64) with any non-session command. |
-| 14 | **Editor integrations (§4.8.1):** T10a–c must pass and T10d results reported before claiming completion — T10a priming/compatibility, T10b native v1 lifecycle/recovery on the control socket, T10c real-editor qualification, T10d operator opt-in checklist | **PARTIAL — T10a/b PASS (automated, hermetic); T10c PASS for Pi + stock Pi-Bolt (P1.M2.T3.S2, isolated PTYs); T10c Neovim pending (S3); T10d pending (S4)** | T10a **311/311** + T10b **167/167** + generic-migration **125/127** + daemon CPU baseline **271 passed / 20 failed** with the FAILED-name set **identical** to the `tests/G1_BASELINE.md` CPU addendum inventory (zero NEW, zero GONE, zero skips) — all **LIVE** 2026-11-28 @ HEAD `8ab3fb3` under AGENTS.md dual timeouts (inner GNU `timeout` + bounded capture). Commands, FAILED-name classifications and the unresolved list: the `## T10a/b + generic regression gate (P1.M2.T3.S1, 2026-11-28 @ HEAD 8ab3fb3)` section below. T10c (real editors in PTYs) for Pi + stock Pi-Bolt is **PASS** — P1.M2.T3.S2, isolated PTYs, 8/8 scenarios per binary, blockers none (the `## T10c — Pi + stock Pi-Bolt (P1.M2.T3.S2, 2026-11-28 @ HEAD 48e339f)` section below); T10c Neovim remains P1.M2.T3.S3 (pending) and T10d (operator checklist) is P1.M2.T3.S4 — deliberately NOT run here (no desktop, editor, device, service, or model touched; hermeticity tripwires in the T10b suites all green). Generic-migration caveat: 2 `test_systemd_unit.py` reds named + classified in the section below (stale landed test needles vs install.sh's correct 8-command usage line; product surface correct, escalated to the owning task — never edited to green here). |
+| 14 | **Editor integrations (§4.8.1):** T10a–c must pass and T10d results reported before claiming completion — T10a priming/compatibility, T10b native v1 lifecycle/recovery on the control socket, T10c real-editor qualification, T10d operator opt-in checklist | **PARTIAL — T10a/b PASS (automated, hermetic); T10c PASS for Pi + stock Pi-Bolt (P1.M2.T3.S2, isolated PTYs); T10c Neovim PASS (P1.M2.T3.S3, isolated PTYs, 9/9 scenarios; named undo-granularity deviation OBS-2); T10d pending (S4)** | T10a **311/311** + T10b **167/167** + generic-migration **125/127** + daemon CPU baseline **271 passed / 20 failed** with the FAILED-name set **identical** to the `tests/G1_BASELINE.md` CPU addendum inventory (zero NEW, zero GONE, zero skips) — all **LIVE** 2026-11-28 @ HEAD `8ab3fb3` under AGENTS.md dual timeouts (inner GNU `timeout` + bounded capture). Commands, FAILED-name classifications and the unresolved list: the `## T10a/b + generic regression gate (P1.M2.T3.S1, 2026-11-28 @ HEAD 8ab3fb3)` section below. T10c (real editors in PTYs) for Pi + stock Pi-Bolt is **PASS** — P1.M2.T3.S2, isolated PTYs, 8/8 scenarios per binary, blockers none (the `## T10c — Pi + stock Pi-Bolt (P1.M2.T3.S2, 2026-11-28 @ HEAD 48e339f)` section below); T10c Neovim is P1.M2.T3.S3 — **PASS** (9/9 isolated-PTY scenarios on nvim v0.12.6; named deviation OBS-2 recorded in the `## T10c — Neovim` section below) and T10d (operator checklist) is P1.M2.T3.S4 — deliberately NOT run here (no desktop, editor, device, service, or model touched; hermeticity tripwires in the T10b suites all green). Generic-migration caveat: 2 `test_systemd_unit.py` reds named + classified in the section below (stale landed test needles vs install.sh's correct 8-command usage line; product surface correct, escalated to the owning task — never edited to green here). |
 
 ### Evidence block — criteria 5, 6, 8, 9, 10 (verbatim from a passing `./tests/test_idle_and_gpu.sh`)
 
@@ -466,3 +466,72 @@ re-derivable by re-running the commands above. Scratch teardown verified (`/tmp`
 `vt-t10c.*`; no leftover children; the user's `~/.pi` untouched; the production unit was
 never started or stopped).
 
+
+## T10c — Neovim (P1.M2.T3.S3, 2026-12-16 @ HEAD `8b47d66`)
+
+**Scope.** PRD §6 T10c for the Neovim adapter: the SHIPPED `integrations/neovim/lua/voice_typing`
+plugin wired end-to-end (real guard + client + actions + splice + statusline over the real pipe) in
+a real `/usr/bin/nvim` Insert session over a real PTY, against the scripted fake native-v1 daemon
+(`tests/pi_t10c_fake_daemon.mjs`, the S2 peer). No live service, no model, no mic, no clipboard, no
+evdev, no desktop tool — hermeticity tripwires (private `PATH` bin dir: an `nvim` symlink + 7
+recording shims) all empty. The whisper.nvim reference checkout is asserted ABSENT structurally
+(runtimepath/packpath/`package.loaded`), never renamed or deleted.
+
+**Binary + provenance.** `/usr/bin/nvim` (`readlink -f` → `/usr/bin/nvim`); `NVIM v0.12.6`,
+Build type `RelWithDebInfo`, LuaJIT `2.1.1795119671`. In-session `nvim.version()` agrees (0.12.6).
+
+**Commands (verbatim; AGENTS.md dual timeouts — inner GNU `timeout` + bounded `bash` tool timeout):**
+
+```sh
+# Level 1 — always-on static scan (§4.8.1 E) + the existing hermetic gate
+timeout 120 .venv/bin/python -m pytest tests/test_neovim_adapter_limits.py -q   # 21 passed
+timeout 150 integrations/neovim/tests/run.sh                                     # run.sh: ALL GREEN
+
+# Level 2 — the T10c matrix on the identified binary (bounded, isolated scratch)
+W=$(mktemp -d /tmp/t10c-nvim.XXXXXX); trap 'rm -rf "$W"' EXIT
+timeout 300 env NVIM_T10C=1 .venv/bin/python tests/nvim_t10c_pty.py --bin /usr/bin/nvim --json "$W/nvim.json"
+```
+
+**Result: 9/9 scenarios PASS** (0 fail, 0 blocked). Per-scenario (status + one-line evidence):
+
+| # | scenario | status | evidence |
+|---|---|---|---|
+| 1 | version_provenance | PASS | NVIM v0.12.6 @ /usr/bin/nvim; in-session 0.12.6 |
+| 2 | reference_absent_isolation | PASS | runtimepath/packpath free of whisper.nvim; `package.loaded.whisper` nil; `require('whisper')` fails; swapfile=0 undofile=0 clipboard='' |
+| 3 | no_default_bindings | PASS | after `setup{}` (no mappings): exactly 8 `<Plug>VoiceTyping*` lhs (n+i); no `<C-g>`; `:VoiceTyping` exists |
+| 4 | unsaved_target_start_stop_cancel | PASS | `<M-d>` Start → listening (mode i, statusline 'vt 🎤 Listening', context 20B); `<M-s>` stop → ended{stopped}; re-arm → `<M-x>` cancel → ended{cancelled} |
+| 5 | two_finals_individually_undoable_next_to_user_edits | PASS (see OBS-2) | final1 'alpha ' applied (caret 26); Unicode final 'wörld 😀' applied (byte caret 41); undo peels one block per `u`; interleaved edit revoked the session (OBS-2 below) |
+| 6 | sticky_invalidation_move_edit_window | PASS | caret-move / edit-and-return / window-switch (`<C-o><C-w>w`) each → lost→ended{target_lost}, ghost dropped, one warning, no re-pin |
+| 7 | target_and_window_isolation | PASS | second window byte-identical (text + cursor); sentinel file untouched on disk; finals landed only in the draft window |
+| 8 | no_fallback_tripwire | PASS | no-daemon Start: loss_line(connect:ENOENT); buffer byte-stable; tripwire empty (OBS-1 below) |
+| 9 | no_user_state_written | PASS | draft bytes+mtime unchanged; isolated HOME empty; no swap/backup/undo/shada; tripwire empty; no surviving child |
+
+**Static scan (§4.8.1 E) + existing gate.** `tests/test_neovim_adapter_limits.py` → **21 passed**
+(no forbidden subprocess/download token in `lua/voice_typing/*.lua`; timers confined to
+client.lua/transport.lua; buffer writes confined to splice.lua; no default bindings; attribution
+headers + `THIRD_PARTY_NOTICES.md` intact). `integrations/neovim/tests/run.sh` → **ALL GREEN**
+(Levels 1, 2b–2g, 3 — no existing gate regressed).
+
+**Hermeticity / no-write proof.** `ls /tmp | grep -cE 'vt-nvimc\.'` → 0 (scratch removed); no
+leftover `t10c_wired|pi_t10c_fake_daemon` children; user `~/.config/nvim` never written; the
+production `voice-typing` unit never started/stopped; `git status --short` scoped to the 3 new test
+files + these 2 doc edits (+ pipeline-owned plan/ entries). Logs carry context LENGTH only.
+
+**Named observations / blockers (recorded, never fixed here — CRITICAL #11):**
+- **OBS-1 (silent connect loss).** A Start with NO daemon bound produces a visible `loss_line`
+  (connect:ENOENT) but renders NO `vim.notify` warning — the zero-offer connect loss is silent in
+  the shipped adapter. The visible signal is the loss line. (Adapter surface; owner P1.M2.T2.)
+- **OBS-2 (undo-granularity deviation — named for P1.M2.T2.S3).** The PRP success criterion "the
+  user's interleaved edit is its own undo step" does NOT hold on nvim v0.12.6: a user edit typed
+  AFTER a splice JOINs that splice's undo block (the `undolevels` boundary isolates each splice from
+  what PRECEDES it, but nothing isolates subsequent user input), and the sticky guard makes
+  interleaved typing always land at the splice caret — so an interleaved final is peeled together
+  with the following user edit in ONE `u`. Reproduced independently with a throwaway PTY probe
+  (`abefcd` → one `u` → `ab`). Each final IS still one undo block relative to a preceding final /
+  the pre-splice user block (u1 strips final2 alone; u3 strips the pre-splice block). NOT fixed
+  here; named for the splice undo-law owner (P1.M2.T2.S3) to adjudicate (e.g. a trailing
+  `undolevels` boundary after `set_text`) — never silenced.
+
+**Reproduction.** The three commands above re-derive the whole record; the verdict JSON (`--json`)
+carries per-scenario status + evidence strings. Scratch is RAM-backed (`/tmp` tmpfs) and torn down
+on every exit (atexit + trap).

@@ -32,7 +32,9 @@ and UI on the interfaces documented here.
 
 ## Compatibility & prerequisites
 
-- **Neovim ≥ 0.12** — verified live on **nvim v0.12.6** (LuaJIT 2.1). The tree is a
+- **Neovim ≥ 0.12** — verified live on **nvim v0.12.6** (LuaJIT 2.1). **T10c (isolated PTY, real
+  Insert): 9/9 scenarios PASS on NVIM v0.12.6 — see `tests/ACCEPTANCE.md` (`## T10c — Neovim`).**
+  The tree is a
   standard runtimepath plugin root (`lua/`, `plugin/`, `doc/`): install it with any plugin
   manager (see "Install" above) or drop it on your `runtimepath` yourself.
 - **The voice-typing daemon must be running** and listening on its owner-only control
@@ -131,6 +133,15 @@ timeout 120 integrations/neovim/tests/run.sh
   non-reading peer.
 
 Run under `timeout` (AGENTS.md two-timeout rule). The Lua side never modifies the fixture.
+
+Two T10c entry points live outside this hermetic gate:
+
+```sh
+# §4.8.1 E static scan — always on, no nvim spawn (part of the repo pytest run)
+timeout 120 .venv/bin/python -m pytest tests/test_neovim_adapter_limits.py -q
+# T10c qualification matrix — opt-in, isolated real-nvim PTYs (env-gated NVIM_T10C=1)
+timeout 300 env NVIM_T10C=1 .venv/bin/python tests/nvim_t10c_pty.py --bin /usr/bin/nvim
+```
 
 ### Production-stack PTY journey (P1.M3.T1.S2 — real Neovim, production daemon)
 
@@ -331,7 +342,10 @@ two splices landed byte-exactly (carets 14→18→22, mode stayed `i`), then `u`
 exactly `"two "`, `u` exactly `"one "`, and the third `u` removed the user block as
 one change. The proof runs via `tests/pty_undo_probe.py` (real PTY keystrokes —
 `nvim_input`/headless `feedkeys` do NOT produce an honest Insert session); T10c
-(P1.M2.T3.S3) re-proves it against the fully wired plugin.
+(P1.M2.T3.S3) re-proved it against the fully wired plugin over a real PTY (9/9 scenarios —
+`tests/ACCEPTANCE.md`), with one recorded deviation (OBS-2): a user edit typed AFTER a splice
+joins that splice's undo block on nvim v0.12.6, so an interleaved final is not a standalone undo
+step (named for P1.M2.T2.S3).
 
 **Recovery uncertainty (PRD §4.8.1 C).** Any mismatch, exception, re-pin failure, or
 ack refusal is UNCERTAINTY: ONE concise warning, `revoke(...)` — never a retry, never
@@ -532,6 +546,7 @@ form renders the label and that the highlight groups resolve.
 - [x] Transcript (seed/partial/final text) never appears in status (`on_offer`
       deliberately absent); proven by the scripted-session spy.
 - [x] Label proven inside the real statusline engine (`nvim_eval_statusline`) in a
-      real nvim session — live-Insert proof is T10c's (P1.M2.T3.S3).
+      real nvim session — live-Insert proof DONE (T10c, P1.M2.T3.S3: 9/9 isolated-PTY
+      scenarios on nvim v0.12.6 — `tests/ACCEPTANCE.md` `## T10c — Neovim`).
 - [x] Attribution headers on both modules; `THIRD_PARTY_NOTICES.md` carries the
       verbatim MIT text; nothing outside `integrations/neovim/` was touched.

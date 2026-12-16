@@ -181,3 +181,58 @@ grep -nE ':write|:update|setline|bufload|nvim_command\("startinsert' integration
 
 ## Confidence Score
 **9/10** — every consumed seam is landed and listed by line, the design (state model, setup semantics, Insert-safety rule, Stop-vs-Cancel) is spelled out, the hazard is documented in-repo, the Pi adapter provides a 1:1 precedent (mappings/indicator/notices), and the test matrix enumerates each contract. Residual risk: S2/S3 seam drift — covered by Task 0's explicit stop-and-report check.
+
+---
+
+## Supervisor Amendments
+
+### 2026-12-16 — re-anchored on HEAD (stale PRP; P1.M2.T2.S4 supervisor round 1)
+
+**Reason.** This PRP was written on 2026-11-28 against a tree with no `actions.lua`. The same day,
+the BUG-004 fix run landed the same surface as P1.M3.T2.S1/S2 (`b47a923`, `288a649`); S5
+(`8545950`) landed `THIRD_PARTY_NOTICES.md` + the README UI sections and `232309f` reconciled the
+README. Every file in "Desired Codebase tree" now EXISTS at HEAD and the Level 1–2 gate is green.
+The PRD-mandated scope, requirements and DOCS bullets above are UNCHANGED; only the strategy
+(create → verify + close gaps additively), the surface names and one factual error change.
+
+**Surface map (landed form ⇒ PRP form).** Treat the landed form as satisfying the criterion:
+- `setup(opts)` lives on `init.lua` (`require("voice_typing").setup{}`), NOT on `actions.lua`.
+  `actions.lua` is the controller (`new(deps)` → `start/stop/cancel/state/lost/close`); it
+  deliberately binds nothing and defines no `setup` — do NOT add one.
+- Commands: ONE `:VoiceTyping start|stop|cancel` command (one required arg) replaces the four
+  `:VoiceTypingStart/Stop/Cancel/State` commands; `state()` is the Lua API (`vt.state()`).
+- `<Plug>`: `<Plug>VoiceTyping{Start,Stop,Cancel,Toggle}` each defined in "n" AND "i" — a
+  superset of the PRP's three normal-mode plugs. Insert-safe Lua callbacks (Critical #2 holds).
+- `recover_hint()` is the `RECOVER_HINT` / `LOSS_RECOVER_NOTICE` text in `actions.lua`: the WARN
+  names `voicectl recover <session_id>` only when the daemon's `ended` frame says `recoverable`
+  (P1.M1.T4.S1) — the correct, landed form of (d).
+
+**Correction to Success Definition (c) — Cancel.** The PRD section that governs this adapter is
+§4.8.1 (native v1 protocol): "Cancel (drop pending audio, **end dictation**, leave completed
+edits alone)"; its protocol table: "`cancel` invalidates and aborts". "Keep listening" is the
+legacy §4.2quater *bulk-typing* Backspace-cancel and does not apply here. The landed semantics
+(detach the guard FIRST, then `client:cancel()` exactly once; delivery dead from that instant;
+nothing splices after) are CORRECT. Expected: `cancel()` → `client cancel` → session ends;
+`stop()` → `client:stop()`, guard stays pinned so the drain offer still splices + ACKs, then idle.
+Stop ≠ Cancel holds. Do NOT change this.
+
+**What this attempt must do.**
+1. VERIFY (a)–(e), every DOCS bullet and the Final Validation Checklist against HEAD; put a
+   criterion → evidence table (file:line / test case name) in the final report.
+2. CLOSE REAL GAPS ADDITIVELY — only new files under `integrations/neovim/`, new lines in
+   `README.md`, a new line in `tests/run.sh`. Known candidates: (i) the README has no explicit
+   "Uninstall" sentence (`vt.teardown()` is only described inline) — add 1–3 lines; (ii) nothing
+   PINS the S4 charter at HEAD: add a small NEW tripwire test (e.g. `tests/s4_charter_test.lua`,
+   wired as a new `run.sh` level) asserting `setup{}` ⇒ 0 user keymaps + 4 `<Plug>` × {n,i} +
+   `:VoiceTyping` present; `setup{mappings=…}` binds exactly the supplied entries; a source
+   tripwire (no `:write|:update|bufload|startinsert|wincmd` in `actions.lua`/`init.lua`/
+   `toggle.lua`); README + `THIRD_PARTY_NOTICES.md` contain each DOCS bullet. Skip anything the
+   audit shows is already pinned.
+3. Do NOT edit `actions.lua`, `init.lua`, `toggle.lua`, `splice.lua`, `client.lua` or any
+   `voice_typing/*` / `integrations/pi/*` file; do NOT rename the command into four commands;
+   do NOT change Cancel semantics. Report `result: success` once run.sh is green.
+
+**Validation changes.** Level 3 becomes (verified green by the supervisor on HEAD):
+`timeout 60 nvim --clean --headless -u NONE -i NONE -n -c 'set rtp+=integrations/neovim' -c 'lua local vt=require("voice_typing"); vt.setup{}; local n,i,other=0,0,0; for _,m in pairs(vim.api.nvim_get_keymap("n")) do if m.lhs:match("^<Plug>VoiceTyping") then n=n+1 elseif m.lhs:match("VoiceTyping") then other=other+1 end end; for _,m in pairs(vim.api.nvim_get_keymap("i")) do if m.lhs:match("^<Plug>VoiceTyping") then i=i+1 elseif m.lhs:match("VoiceTyping") then other=other+1 end end; assert(n==4 and i==4 and other==0,"keymaps"); assert(vim.api.nvim_get_commands({}).VoiceTyping,"command"); assert(vt.state().phase=="idle","phase"); print("OK: no default bindings; plugs present")' -c 'qa!'`
+Level 4 `git status --short`: the orchestrator-owned `plan/009_*` entries are not yours; everything
+else must be the new/extended files above.
