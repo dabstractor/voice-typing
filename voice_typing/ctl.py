@@ -747,17 +747,17 @@ def parse_argv(parser: argparse.ArgumentParser, argv: list[str] | None
                ) -> argparse.Namespace | None:
     """parse_args that maps ARGPARSE's own usage errors to exit 64 (BUG-009 / PRD §4.8).
 
-    argparse prints its usage + "error: …" to stderr and raises SystemExit(2) for an unknown
-    option or an extra positional — the code voicectl reserves EXCLUSIVELY for daemon-not-
-    running. Catch it: code 2 → print the usage + a fixed line and return None (the caller
-    returns _EX_USAGE). Any other code propagates unchanged — --help's SystemExit(0) must keep
+    argparse has ALREADY written its usage + "error: …" to stderr before raising
+    SystemExit(2) for an unknown option or an extra positional — the code voicectl reserves
+    EXCLUSIVELY for daemon-not-running. So on code 2 we add ONLY the fixed exit-64 line and
+    return None (the caller returns _EX_USAGE); re-printing the usage here was BUG-004's
+    doubled block. Any other code propagates unchanged — --help's SystemExit(0) must keep
     exiting 0. The vocab sub-parser (P1.M4.T2.S1) reuses this for its own argparse errors.
     """
     try:
         return parser.parse_args(argv)
     except SystemExit as e:
         if e.code == 2:
-            print(parser.format_usage(), end="", file=sys.stderr)
             print("voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)",
                   file=sys.stderr)
             return None

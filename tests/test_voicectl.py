@@ -1594,3 +1594,74 @@ def test_commands_tuple_unchanged_chooser_shape():
     assert len(ctl._COMMANDS) == 13 and "vocab" not in ctl._COMMANDS
     assert ctl._CHOOSER == (*ctl._COMMANDS, "vocab")
     assert len(ctl._CHOOSER) == 14 and ctl._CHOOSER[-1] == "vocab"
+
+
+# ===========================================================================
+# BUG-004 (P1.M2.T3.S1): argparse-level usage errors print the usage block
+# EXACTLY ONCE. argparse's own error() already writes `usage: …` + `voicectl:
+# error: …` to stderr before raising SystemExit(2); parse_argv must NOT re-print
+# the usage (it used to call parser.format_usage() — the doubled block read like
+# two failures). The fixed exit-64 line stays byte-identical (pinned in the
+# BUG-009 section above) and lands LAST. Top-level AND vocab sub-parser share
+# parse_argv, so both paths are covered. Line-START counting, never substring:
+# the kept fixed line contains the words "usage error" (CRITICAL #1). The
+# --help -> SystemExit(0) seam is already pinned by test_help_still_exits_zero.
+# ===========================================================================
+
+def _usage_lines(text: str) -> list[str]:
+    """Line-starts of the usage block — robust against the kept 'usage error' line."""
+    return [ln for ln in text.splitlines() if ln.startswith("usage:")]
+
+
+def _assert_usage_printed_once(err: str) -> None:
+    """BUG-004's full shape on one captured stderr: exactly ONE 'usage:' line-start,
+    exactly ONE argparse error line, ordering usage -> error -> fixed line, and the
+    fixed exit-64 line LAST."""
+    assert len(_usage_lines(err)) == 1  # argparse's own block, printed exactly once
+    lines = err.rstrip().splitlines()
+    usage_idx = next(i for i, ln in enumerate(lines) if ln.startswith("usage:"))
+    # argparse's error line is "<prog>: error: …" — prog is 'voicectl' at the top
+    # level and 'voicectl vocab' on the sub-parser path, so match the ': error:'
+    # seam (the kept fixed line contains "usage error" but never ": error:").
+    error_idxs = [i for i, ln in enumerate(lines) if ": error:" in ln]
+    assert len(error_idxs) == 1  # exactly one argparse error line
+    error_idx = error_idxs[0]
+    assert usage_idx < error_idx  # argparse writes usage first, then its error line
+    assert error_idx < len(lines) - 1  # the error line precedes the fixed line
+    assert lines[-1].startswith("voicectl: usage error (exit 64")  # fixed line is LAST
+
+
+def test_argparse_usage_printed_once_unknown_option(monkeypatch, capsys):
+    """`status --bogus`: one usage block + one error line + the fixed exit-64 line (BUG-004)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["status", "--bogus"]) == 64
+    err = capsys.readouterr()
+    _assert_usage_printed_once(err.err)
+    assert err.out == ""
+
+
+def test_argparse_usage_printed_once_extra_positional(monkeypatch, capsys):
+    """`start extra1 extra2` (the parser takes exactly cmd + id): one usage block (BUG-004)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["start", "extra1", "extra2"]) == 64
+    err = capsys.readouterr()
+    _assert_usage_printed_once(err.err)
+    assert err.out == ""
+
+
+def test_vocab_subparser_usage_printed_once_no_subcommand(monkeypatch, capsys):
+    """`vocab` with no verb (the subparsers are required=True): one usage block (BUG-004)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["vocab"]) == 64
+    err = capsys.readouterr()
+    _assert_usage_printed_once(err.err)
+    assert err.out == ""
+
+
+def test_vocab_subparser_usage_printed_once_instead_of_without_term(monkeypatch, capsys):
+    """`vocab add --instead-of X` (term is a required positional): one usage block (BUG-004)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["vocab", "add", "--instead-of", "X"]) == 64
+    err = capsys.readouterr()
+    _assert_usage_printed_once(err.err)
+    assert err.out == ""

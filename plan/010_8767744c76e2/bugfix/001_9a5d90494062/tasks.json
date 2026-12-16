@@ -66,7 +66,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "voicectl error-path UX (vocab list, invalid-command chooser, argparse usage)",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Three Minor fixes in voice_typing/ctl.py's error paths: an unknown `--profile` must not print another profile's listing, the invalid-command chooser must include `vocab`, and argparse usage errors must print the usage block once. All are stderr-only behavior changes with pinned tests to keep green.",
           "tasks": [
             {
@@ -121,14 +121,14 @@
               "type": "Task",
               "id": "P1.M2.T3",
               "title": "Argparse usage errors print the usage block once (BUG-004)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "parse_argv reprints parser.format_usage() after argparse has already written usage + error to stderr. Drop the duplicate, keep the fixed exit-64 line and the 64-vs-2 contract.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T3.S1",
                   "title": "Remove the redundant format_usage() in parse_argv",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py:749-757 `parse_argv` catches argparse's `SystemExit(2)` and prints `parser.format_usage()` again plus the fixed line `voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)`, but argparse has ALREADY written usage + `error:` to stderr, so every argparse-level error shows the usage block twice. `parse_argv` is SHARED by the top-level parser and the vocab sub-parser (`_run_vocab`), so one fix covers `voicectl --bogus`, `voicectl start extra1 extra2`, `voicectl vocab`, `voicectl vocab add --instead-of X`. Pinned tests: tests/test_voicectl.py:1144,1156,1169 (and ~1207) assert the `usage error (exit 64` / `reserved for daemon-not-running` line is on stderr with stdout empty.\n2. INPUT: `parse_argv(parser, argv)`; argparse's documented behavior — `error()` prints usage + message then raises SystemExit(2); `--help` raises SystemExit(0).\n3. LOGIC: Remove the redundant `print(parser.format_usage(), ...)`. Keep the exit-64 line (the 64-vs-2 distinction stays visible), `return None`, the `if e.code == 2` guard and the re-raise for any other code (SystemExit(0) from --help must still exit 0). Update the docstring ('print the usage + a fixed line' -> argparse already printed usage + error; we only add the exit-64 line). Add tests asserting stderr contains exactly ONE 'usage:' line for `--bogus`, an extra positional, and the sub-parser paths `voicectl vocab` and `voicectl vocab add --instead-of X`. MOCKING: XDG_RUNTIME_DIR at a nonexistent dir as the existing usage-error tests do.\n4. OUTPUT: Every argparse-level error prints the usage block once, argparse's error line, then the exit-64 line; rc=64; stdout empty.\n5. DOCS: none — cosmetic stderr change; no help or README text documents the duplicate.",
@@ -161,7 +161,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Reject unknown config keys/tables with a friendly [section] error; one-line daemon log",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/config.py `from_toml._overlay` (~694) does `section_cls(**section)`, so a typo'd key raises a raw `TypeError: OutputConfig.__init__() got an unexpected keyword argument 'graceful_stop'`; unknown top-level tables also raise a raw TypeError (~677-683). daemon.py:6865-6869 catches `Exception`, logs the traceback via `logger.exception('failed to load config; exiting')` and returns 1, so under the shipped unit's Restart=on-failure a one-key typo crash-loops with an unfriendly journal. Pinned tests: tests/test_config.py:138 `test_from_toml_unknown_key_raises`, :341 `test_cancel_unknown_key_raises`, :388/:396/:402 (unknown tables) expect TypeError; the wrong-TYPE tests (:162-171) expect TypeError naming the field and must NOT change.\n2. INPUT: `_overlay(section_cls, table_name)`, `dataclasses.fields(section_cls)` for the known-key list, and the existing friendly typed-error message style (`[asr] post_speech_silence_duration must be ...`).\n3. LOGIC: In `_overlay`, before `section_cls(**section)`, compute the set of section keys minus `{f.name for f in fields(section_cls)}`; if non-empty raise `ValueError` in the friendly format: `[<table>] unknown key(s) a, b (known: ...)`. Give unknown top-level tables the same friendly ValueError (keeping the known-set wording). Wrong-typed values keep raising TypeError exactly as today. Update the `from_toml` docstring (it currently promises 'Unknown keys raise TypeError'). In daemon.py:6865-6869 log a config ValueError/TypeError as ONE `logger.error('failed to load config: %s', exc)` line (no traceback) and keep `logger.exception` for anything else; still return 1. Move the four pinned tests to `pytest.raises(ValueError, match=...)` with the new message; add the PRD repro (`[output] graceful_stop=false` names `[output]` and `graceful_stop` and the known set) and an `[asr] langauge` typo case. MOCKING: none — pure dataclass/TOML tests with tmp_path config files.\n4. OUTPUT: The unknown-key gate in `from_toml` that P1.M3.T1.S2 carves the deprecated alias out of; a friendly one-line daemon boot failure.\n5. DOCS: [Mode A] Update the `from_toml` docstring in voice_typing/config.py. No README change — README documents keys, not error formats (confirm with `grep -n 'unknown key' README.md`).",
