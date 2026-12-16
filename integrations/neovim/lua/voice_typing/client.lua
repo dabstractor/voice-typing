@@ -95,6 +95,7 @@ function Client.new(deps)
   local self = setmetatable({
     _transport_factory = deps.transport_factory,
     _path = deps.path,
+    _vocabulary_profile = deps.vocabulary_profile, -- P1.M4.T5.S1: rides the start frame ONLY when set
     _clock = deps.clock,
     _set_timer = deps.set_timer,
     _clear_timer = deps.clear_timer,
@@ -135,7 +136,8 @@ end
 -- Reserve the native session: connect (id generated FIRST), write the v1 editor-start
 -- (context clamped to MAX_CONTEXT_BYTES code-point-safely), arm ping/lease/start-cap
 -- once the write lands. Returns false (and does nothing) unless idle. NEVER raises:
--- every failure flows through on_loss / on_error (fail closed).
+-- every failure flows through on_loss / on_error (fail closed). A configured
+-- vocabulary_profile rides the frame (P1.M4.T5.S1); a default frame stays byte-identical.
 function Client:start(context_text)
   if self._terminal or self._state ~= "idle" then
     return false -- one session per client lifetime
@@ -535,12 +537,18 @@ end
 function Client:_on_connected(context_text)
   if self._terminal then return end -- the connect raced a close/terminal — already over
   self:_set_state("starting")
-  local line, err = self:_encode_request({
+  local frame = {
     cmd = "editor-start",
     version = P.PROTOCOL_VERSION,
     id = self._id,
     context = P.truncate_utf8(context_text or "", P.MAX_CONTEXT_BYTES),
-  })
+  }
+  -- P1.M4.T5.S1: the adapter's explicit vocabulary profile rides the start frame ONLY when
+  -- configured — a default frame stays byte-identical (an older daemon rejects unknown keys).
+  if type(self._vocabulary_profile) == "string" and self._vocabulary_profile ~= "" then
+    frame.vocabulary_profile = self._vocabulary_profile
+  end
+  local line, err = self:_encode_request(frame)
   if not line then
     self:_revoke("encode:" .. tostring(err or "invalid"))
     return

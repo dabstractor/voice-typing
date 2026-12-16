@@ -18,9 +18,13 @@ import pytest
 from voice_typing import daemon
 from voice_typing.editor_protocol import (
     MAX_FRAME_BYTES,
+    _REQUEST_OPTIONAL,
+    _REQUEST_SPECS,
     FrameError,
     FrameReader,
+    ProtocolError,
     encode_line,
+    validate_request,
 )
 from test_control_socket import _StubDaemon
 
@@ -291,3 +295,53 @@ def test_handle_quit_replies_then_closes():
     assert client.recv(4096) == b""  # reply sent, then the connection closes
     client.close()
     _join(t)
+
+
+# --- codec: editor-start optional `vocabulary_profile` (P1.M4.T5.S1, PRD §4.11) ----------------
+
+_VP_ID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def _start_frame(**extra) -> dict:
+    frame = {"cmd": "editor-start", "version": 1, "id": _VP_ID, "context": "x"}
+    frame.update(extra)
+    return frame
+
+
+def test_editor_start_vocabulary_profile_optional_string():
+    """Absent ⇒ frame validates exactly as before; any string (even "") is returned
+    unchanged; a non-string (3, True, None, list, dict) or a lone surrogate is
+    invalid_request — and the detail NEVER carries the value (privacy law)."""
+    base = _start_frame()
+    assert validate_request(base) is base  # absent ⇒ untouched, no new required key
+    for name in ("linux", "off", "", "default", "rust"):
+        frame = _start_frame(vocabulary_profile=name)
+        assert validate_request(frame) is frame  # returned unchanged, never coerced
+    for bad in (3, True, None, ["linux"], {}, 3.5, b"linux"):
+        with pytest.raises(ProtocolError) as ei:
+            validate_request(_start_frame(vocabulary_profile=bad))
+        assert ei.value.code == "invalid_request"
+        assert "vocabulary_profile" in ei.value.detail
+        assert str(bad) not in ei.value.detail  # never echo the value
+    with pytest.raises(ProtocolError) as ei:  # lone surrogate ⇒ invalid_request
+        validate_request(_start_frame(vocabulary_profile="\ud800"))
+    assert ei.value.code == "invalid_request"
+    assert "\ud800" not in ei.value.detail
+
+
+def test_editor_start_vocabulary_profile_shape_error_precedes_version_and_size():
+    """Layer 1 (shape) keeps precedence: a bad profile type outranks BOTH the
+    version-value check (unsupported_version) and the context-size check (too_large)."""
+    with pytest.raises(ProtocolError) as ei:
+        validate_request(_start_frame(version=2, vocabulary_profile=3))
+    assert ei.value.code == "invalid_request"  # NOT unsupported_version
+    with pytest.raises(ProtocolError) as ei:
+        validate_request(_start_frame(context="x" * 5120, vocabulary_profile=True))
+    assert ei.value.code == "invalid_request"  # NOT too_large
+
+
+def test_request_specs_editor_start_required_set_unchanged():
+    """The closed schema's REQUIRED set is unchanged; the optional field lives apart
+    (mirrors _EVENT_OPTIONAL) — an older daemon's closed view never sees it by default."""
+    assert _REQUEST_SPECS["editor-start"] == {"cmd", "version", "id", "context"}
+    assert _REQUEST_OPTIONAL["editor-start"] == {"vocabulary_profile"}

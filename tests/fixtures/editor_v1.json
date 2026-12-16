@@ -77,6 +77,48 @@
    }
   },
   {
+   "name": "req.start.ok.vocab-profile",
+   "kind": "request",
+   "frame": {
+    "cmd": "editor-start",
+    "version": 1,
+    "id": "123e4567-e89b-42d3-a456-426614174000",
+    "context": "x",
+    "vocabulary_profile": "linux"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "req.start.ok.vocab-off",
+   "kind": "request",
+   "frame": {
+    "cmd": "editor-start",
+    "version": 1,
+    "id": "123e4567-e89b-42d3-a456-426614174000",
+    "context": "",
+    "vocabulary_profile": "off"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "req.start.ok.vocab-empty",
+   "kind": "request",
+   "frame": {
+    "cmd": "editor-start",
+    "version": 1,
+    "id": "123e4567-e89b-42d3-a456-426614174000",
+    "context": "x",
+    "vocabulary_profile": ""
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
    "name": "req.ping.ok.001",
    "kind": "request",
    "frame": {
@@ -375,6 +417,36 @@
     "id": "123e4567-e89b-42d3-a456-426614174000",
     "context": "x",
     "target": "pi"
+   },
+   "expect": {
+    "ok": false,
+    "code": "invalid_request"
+   }
+  },
+  {
+   "name": "req.start.bad.vocab-type",
+   "kind": "request",
+   "frame": {
+    "cmd": "editor-start",
+    "version": 1,
+    "id": "123e4567-e89b-42d3-a456-426614174000",
+    "context": "x",
+    "vocabulary_profile": 3
+   },
+   "expect": {
+    "ok": false,
+    "code": "invalid_request"
+   }
+  },
+  {
+   "name": "req.start.bad.vocab-bool",
+   "kind": "request",
+   "frame": {
+    "cmd": "editor-start",
+    "version": 1,
+    "id": "123e4567-e89b-42d3-a456-426614174000",
+    "context": "x",
+    "vocabulary_profile": true
    },
    "expect": {
     "ok": false,

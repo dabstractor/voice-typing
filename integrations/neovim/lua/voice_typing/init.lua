@@ -112,6 +112,8 @@ end
 --   indicator true (default): the caret badge — ONE inline virtual-text badge at the
 --             pinned caret ("🎤 listening") while a session is live, removed on every
 --             end. Needs no statusline wiring; `false` turns it off.
+--   vocabulary_profile  optional string (also honoured under deps): the editor's explicit
+--             vocabulary profile — rides the start frame ONLY when set (PRD §4.11).
 --
 -- Returns the controller ({start, stop, cancel, lost, state, close}).
 function M.setup(opts)
@@ -153,6 +155,7 @@ function M.setup(opts)
     warn = deps.warn,
     callbacks = collect_user_callbacks(deps),
     send_context = deps.send_context,
+    vocabulary_profile = opts.vocabulary_profile ~= nil and opts.vocabulary_profile or deps.vocabulary_profile,
     excluded_ft = deps.excluded_ft,
     paste_marker = deps.paste_marker,
     session_id = deps.session_id,

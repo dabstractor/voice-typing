@@ -452,7 +452,15 @@ plugs, the command it registered, the augroup) and closes the session.
 | `deps` | `{}` | injected into `actions.new(deps)`: `client_factory(spec)`, `socket_path`, `warn`, `callbacks` (`on_start` / `on_end` / `on_loss` / `on_error` / `on_refused`), `client_deps` (e.g. `transport_factory`), `splice_deps`, `api`, `vim`, pin opts (`send_context`, `excluded_ft`, `paste_marker`, `session_id`) |
 | `command` | `true` | register `:VoiceTyping start\|stop\|cancel` — with `force = false`: a foreign `:VoiceTyping` is warned about once and never overwritten or deleted |
 | `plugs` | `true` | define the four `<Plug>` hooks (Lua callbacks) |
+| `vocabulary_profile` | `nil` | optional explicit vocabulary profile for this editor's sessions: a profile name from `voicectl vocab list`, `default`, or `off` — the same semantics as `voicectl start --vocab`. It beats the saved `voicectl vocab use` selection (`--vocab` on the command line still wins). Sent on every start ONLY when set; a mis-typed value (non-string or empty) warns once and is ignored, dictation keeps working. An unknown profile — or an older daemon — refuses the start with `invalid_request` and Neovim names the cause: update the daemon or remove the setting. |
 | `statusline` | `true` | feed `statusline.callbacks()` into the client (fan-out lives in `actions.lua` — explicit per callback, never a `tbl_extend`) |
+
+A profile pinned here is this editor's explicit choice: it applies to every
+`:VoiceTyping start`, `<Plug>` start, and hotkey start in this instance, and
+to nothing else — other editors and the CLI keep the saved selection. The
+daemon resolves the name BEFORE reserving a session: an unknown name is
+refused with one `invalid_request` answer (the same reply an older daemon
+gives the field), so the adapter can handle exactly one case.
 
 ### The `:VoiceTyping` command
 

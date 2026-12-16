@@ -46,6 +46,15 @@ local statusline = require("voice_typing.statusline")
 local M = {}
 
 local RECOVER_HINT = "voice-typing: unconfirmed text may be recoverable with `voicectl recover %s`"
+
+-- P1.M4.T5.S1 (PRD §4.11): the adapter's optional explicit vocabulary profile. Fixed words
+-- only — the mis-TYPED warning never echoes the value; the refusal notice names the profile
+-- the USER configured (their own setting, shown once — never a transcript).
+local VOCAB_PROFILE_IGNORED =
+  "voice-typing: vocabulary_profile must be a non-empty profile name — setting ignored"
+local VOCAB_REJECTED_NOTICE =
+  "voice-typing: the daemon rejected the start (invalid_request) while vocabulary_profile=%q was set "
+  .. "— the profile is unknown to it (`voicectl vocab list`) or the daemon is too old for this setting (update it, or remove the setting)"
 -- Daemon-authoritative end notices (P1.M1.T4.S1). The `ended` frame's `recoverable` flag IS the
 -- retention truth (daemon native_end_hint; shutdown is always false after P1.M1.T3.S1); the
 -- controller never infers retention from offers_seen on an authoritative end — the first
@@ -66,6 +75,8 @@ local SHUTDOWN_NOTICE = "voice-typing: dictation stopped — the voice-typing da
 --   client_deps          extra keys forwarded into the spec (transport_factory, clock,
 --                        set_timer, clear_timer, schedule)
 --   send_context (default true), excluded_ft, paste_marker, session_id — pin opts
+--   vocabulary_profile   optional explicit profile name (string): rides every start frame
+--                        when set (PRD §4.11); mis-typed ⇒ one warning, treated as unset
 --   warn(msg)            default vim.notify at WARN
 --   callbacks            user lifecycle: on_start(gen), on_end(reason, recoverable),
 --                        on_loss(reason), on_error(code), on_refused(reason)
@@ -92,6 +103,18 @@ function M.new(deps)
     excluded_ft = deps.excluded_ft,
     paste_marker = deps.paste_marker,
   }
+  -- P1.M4.T5.S1: normalise the optional profile ONCE (like send_context): a trimmed
+  -- non-empty string is kept; anything else warns ONCE with fixed words and is unset.
+  local vocabulary_profile = nil
+  local raw_profile = deps.vocabulary_profile
+  if raw_profile ~= nil then
+    local trimmed = type(raw_profile) == "string" and raw_profile:match("^%s*(.-)%s*$") or nil
+    if trimmed and trimmed ~= "" then
+      vocabulary_profile = trimmed
+    else
+      warn(VOCAB_PROFILE_IGNORED) -- ONCE, fixed words, no value echoed
+    end
+  end
   local user = deps.callbacks or {}
 
   local self = { gen = 0 }
@@ -228,6 +251,9 @@ function M.new(deps)
           sl.on_error(code)
         end
         finish(rec, "error", code, nil)
+        if code == "invalid_request" and vocabulary_profile then
+          warn(string.format(VOCAB_REJECTED_NOTICE, vocabulary_profile))
+        end
       end,
       on_offer = function(offer)
         -- The ONLY production splice caller. A stale / closing generation never mutates;
@@ -295,6 +321,7 @@ function M.new(deps)
     end
     spec.path = path
     spec.callbacks = build_callbacks(rec)
+    spec.vocabulary_profile = vocabulary_profile -- nil ⇒ no key on the spec
     rec.client = deps.client_factory(spec)
     -- An observer may have revoked between the pin (which attaches) and now: the guard's
     -- lost() found no client, so never start a session nobody watches.

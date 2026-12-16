@@ -89,6 +89,12 @@ first). Options: >
 	statusline	  true (default): the statusline feed
 	command		  true (default): register :VoiceTyping (force=false)
 	plugs		  true (default): the four <Plug> hooks
+	vocabulary_profile  optional profile name (string): rides the start frame
+			  ONLY when set; same names as `voicectl start --vocab`
+			  (`default`, `off`, or a profile from `voicectl vocab list`).
+			  Beats the saved `voicectl vocab use` selection. An unknown
+			  profile — or an older daemon — refuses the start with
+			  `invalid_request`: update the daemon or remove the setting.
 	deps		  injection: socket_path, client_factory, callbacks
 			  {on_start, on_end, on_loss, on_error, on_refused},
 			  client_deps, splice_deps, send_context, excluded_ft, ...

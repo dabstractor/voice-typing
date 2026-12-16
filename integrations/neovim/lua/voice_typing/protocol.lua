@@ -1,7 +1,7 @@
 -- lua/voice_typing/protocol.lua — the PURE native v1 protocol module (PRD §4.8.1 B/D).
 --
 -- Peer: voice_typing/editor_protocol.py — the Lua side MUST match its validators exactly;
--- tests/fixtures/editor_v1.json (87 cases; 69 applicable here) is the arbiter, so a
+-- tests/fixtures/editor_v1.json (101 cases; 83 applicable here) is the arbiter, so a
 -- cross-language divergence is a NAMED failing case, not a debugging session.
 --
 -- Layering (deliberate, mirrors integrations/pi/protocol.ts):
@@ -68,6 +68,28 @@ M.REQUEST_FIELDS = {
   lost = to_set({ "cmd", "id" }),
 }
 M.REQUEST_CMDS = to_set({ "editor-start", "ping", "applied", "stop", "cancel", "lost" })
+
+-- Optional REQUEST fields (P1.M4.T5.S1, PRD §4.11): allowed by validate_request when
+-- present, never required. `vocabulary_profile` is the adapter's explicit session choice;
+-- TYPE-ONLY here (any string, even "") — the DAEMON decides what a name means (unknown ⇒
+-- invalid_request at the native handshake). Mirrors M.EVENT_OPTIONAL_FIELDS below.
+M.REQUEST_OPTIONAL_FIELDS = {
+  ["editor-start"] = to_set({ "vocabulary_profile" }),
+}
+
+-- required ∪ optional — what reject_unknown checks; built ONCE at module load. Lua has no
+-- set-union operator, and M.REQUEST_FIELDS is shared: union() NEVER mutates its inputs.
+local function union(a, b)
+  local out = {}
+  for k, _ in pairs(a) do out[k] = true end
+  for k, _ in pairs(b or {}) do out[k] = true end
+  return out
+end
+
+M.REQUEST_ALLOWED = {}
+for cmd, required in pairs(M.REQUEST_FIELDS) do
+  M.REQUEST_ALLOWED[cmd] = union(required, M.REQUEST_OPTIONAL_FIELDS[cmd])
+end
 
 M.EVENT_FIELDS = {
   starting = to_set({ "event", "id" }),
@@ -253,8 +275,7 @@ function M.validate_request(o)
       throw("invalid_request") -- field 'cmd': unknown native command
     end
     if cmd == "editor-start" then
-      local allowed = M.REQUEST_FIELDS[cmd]
-      reject_unknown(obj, allowed)
+      reject_unknown(obj, M.REQUEST_ALLOWED[cmd])
       if obj["version"] == nil then
         throw("invalid_request") -- missing field 'version'
       end
@@ -264,6 +285,9 @@ function M.validate_request(o)
       end
       require_id(obj)
       require_str(obj, "context")
+      if obj["vocabulary_profile"] ~= nil then -- OPTIONAL string (P1.M4.T5.S1): absent ⇒ unchanged
+        require_str(obj, "vocabulary_profile") -- non-string ⇒ invalid_request (never coerced)
+      end
       if version ~= M.PROTOCOL_VERSION then
         throw("unsupported_version") -- field 'version': unsupported protocol version
       end
@@ -272,7 +296,7 @@ function M.validate_request(o)
       end
       return obj
     end
-    reject_unknown(obj, M.REQUEST_FIELDS[cmd])
+    reject_unknown(obj, M.REQUEST_ALLOWED[cmd])
     require_id(obj)
     if cmd == "applied" then
       require_int(obj, "seq", 1)

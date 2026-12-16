@@ -561,6 +561,10 @@ _NATIVE_START_FAILURE = {
     "load-failed": "load_failed",
     "seed-unconfirmed": "load_failed",
     "prompt-unconfirmed": "load_failed",
+    # P1.M4.T5.S1: the handshake already refuses an unknown adapter profile BEFORE
+    # reserving; this backstop only covers a profile vanishing between the handshake
+    # and the arm — end PROMPTLY, never park until the 30 s Start cap.
+    "vocab-unknown": "load_failed",
 }
 
 
@@ -3674,6 +3678,26 @@ class VoiceTypingDaemon:
             None,
         )
 
+    def refuse_unknown_native_profile(self, profile: object) -> str | None:
+        """P1.M4.T5.S1 (PRD §4.11): may an editor-start carrying THIS adapter profile reserve?
+        Called BEFORE reserve_native: an unknown EXPLICIT name is refused with ONE
+        {"ok":false,"error":"invalid_request"} line and NOTHING reserved — the same answer an
+        older daemon gives the field, so adapters handle one case. "off"/"default" never touch
+        the store; a broken/unreadable store NEVER refuses (the arm proceeds vocabulary-off with
+        its one warning). Never raises; never logs the name."""
+        if not isinstance(profile, str) or profile in ("off", "default"):
+            return None
+        store = self._vocabulary_store()
+        if store is None:
+            return None
+        try:
+            store.effective(profile)
+        except VocabularyError as exc:
+            return "invalid_request" if exc.code == "unknown_profile" else None
+        except Exception:  # OSError or a misbehaving store: refuse nothing (codes-only rule stands)
+            return None
+        return None
+
     def _start_fenced(
         self,
         seed: str | None,
@@ -4228,6 +4252,7 @@ class VoiceTypingDaemon:
         seed: str | None = None,
         streaming: bool | None = None,
         on_committed: "Callable[[ArmOutcome], None] | None" = None,
+        vocabulary_profile: str | None = None,
     ) -> bool:
         """INTERNAL (T4.S7): spawn the session's lifecycle thread for a reserved token. False if the
         token is no longer the current STARTING owner inside its cap (tombstoned/replaced/expired — an
@@ -4250,6 +4275,8 @@ class VoiceTypingDaemon:
                         "seed": seed,
                         "streaming": streaming,
                         "on_committed": on_committed,
+                        # P1.M4.T5.S1: the adapter's explicit session choice (PRD §4.11).
+                        "vocabulary_profile": vocabulary_profile,
                     },
                     name=f"native-start-{token}",
                     daemon=True,
@@ -4886,6 +4913,7 @@ class VoiceTypingDaemon:
         seed: str | None,
         streaming: bool | None,
         on_committed: "Callable[[ArmOutcome], None] | None" = None,
+        vocabulary_profile: str | None = None,
     ) -> None:
         """The native session's lifecycle thread. (1) runs the fenced start carrying its owner token
         (heavy waits inside _start_fenced run OUTSIDE _lock; stop/status stay responsive); (2) on
@@ -4903,8 +4931,8 @@ class VoiceTypingDaemon:
             timeout=max(0.0, remaining(r.owner.deadline, self._native_clock())),
             reject_busy=True,
             native_tok=token,
-            vocabulary_profile=None,
-        )  # P1.M4.T3.S2: adapter profiles arrive in T5
+            vocabulary_profile=vocabulary_profile,
+        )  # P1.M4.T5.S1: the adapter profile rides the editor-start frame (PRD §4.11)
         with self._lock:
             mine = self._native is r and r.live
             if not out.ok and mine:
@@ -6378,6 +6406,14 @@ class ControlServer:
             write_reject(conn, exc.code)
             logger.info("voice-typing native: rejected first frame (%s)", exc.code)
             return None
+        profile = obj.get("vocabulary_profile")  # OPTIONAL (P1.M4.T5.S1): absent ⇒ no adapter choice
+        if profile is not None and d.refuse_unknown_native_profile(profile) is not None:
+            # Unknown explicit adapter profile: refuse BEFORE anything is reserved — the same
+            # {"ok":false,"error":"invalid_request"} + EOF an older daemon gives the field, so
+            # adapters handle ONE case (a late refusal would park until the 30 s Start cap).
+            write_reject(conn, "invalid_request")
+            logger.info("voice-typing native: rejected first frame (%s)", "invalid_request")
+            return None
         res = d.reserve_native(conn, obj["id"], on_end=None)
         if not res.accepted:  # busy | duplicate_id | invalid_request (state-dependent)
             write_reject(conn, res.error)
@@ -6425,7 +6461,7 @@ class ControlServer:
             return None
         pump.start()
         sess.started = d.begin_native_start(
-            sess.token, seed=seed, on_committed=sess.on_committed
+            sess.token, seed=seed, on_committed=sess.on_committed, vocabulary_profile=profile
         )
         logger.info(
             "voice-typing native: owner session live id=%s token=%d",

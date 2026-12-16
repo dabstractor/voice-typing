@@ -129,6 +129,7 @@ local function build(callbacks, opts)
       return ft
     end,
     path = "/tmp-does-not-matter/test.sock",
+    vocabulary_profile = opts and opts.vocabulary_profile or nil, -- P1.M4.T5.S1 injection seam
     schedule = sched.schedule,
     set_timer = timers.set_timer,
     clear_timer = timers.clear_timer,
@@ -795,6 +796,34 @@ function M.run(T)
     env2.sched.flush()
     T.eq(env2.client:state(), "lost", "27: a duplicate same-seq final is a loss (next-seq law unchanged)")
     T.eq(env2.recorded.events[#env2.recorded.events].reason, "final:seq", "27: loss reason final:seq")
+  end
+
+  -- 28. vocabulary_profile rides editor-start ONLY when set (P1.M4.T5.S1, PRD §4.11)
+  do
+    local P = require("voice_typing.protocol")
+    local env = build(nil, {})
+    env.start_ok("hello")
+    local line = env.ft.writes[1].line
+    T.ok(line:find("vocabulary_profile", 1, true) == nil, "28: default frame has NO vocabulary_profile")
+    local frame = vim.json.decode((line:gsub("%s+$", "")))
+    local n = 0
+    for _ in pairs(frame) do
+      n = n + 1
+    end
+    T.eq(n, 4, "28: default editor-start keeps exactly cmd/version/id/context")
+    T.ok(select(1, P.validate_request(frame)), "28: default frame validates")
+
+    local env2 = build(nil, { vocabulary_profile = "linux" })
+    env2.start_ok("hello")
+    local line2 = env2.ft.writes[1].line
+    T.ok(line2:find('"vocabulary_profile":"linux"', 1, true) ~= nil, "28: set profile is on the wire")
+    T.ok(select(1, P.validate_request(vim.json.decode((line2:gsub("%s+$", ""))))), "28: the frame passes the codec")
+
+    for _, bad in ipairs({ 3, true, "" }) do
+      local e3 = build(nil, { vocabulary_profile = bad })
+      e3.start_ok("x")
+      T.ok(e3.ft.writes[1].line:find("vocabulary_profile", 1, true) == nil, "28: non-string/empty never sent")
+    end
   end
 
   print("client fake suite OK")

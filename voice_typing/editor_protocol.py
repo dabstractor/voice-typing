@@ -325,6 +325,14 @@ _REQUEST_SPECS: dict = {
 }
 _POST_START_CMDS = frozenset({"ping", "applied", "stop", "cancel", "lost"})
 
+# OPTIONAL request fields — allowed by validate_request when present, never required (P1.M4.T5.S1; PRD §4.11).
+# `vocabulary_profile` = the adapter's explicit session choice (same names as `voicectl start --vocab`).
+# TYPE-ONLY here (any JSON string, even ""); the DAEMON decides what a name means (an unknown name is
+# refused at the native handshake with invalid_request — the answer an older daemon gives the field).
+_REQUEST_OPTIONAL: dict = {
+    "editor-start": {"vocabulary_profile"},
+}
+
 
 def request_kind(obj: object) -> str | None:
     """The cmd name if `obj` is a dict with a known native cmd string, else None (no validation)."""
@@ -339,6 +347,10 @@ def validate_request(obj: object) -> dict:
     Precedence (pinned by the vectors; TS/Lua MUST match): (1) object/shape/types → invalid_request,
     (2) version value → unsupported_version (editor-start only), (3) context bytes → too_large.
     `busy` and `duplicate_id` depend on reservation state and are never raised here.
+
+    editor-start may carry an optional string `vocabulary_profile` (P1.M4.T5.S1, PRD §4.11): absent ⇒
+    the frame validates exactly as before; present ⇒ type-checked only (any string, even "", is
+    accepted here — an unknown NAME is the daemon handshake's refusal, not the codec's).
     """
     if not isinstance(obj, dict):
         raise ProtocolError("invalid_request", "expected a JSON object")
@@ -347,13 +359,15 @@ def validate_request(obj: object) -> dict:
         raise ProtocolError("invalid_request", "field 'cmd': unknown native command")
     # Layer 1 — shape (closed field set + strict types), checked BEFORE version/size:
     if cmd == "editor-start":
-        _reject_unknown(obj, _REQUEST_SPECS["editor-start"])
+        _reject_unknown(obj, _REQUEST_SPECS["editor-start"] | _REQUEST_OPTIONAL.get(cmd, set()))
         if "version" not in obj:
             raise ProtocolError("invalid_request", "missing field 'version'")
         if type(obj["version"]) is not int:
             raise ProtocolError("invalid_request", "field 'version': expected int")
         _require_id(obj)
         context = _require_str(obj, "context")
+        if "vocabulary_profile" in obj:  # OPTIONAL string (P1.M4.T5.S1): absent ⇒ unchanged
+            _require_str(obj, "vocabulary_profile")  # non-string ⇒ invalid_request (never coerced)
         # Layer 2 — protocol version (right type, wrong value):
         if obj["version"] != PROTOCOL_VERSION:
             raise ProtocolError("unsupported_version", "field 'version': unsupported protocol version")

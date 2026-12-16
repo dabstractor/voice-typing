@@ -81,7 +81,7 @@ function M.run(T)
   end
   local applicable =
     #by_kind.request + #by_kind.event + #by_kind.truncate + #by_kind.frame
-  T.eq(applicable, 78, "expected exactly 78 applicable cases (request+event+truncate+frame; +7 `partial` event vectors, 2026-11-30)")
+  T.eq(applicable, 83, "expected exactly 83 applicable cases (request+event+truncate+frame; +5 editor-start vocabulary_profile vectors, P1.M4.T5.S1)")
   print(string.format(
     "note: skipping %d pad cases (S3 splice_padding owns them — they are not transport)",
     #by_kind.pad
@@ -89,7 +89,7 @@ function M.run(T)
 
   local vector_pass = 0
 
-  -- request vectors (34) -------------------------------------------------------------
+  -- request vectors (39) -------------------------------------------------------------
   for _, c in ipairs(by_kind.request) do
     if c.expect.ok then
       local ok, out = P.validate_request(c.frame)

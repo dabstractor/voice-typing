@@ -500,6 +500,76 @@ end)
 -- Report (ui_test/actions_test style)
 -- ---------------------------------------------------------------------------
 
+-- ---------------------------------------------------------------------------
+-- Case — vocabulary_profile setting (P1.M4.T5.S1, PRD §4.11)
+-- ---------------------------------------------------------------------------
+case("vocabulary_profile_setting", function()
+  local s = new_world()
+  fresh(s)
+  caret_on_line2()
+  local vt = do_setup(s, { vocabulary_profile = "linux", deps = { api = insert_api() } })
+  ok(vt.start() == true, "start with a profile set")
+  eq(s.clients[1].spec.vocabulary_profile, "linux", "the client spec carries the profile")
+  -- the daemon's one refusal a profile can draw names the USER's own profile, once
+  s.clients[1].spec.callbacks.on_error("invalid_request")
+  local named = 0
+  for _, m in ipairs(s.warnings) do
+    if m:find('vocabulary_profile="linux"', 1, true) then
+      named = named + 1
+    end
+  end
+  eq(named, 1, "exactly one warning names the configured profile")
+  fresh(s)
+
+  -- mis-typed (3): one fixed-words warning at setup, no profile on the spec, dictation works
+  local s2 = new_world()
+  fresh(s2)
+  caret_on_line2()
+  local vt2 = do_setup(s2, { vocabulary_profile = 3, deps = { api = insert_api() } })
+  ok(vt2.start() == true, "a mis-typed setting never breaks dictation")
+  eq(s2.clients[1].spec.vocabulary_profile, nil, "mis-typed profile is never sent")
+  local ignored = 0
+  for _, m in ipairs(s2.warnings) do
+    if m:find("vocabulary_profile", 1, true) then
+      ignored = ignored + 1
+    end
+  end
+  eq(ignored, 1, "exactly one warning mentions vocabulary_profile")
+  fresh(s2)
+
+  -- empty string: same treatment (never sent, one warning)
+  local s3 = new_world()
+  fresh(s3)
+  caret_on_line2()
+  local vt3 = do_setup(s3, { vocabulary_profile = "", deps = { api = insert_api() } })
+  ok(vt3.start() == true, "an empty profile setting still starts")
+  eq(s3.clients[1].spec.vocabulary_profile, nil, "empty profile is never sent")
+  local ignored3 = 0
+  for _, m in ipairs(s3.warnings) do
+    if m:find("vocabulary_profile", 1, true) then
+      ignored3 = ignored3 + 1
+    end
+  end
+  eq(ignored3, 1, "empty setting warns once")
+  fresh(s3)
+
+  -- unset: no warning, no key on the spec
+  local s4 = new_world()
+  fresh(s4)
+  caret_on_line2()
+  local vt4 = do_setup(s4, { deps = { api = insert_api() } })
+  ok(vt4.start() == true, "default start works")
+  eq(s4.clients[1].spec.vocabulary_profile, nil, "unset profile: no key on the spec")
+  local warned4 = 0
+  for _, m in ipairs(s4.warnings) do
+    if m:find("vocabulary_profile", 1, true) then
+      warned4 = warned4 + 1
+    end
+  end
+  eq(warned4, 0, "unset profile: no warning")
+  fresh(s4)
+end)
+
 if T.nfail == 0 then
   print(string.format("setup_test: ALL GREEN (%d pass, 0 fail)", T.pass))
   vim.api.nvim_command("qa!")
