@@ -361,14 +361,14 @@
               "type": "Task",
               "id": "P1.M4.T1",
               "title": "Vocabulary store module and correction engine",
-              "status": "Planned",
+              "status": "Researching",
               "description": "New stdlib-only voice_typing/vocabulary.py: XDG store with atomic locked writes, profiles and precedence, validation; plus the deterministic whole-word correction function.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T1.S1",
                   "title": "vocabulary.py store: schema, XDG path, atomic locked writes, profile precedence",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/personal_vocabulary.md (requirement digest + proposed contract 1). Nothing vocabulary-related exists at HEAD. The path rule mirrors config.py:708-709 (XDG_CONFIG_HOME unset/empty -> ~/.config); the atomic write mirrors feedback.py:336-352 (mkstemp in the target dir + os.replace); no fcntl/flock use exists yet in voice_typing/.\n2. INPUT: PRD §4.11 rules (quoted in the architecture note): store under `$XDG_CONFIG_HOME/voice-typing/` (fallback `~/.config/voice-typing/`), portable, atomic writes, safe concurrent updates; default list initially empty; `--profile NAME` creates a named list; named profiles ADD to the default list and OVERRIDE its rule for the same heard spelling; `use default|NAME|off`; invalid edits -> clear error; a broken store is never silently overwritten.\n3. LOGIC: `VocabularyError(code, message)` (fixed codes, no raw file content); `store_path(xdg_config_home=None, home=None)`; `default_store()`; file schema `{\"version\":1,\"selected\":\"default\",\"profiles\":{\"default\":{\"<term>\":[\"<heard>\",...]}}}` (ordered dicts -> deterministic listing); `VocabularyStore(path)` with `load()`, `add(term, instead_of=None, profile='default') -> ChangeResult(changed, profile, term)`, `remove(...)`, `use(name)` ('default'/'off' always valid; names must exist), `listing(profile=None)` (own vs inherited), `selection()`, `effective(choice=None) -> EffectiveVocabulary(profile, hints: list[str], own, inherited, rules)`, `compile_rules(...)` (reject conflicting mappings within one effective list). Writes: mkdir 0o700, `fcntl.flock` on `<file>.lock` (LOCK_EX read-modify-write, LOCK_SH read), mkstemp + os.replace, mode 0o600. Validation: single-line non-empty term/heard after strip; heard.casefold() != term.casefold(). Tests (new tests/test_vocabulary_store.py; T11a store part): persistence, idempotent add, remove variants, precedence (default/named/override/off), unknown profile -> error, malformed JSON / wrong version -> broken_store with the file untouched, concurrent writers (two processes under flock) lose no update, bad input.\n4. OUTPUT: `EffectiveVocabulary` + rules consumed by P1.M4.T1.S2, P1.M4.T2.S1, P1.M4.T2.S2, P1.M4.T3.S2.\n5. MOCKING: tmp_path for XDG_CONFIG_HOME/HOME; no daemon, no mic.\n6. DOCS: none (README section is P1.M5.T1.S1); module docstring documents the schema. Verify: `timeout 120 .venv/bin/python -m pytest tests/test_vocabulary_store.py -q` (bash 180).",
@@ -383,7 +383,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T1.S2",
                   "title": "correct(): whole-word case-insensitive longest-match --instead-of corrections with the right-boundary rule",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T1.S1"
