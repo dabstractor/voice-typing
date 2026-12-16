@@ -11,7 +11,7 @@
           "type": "Milestone",
           "id": "P1.M1",
           "title": "Output scope and focus-router compliance (BUG-001, BUG-002, BUG-003, BUG-007, BUG-008)",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Legacy backend=\"tmux\" loads as ydotool; the tmux pane seed is opt-in and cut on physical rows; ambiguous tmux/nvim targets and socket-less nvim are refused instead of guessed; the Normal-mode hotkey refuses without a mode change; router docs stop recommending/promise-language.",
           "tasks": [
             {
@@ -225,14 +225,14 @@
               "type": "Task",
               "id": "P1.M1.T6",
               "title": "Router documentation alignment",
-              "status": "Researching",
+              "status": "Complete",
               "description": "One coherent rewrite of the focus-router documentation after the code is final: no 'recommended', legacy mapping stated, opt-in pane seed, physical-row cut, refusals and limitations.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T6.S1",
                   "title": "Align README.md and the Neovim README with the shipped router behaviour",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S2",
@@ -270,14 +270,14 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Socket cancel rewinds the full pending tail (BUG-004)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "VoiceTypingDaemon.cancel assumes a physical Backspace deleted one character; the socket command (the documented evdev-free keybind fallback, PRD acceptance #12) must rewind len(tail).",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "cancel(keystroke_deleted_char=...) : full rewind for the socket path, -1 for evdev",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/cancel_cli_and_suite.md (BUG-004). daemon.py `cancel()` :2968-3022 takes no args; :3004 `n = max(tail_len - 1, 0)` assumes the physical Backspace already deleted a char. Callers (only two): evdev `_on_cancel_backspace` :2767-2776 (wired `cancel_cb=` :1592, fed by key_listener.py :207-231) and the socket `ControlServer._dispatch` :5525-5528 `return self._daemon.cancel()`. tests/test_daemon.py: `_make_cancel_daemon` :4766-4776, `_FakeStream(tail_len=)` :4750-4763, `_FakeBackend` :739-755, `test_cancel_with_pending_tail_presses_len_minus_1` :4779-4789, `test_cancel_len_1_tail_issues_no_backspace` :4808-4814; in-process socket pattern `daemon.ControlServer(d)` + `srv._dispatch(json.dumps({'cmd':'cancel'}))` (~:4710).\n2. INPUT: `_pending_tail_len()` :2694-2707; `_reset_stream_after_cancel()` :2709-2719; streaming.py `reset_after_cancel` :334-356 (comment :349-350 repeats the -1 assumption).\n3. LOGIC: `def cancel(self, *, keystroke_deleted_char: bool = True)`; `n = max(tail_len - (1 if keystroke_deleted_char else 0), 0)`; `_dispatch` passes `keystroke_deleted_char=False`; the evdev path is unchanged. Fix the docstring :2971-2973 and the streaming comment. Tests: keep the -1 test as the GESTURE case; new socket test: `_make_cancel_daemon()` with `_FakeStream(tail_len=9)` -> `d._backend.typed == [('bs', 9)]`, `reset_calls == 1`, reply ok + listening; tail_len=1 over the socket -> [('bs', 1)] (no belief desync).\n4. OUTPUT: cancel contract documented in P1.M5.T1.S1.\n5. MOCKING: existing fakes; no host threads, no real backend.\n6. DOCS: [Mode A] README.md :374-375 and :391-394 - one sentence: the socket/keybind path (no keystroke) rewinds the whole pending fragment. Verify: `timeout 500 .venv/bin/python -m pytest tests/test_daemon.py -q --tb=no` (bash 560; 0 failed).",

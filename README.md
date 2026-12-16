@@ -101,9 +101,10 @@ in your own configuration.
 
 - `voicectl toggle` arms or immediately stops dictation using `[output] streaming`
   (stop is IMMEDIATE by default — see `asr.graceful_stop` in the config table).
-- `voicectl hotkey` — the focus router's single bind: a focused Neovim with its client
-  starts/stops its NATIVE session itself; every other window is a plain toggle (tmux
-  paste + pane seed, or keystrokes). See
+- `voicectl hotkey` — the focus router's single bind (opt-in, `backend = "auto"`):
+  a focused Neovim with its client starts/stops its NATIVE session itself; every
+  other window is a plain toggle (tmux paste, or keystrokes; the pane seed is opt-in
+  via `output.tmux_pane_seed = true`). See
   [One key for tmux AND nvim](#one-key-for-tmux-and-nvim-voicectl-hotkey--backend--auto).
 - The rest of the surface: `voicectl start` / `start-block` / `start-stream` arm only
   (never disarm); `voicectl stop` disarms only; `voicectl status` prints the live state;
@@ -212,14 +213,17 @@ Both adapters are opt-in — install nothing and dictation keeps working system-
 
 ### One key for tmux AND nvim: `voicectl hotkey` + `backend = "auto"`
 
-Bind the compositor key to **`voicectl hotkey`** instead of `toggle`. The focus router
-(`voice_typing/focus.py`) decides who owns the keyboard on every press — all three surfaces
-live at the same time, with ONE config value and no mode switch:
+Bind the compositor key to **`voicectl hotkey`** and set `output.backend = "auto"` — both are
+opt-in. The focus router (`voice_typing/focus.py`) then decides who owns the keyboard on every
+press: all three surfaces live at the same time, with ONE config value and no mode switch. The
+router is an extension OUTSIDE the PRD's committed output scope (there, `output.backend` selects
+only a low-level keyboard injector); the default `"wtype"` path never detects an application,
+routes to tmux, or reads the screen.
 
-| Focused surface | Start | Text delivery | ASR context seed (every session) |
+| Focused surface | Start | Text delivery | ASR context seed |
 |---|---|---|---|
 | Neovim with its client (`$XDG_RUNTIME_DIR/voice-typing/nvim/<pid>.sock`) | the nvim starts/stops its **native** session over its RPC socket | verified, undoable splices at the caret | exact text before the caret (buffer API) |
-| a tmux pane (the tmux client runs under the focused window) | plain `toggle` | ONE atomic `tmux paste-buffer` | `tmux capture-pane` cut at the pane cursor |
+| a tmux pane (ONE tmux client runs under the focused window) | plain `toggle` | ONE atomic `tmux paste-buffer` into its active pane; `wtype`→`ydotool` keystrokes when two clients share the window | OPT-IN `output.tmux_pane_seed = true`: the pane's PHYSICAL screen rows before the caret (`tmux capture-pane`, cut by cell column — never text after the caret) |
 | anything else | plain `toggle` | `wtype`→`ydotool` keystrokes | none |
 
 **Native sessions stream too (2026-11-30).** The daemon sends each realtime hypothesis to the
@@ -243,13 +247,25 @@ caret. A missing or corrupt state file prints nothing and exits 0. `tmux set-env
 VOICE_TYPING_STATUS_MAX 80` widens it. The `[feedback] hypr_notify` toasts still mark
 start/final/stop of generic sessions.
 
-Context is read, never typed: no select-all, no clipboard, zero keystrokes. With
-`output.backend = "auto"` the daemon itself runs the tmux seed probe on every plain
-`start`/`toggle` (an unconfirmed seed re-arms unseeded — the probe never refuses an arm).
-Neovim is Insert-only by its own pin-first rule: a Normal-mode press is refused visibly and
+Context is read, never typed: no select-all, no clipboard, zero keystrokes. The tmux pane seed
+is OPT-IN and off by default: only with `output.backend = "auto"` AND
+`output.tmux_pane_seed = true` does the daemon read the focused pane's visible text before the
+caret on a plain `start`/`toggle` (physical screen rows, cut by cell column; never text after
+the caret). Ordinary starts never read terminal output. An unconfirmed seed re-arms unseeded —
+the probe never refuses an arm.
+Neovim is Insert-only by its own Insert-only rule: a Normal-mode press is refused visibly and
 **nothing is typed** (words in Normal mode are commands); a focused nvim that cannot answer is
 an error, never a blind keystroke toggle. Discovery needs no registry file: a UI nvim only
 opens its RPC socket, and the router lists that directory plus `/proc`.
+
+**Known limitation — one terminal window, several targets.** The compositor reports ONE pid per
+window and every split, tab or tmux client in it is that pid's child. When TWO tmux clients (two
+sessions attached in one window's splits) or TWO nvim processes sit under the focused window the
+router cannot tell which is focused and refuses to guess: `voicectl hotkey` answers
+`error: ambiguous focus: several tmux clients share this window …` / `… several nvim processes
+share this window …` and starts nothing; with `backend = "auto"` the atomic tmux paste falls back
+to `wtype`→`ydotool` keystrokes (they land in the focused split — the right target; one WARNING
+per transition in the journal). Run the second session or editor in its OWN window.
 
 ### Verification status
 
@@ -518,7 +534,8 @@ Real tunable keys (every key below is a real field in `voice_typing/config.py`):
 | `asr.device` | `"cuda"` | `"cuda"` or `"cpu"`. Auto-falls-back to `cpu` if no CUDA device is visible. |
 | `asr.compute_type` | `"float16"` | ctranslate2 compute type on the CUDA path: one of the CTranslate2 4.8.1 spellings (`default`, `auto`, `int8`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`, plus the `float` alias) — anything else is rejected at config load with `ValueError`. `"float16"` = Ampere+ native (~2x faster decode than float32 on large models). `"float32"` = for cards without usable fp16 (e.g. Maxwell 940MX). Always `"int8"` on the CPU path (config value ignored there). |
 | `asr.language` | `"en"` | a faster-whisper 1.2.1 language code (the full multilingual set, e.g. `en`, `de`, `yue` — broader than ISO-639-1) or `""` for auto-detection; anything else is rejected at config load with `ValueError`. |
-| `output.backend` | `"wtype"` | The system-wide keyboard injector: `"auto"` (recommended — the FOCUS ROUTER: a tmux client under the focused window gets ONE atomic `tmux paste-buffer` into its active pane, everything else is `wtype`→`ydotool`; it also enables the focus seed below), `"wtype"` (Wayland virtual keyboard), `"ydotool"` (uinput), or `"null"` (no typing). `wtype` can fall back to `ydotool`. Legacy `"tmux"` values load as `"auto"`. Neovim/Pi native sessions never use this selector. |
+| `output.backend` | `"wtype"` | The system-wide keyboard injector — a low-level injector selector only, never an application-integration mechanism: `"wtype"` (Wayland virtual keyboard, default), `"ydotool"` (uinput), `"null"` (no typing), or `"auto"` (OPT-IN, outside the PRD's committed output scope — the focus router: a tmux client under the focused window gets ONE atomic `tmux paste-buffer` into its active pane, `wtype`→`ydotool` keystrokes when two clients share that window, everything else `wtype`→`ydotool`; the tmux pane seed needs the separate `output.tmux_pane_seed = true`). `wtype` can fall back to `ydotool`. Legacy `"tmux"` values load as `"ydotool"` (compatibility alias, no tmux operations). Neovim/Pi native sessions never use this selector. |
+| `output.tmux_pane_seed` | `false` | OPT-IN tmux pane seed for the focus router. Needs `backend = "auto"`: `true` with any other backend is rejected at config load with `ValueError`, and the value must be a real TOML boolean (a quoted `"false"` is rejected). When on, a plain `start`/`toggle` seeds the first utterance with the focused tmux pane's visible text before the caret (physical screen rows, cell-column cut). Off by default: ordinary starts never read terminal output. |
 | `output.append_space` | `true` | append one trailing space after each commit. |
 | `output.streaming` | `true` | type stabilized partials live + revise in place as the utterance grows. `false` = append-only finals (rollback hatch to the pre-Rev-2 typing behavior). |
 | `output.stream_chunks` | `"char"` | Live-stream flush granularity, ONLY while `output.streaming = true`: `"char"` types each stabilized partial's delta letter-by-letter; `"word"` holds the delta until the next non-word character and then types the whole word-chunk at once (steadier reading, slightly later text). Any other value is rejected at config load with `ValueError` (`[output] stream_chunks must be "char" or "word"`). Ignored when `streaming = false`. |

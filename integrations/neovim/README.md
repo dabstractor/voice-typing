@@ -510,8 +510,14 @@ bare terminal or a GUI — and evaluates `require('voice_typing').hotkey()` over
 opens it; `serverstop` removes it on exit; no registry file, no editor file I/O). That is the
 `<Plug>VoiceTypingToggle` dispatch: a live generation stops (drain); otherwise the controller's
 own `start()` — Insert-only, refused VISIBLY outside Insert mode, never a mode change. No nvim
-focused → the command is exactly `toggle` (tmux paste + pane seed via `output.backend = "auto"`,
-or keystrokes elsewhere). A focused nvim that cannot answer — no client socket under
+focused → the command is exactly `toggle` (with the opt-in `output.backend = "auto"`: a tmux
+paste — plus the pane seed only when `output.tmux_pane_seed = true` — or keystrokes elsewhere).
+Two nvim processes under ONE focused window (two splits or tabs of one terminal) cannot be told
+apart: the router refuses (`error: ambiguous focus: several nvim processes share this window;
+focus exactly one (its own window) or use plain toggle only in Insert mode`), starts neither and
+never falls back to a keystroke toggle — give each editor its own window. The same refusal
+applies to two tmux clients sharing one window (the daemon's paste then falls back to
+keystrokes). A focused nvim that cannot answer — no client socket under
 `$XDG_RUNTIME_DIR/voice-typing/nvim` (plugin not loaded / opened before the install) or no reply —
 is an error (`exit 1`, with the restart hint), never a keystroke toggle.
 
