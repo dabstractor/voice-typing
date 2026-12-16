@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "kind": "subtask",
+  "item": "P1.M3.T1.S1",
+  "started": "2026-12-16T19:37:00Z",
+  "finished": "2026-12-16T19:37:00Z",
+  "outcome": "not_run",
+  "exit_code": 0,
+  "result_file": "/home/dustin/projects/voice-typing/plan/010_8767744c76e2/P1M3T1S1/checks/subtask-20261216-143700-150553581.json",
+  "checks": [],
+  "note": "no checks configured (.prd/checks.json) — nothing was verified by the pipeline",
+  "summary": "nothing to run",
+  "failed": [],
+  "interrupted": [],
+  "deferred": [],
+  "not_run": [],
+  "optional_failed": [],
+  "verified": false,
+  "blockers": []
+}

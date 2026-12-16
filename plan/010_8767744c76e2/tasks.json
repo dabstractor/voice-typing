@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Close out the personal-vocabulary delta (PRD §4.11, T11, acceptance #15)",
-      "status": "Researching",
+      "status": "Complete",
       "description": "Delta scope (plan/010_8767744c76e2, delta_from 009): §4.11 Personal vocabulary, T11a-c, acceptance #15, and the connective lines in §1, §4.2quater, §4.5, §4.7 and §9. REALITY CHECK: the feature already landed in the prior session's bug-fix round (commits ad650d4..a4e330b, P1.M4/M5) and was patched again by the round-004 fix commit 62ac79a (live-correction hold, profile override of default self-rules, focus editor counting, lint) which was NEVER re-validated (final gate: 'Ran now: nothing'). The only T11c record is 'NOT RUN / gpu_busy'. This phase therefore verifies the landed state sentence-by-sentence against §4.11/T11, closes the gaps found, produces the T11c real-speech evidence acceptance #15 requires before the hint path may be claimed, and syncs the docs to the recorded outcome.",
       "milestones": [
         {
@@ -277,21 +277,21 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Changeset documentation sync",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Objective: every changeset-level doc matches the shipped vocabulary delta and the recorded evidence.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Sync changeset-level documentation",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Final sweep of README.md, tests/ACCEPTANCE.md, both adapter READMEs and the Neovim help doc against the code and evidence as they stand after every implementing subtask.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Sweep README, acceptance tracker and adapter docs",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",
