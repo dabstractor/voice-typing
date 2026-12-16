@@ -103,6 +103,10 @@ from voice_typing.daemon import (
 from voice_typing.editor_protocol import (
     is_uuid_v4,
 )  # the ONE session-id validator (P1.M1.T3.S2): the client rejects exactly what the daemon rejects
+from voice_typing.vocabulary import (
+    VocabularyError,
+    default_store,
+)  # PRD §4.11 personal vocabulary (P1.M4.T2.S1): the daemon-less `vocab` group's store
 
 _COMMANDS: tuple[str, ...] = (
     "toggle",
@@ -628,7 +632,8 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "subcommands: toggle, hotkey, start, stop, status, quit, cancel, session [--copy],\n"
-            "recover [ID]  (see the project README for the full usage table)\n"
+            "recover [ID], vocab add|list|remove|use  (see the project README for the full usage table)\n"
+            "vocab = personal vocabulary (daemon-less): add <term> [--instead-of HEARD] [--profile NAME] | list [--profile NAME] | remove ... | use NAME|default|off\n"
             "hotkey = the global dictation key: a focused nvim starts/stops its NATIVE session\n"
             "itself; every other window is a plain toggle (tmux paste or keystrokes; pane seed only with tmux_pane_seed=true).\n"
             "ordinary copy vs explicit recovery: `session [--copy]` prints the last COMPLETED\n"
@@ -703,6 +708,99 @@ def parse_argv(parser: argparse.ArgumentParser, argv: list[str] | None
                   file=sys.stderr)
             return None
         raise
+
+
+# ===========================================================================
+# P1.M4.T2.S1 (PRD §4.11, BUG-005): the `vocab` command group — DAEMON-LESS.
+# Intercepted in main() BEFORE the top-level parse and ANY socket resolution
+# (exit 2 stays exclusive to daemon-not-running). Deliberately NOT a top-level
+# REMAINDER positional: argparse's REMAINDER swallows --copy/--context-stdin
+# for EVERY other command (verified on Py 3.12.10), and 'vocab' is deliberately
+# NOT in _COMMANDS — the pinned command-surface tests keep that tuple exact.
+# The epilog above is the --help surface; `vocab --help` prints the workflow.
+# Exit taxonomy: 0 ok | 64 usage (parse_argv — NEVER 2) | 1 store error.
+# ===========================================================================
+
+_VOCAB_WORKFLOW = (
+    "workflow:\n"
+    "  voicectl vocab add <term>                       teach a name/jargon term (hotword hint)\n"
+    "  voicectl vocab add <term> --instead-of HEARD    correct a word the recognizer keeps mishearing\n"
+    "  voicectl vocab list [--profile NAME]            show own vs inherited entries + the selected profile\n"
+    "  voicectl vocab remove <term> [--instead-of HEARD] [--profile NAME]\n"
+    "  voicectl vocab use NAME|default|off             select the profile for future starts (off = none)\n"
+    "changes apply on the next start; stored under $XDG_CONFIG_HOME/voice-typing/ (portable, atomic writes)."
+)
+
+
+def _build_vocab_parser() -> argparse.ArgumentParser:
+    """The `vocab` sub-parser; parsed via parse_argv so usage errors map to 64, never 2."""
+    p = argparse.ArgumentParser(
+        prog="voicectl vocab",
+        description="Personal vocabulary (PRD §4.11).",
+        epilog=_VOCAB_WORKFLOW,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = p.add_subparsers(dest="verb", required=True)
+    a = sub.add_parser("add", help="add a term and/or a correction")
+    a.add_argument("term")
+    a.add_argument("--instead-of", default=None)
+    a.add_argument("--profile", default="default")
+    l = sub.add_parser("list", help="list entries")
+    l.add_argument("--profile", default=None)
+    r = sub.add_parser("remove", help="remove a correction or a whole term")
+    r.add_argument("term")
+    r.add_argument("--instead-of", default=None)
+    r.add_argument("--profile", default="default")
+    u = sub.add_parser("use", help="select the profile for future starts")
+    u.add_argument("name")
+    return p
+
+
+def _run_vocab(rest: list[str]) -> int:
+    """Daemon-less vocab group (PRD §4.11): 0 ok, 64 usage (via parse_argv), 1 store error.
+
+    Placed BEFORE socket resolution in main() — with XDG_RUNTIME_DIR unset this still
+    works; exit 2 is NEVER produced here. The store is the source of truth for the
+    semantics (idempotence, last-correction-keeps-hint, profile auto-create); this
+    function only formats ChangeResult — never re-implements rules, never repairs a
+    broken store, never creates the file on error (fixed-words stderr, str(e) only —
+    the store guarantees the message carries no raw bytes).
+    """
+    sub = parse_argv(_build_vocab_parser(), rest)
+    if sub is None:
+        return _EX_USAGE
+    try:
+        store = default_store()
+        if sub.verb == "add":
+            res = store.add(sub.term, sub.instead_of, sub.profile)
+        elif sub.verb == "remove":
+            res = store.remove(sub.term, sub.instead_of, sub.profile)
+        elif sub.verb == "use":
+            res = store.use(sub.name)
+        else:  # list
+            print(f"selected profile: {store.selection()}")
+            rows = store.listing(sub.profile)
+            if not rows:
+                print("no entries")
+            for term, heards, inherited in rows:
+                mark = "* " if inherited else "  "
+                tail = f"  -> {', '.join(heards)}" if heards else ""
+                print(f"{mark}{term}{tail}{' (inherited)' if inherited else ''}")
+            return 0
+        if sub.verb == "use":
+            print((f"using profile {res.profile}; applies on the next start") if res.changed
+                  else f"unchanged: profile {res.profile}")
+        else:
+            pair = f"{res.term}" + (f" -> {sub.instead_of}" if sub.instead_of else "")
+            print((f"changed: {pair} in profile {res.profile}; applies on the next start") if res.changed
+                  else f"unchanged: {pair} in profile {res.profile}")
+        return 0
+    except VocabularyError as e:  # fixed-code, fixed-words message (never raw bytes)
+        print(f"voicectl: vocab: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:  # io_error wording parity
+        print(f"voicectl: vocab: io_error: {e}", file=sys.stderr)
+        return 1
 
 
 def _notify(summary: str, body: str = "", *, urgency: str = "normal") -> None:
@@ -835,6 +933,15 @@ def main(argv: list[str] | None = None) -> int:
     non-recover command — all validated BEFORE any I/O; the id must be the UUIDv4 'status'
     shows, checked with the daemon's own is_uuid_v4).
     """
+    if argv is None:
+        argv = sys.argv[1:]
+    # PRD §4.11 (P1.M4.T2.S1): the vocab group is DAEMON-LESS — intercepted HERE, before
+    # the top-level parse and ANY socket resolution, so it works with no daemon running
+    # and exit 2 stays exclusive to daemon-not-running. The sub-parser owns ALL vocab
+    # parsing: usage errors route through parse_argv → 64 (never 2), store errors → 1,
+    # success → 0, `vocab --help` → SystemExit(0) with the workflow epilog.
+    if argv and argv[0] == "vocab":
+        return _run_vocab(list(argv[1:]))
     args = parse_argv(_build_parser(), argv)   # BUG-009: argparse-level usage errors → 64
     if args is None:
         return _EX_USAGE

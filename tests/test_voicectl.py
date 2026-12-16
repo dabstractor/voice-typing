@@ -212,8 +212,10 @@ class _StubDaemon:
         self.calls.append("stop")
         self._listening = False
 
-    def cancel(self):
+    def cancel(self, *, keystroke_deleted_char: bool = True):
         # P1.M2.T7.S1: mirror VoiceTypingDaemon.cancel() — records the call, returns the shape.
+        # The socket/CLI path passes keystroke_deleted_char=False (daemon._dispatch, BUG-004);
+        # the stub must accept the same keyword-only contract the real daemon honors.
         self.calls.append("cancel")
         return {"ok": True, "listening": self._listening, **self.status_snapshot()}
 
