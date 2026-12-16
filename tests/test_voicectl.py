@@ -1103,3 +1103,82 @@ def test_context_round_trip_over_real_server(monkeypatch, capsys, running_server
     assert srv._daemon.calls == [("start-context", "piped seed\n", None)]  # raw wire value
     # (the CLIENT never strips — the daemon's _normalize_context owns .strip(); an echo-style
     # trailing newline must not become prompt text server-side)
+
+
+# --- BUG-009 (P1.M2.T2.S1): argparse-level usage errors → 64; 2 stays exclusive -----------
+
+def test_argparse_unknown_option_is_usage_error_64(monkeypatch, capsys):
+    """An UNKNOWN OPTION is an argparse-level error: argparse prints its own usage + error to
+    stderr and raises SystemExit(2); parse_argv maps it to 64 (the reserved code for usage).
+    XDG is deliberately unset so a mis-routed path would surface as 2 (daemon-down)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["status", "--bogus"]) == 64
+    err = capsys.readouterr()
+    assert "usage error (exit 64" in err.err
+    assert "reserved for daemon-not-running" in err.err
+    assert err.out == ""
+
+
+def test_argparse_third_positional_is_usage_error_64(monkeypatch, capsys):
+    """A THIRD positional is also argparse-level (the parser accepts exactly two): valid
+    UUID + extra for recover, and two extras for toggle — both exit 64 with the fixed line."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["recover", "123e4567-e89b-42d3-a456-426614174000", "extra"]) == 64
+    err = capsys.readouterr()
+    assert "usage error (exit 64" in err.err and "reserved for daemon-not-running" in err.err
+    assert err.out == ""
+    assert ctl.main(["toggle", "extra", "more"]) == 64
+    err = capsys.readouterr()
+    assert "usage error (exit 64" in err.err and err.out == ""
+
+
+def test_manual_usage_errors_still_64(monkeypatch):
+    """Regression (Critical #3): the POST-parse manual checks must keep firing unchanged —
+    `toggle extra` (2 positionals, argparse accepts them; the manual id-with-non-recover
+    check rejects), unknown command, and the missing-command path."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["toggle", "extra"]) == 64
+    assert ctl.main(["bogus"]) == 64
+    assert ctl.main([]) == 64
+
+
+def test_help_still_exits_zero(capsys):
+    """--help travels the SAME SystemExit seam with code 0: the helper re-raises anything
+    that is not 2, so the [project.scripts] sys.exit(main()) wrapper keeps exiting 0."""
+    with pytest.raises(SystemExit) as ei:
+        ctl.main(["--help"])
+    assert ei.value.code == 0
+    out = capsys.readouterr()
+    assert "Exits 0 on success" in out.out
+    assert "usage error" not in out.err
+
+
+def test_daemon_not_running_valid_command_still_exit_2(monkeypatch, capfd):
+    """Critical #4: a VALID command with the daemon down still returns 2 (the exclusive
+    code) — the helper only converts argparse's own errors, never the XDG/daemon paths."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main(["status"]) == 2
+    assert "not running" in capfd.readouterr().err
+
+
+def test_parse_argv_helper_contract(monkeypatch, capsys):
+    """The exported helper's direct contract (reused by P1.M4.T2.S1's vocab sub-parser):
+    valid argv -> Namespace; argparse usage error -> None (+ fixed stderr line); --help ->
+    SystemExit(0) propagates; any OTHER SystemExit code propagates unchanged."""
+    parser = ctl._build_parser()
+    ns = ctl.parse_argv(parser, ["status"])
+    assert ns.cmd == "status"
+    assert ctl.parse_argv(parser, ["status", "--bogus"]) is None
+    err = capsys.readouterr().err
+    assert "usage error (exit 64" in err and "reserved for daemon-not-running" in err
+    with pytest.raises(SystemExit) as ei:
+        ctl.parse_argv(parser, ["--help"])
+    assert ei.value.code == 0
+
+    class _Rude:  # a parser whose parse_args exits with a non-2/non-0 code
+        def parse_args(self, argv):
+            raise SystemExit(3)
+
+    with pytest.raises(SystemExit) as ei:
+        ctl.parse_argv(_Rude(), ["status"])
+    assert ei.value.code == 3

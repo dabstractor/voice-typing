@@ -611,7 +611,10 @@ def _copy_session_to_clipboard(text: str) -> tuple[bool, str]:
 def _build_parser() -> argparse.ArgumentParser:
     """argparse with one optional positional `cmd`. choices validation is intentionally NOT done
     here — main() validates against _COMMANDS so usage errors map to exit 64 (EX_USAGE), not
-    argparse's SystemExit(2) which would collide with the daemon-not-running code (PRD §4.8)."""
+    argparse's SystemExit(2) which would collide with the daemon-not-running code (PRD §4.8).
+    BUG-009 (P1.M2.T2.S1): argparse's OWN SystemExit(2) — an unknown option or a third
+    positional — is caught by parse_argv() and mapped to 64 as well; --help's SystemExit(0)
+    propagates unchanged."""
     parser = argparse.ArgumentParser(
         prog="voicectl",
         # Raw: the help text is rendered verbatim. The default formatter re-wraps the epilog
@@ -679,6 +682,27 @@ def _build_parser() -> argparse.ArgumentParser:
         "busy: a native editor session owns the mic",
     )
     return parser
+
+
+def parse_argv(parser: argparse.ArgumentParser, argv: list[str] | None
+               ) -> argparse.Namespace | None:
+    """parse_args that maps ARGPARSE's own usage errors to exit 64 (BUG-009 / PRD §4.8).
+
+    argparse prints its usage + "error: …" to stderr and raises SystemExit(2) for an unknown
+    option or an extra positional — the code voicectl reserves EXCLUSIVELY for daemon-not-
+    running. Catch it: code 2 → print the usage + a fixed line and return None (the caller
+    returns _EX_USAGE). Any other code propagates unchanged — --help's SystemExit(0) must keep
+    exiting 0. The vocab sub-parser (P1.M4.T2.S1) reuses this for its own argparse errors.
+    """
+    try:
+        return parser.parse_args(argv)
+    except SystemExit as e:
+        if e.code == 2:
+            print(parser.format_usage(), end="", file=sys.stderr)
+            print("voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)",
+                  file=sys.stderr)
+            return None
+        raise
 
 
 def _notify(summary: str, body: str = "", *, urgency: str = "normal") -> None:
@@ -784,6 +808,9 @@ def main(argv: list[str] | None = None) -> int:
     every path returns an int (the [project.scripts] wrapper does sys.exit(main())). The command
     is validated HERE (not by argparse choices) so usage errors map to 64 while 2 stays exclusive
     to daemon-not-running (PRD §4.8, bugfix Issue 7). --help still exits 0 via argparse as usual.
+    BUG-009 (P1.M2.T2.S1): this holds for ARGPARSE's own errors too — unknown flags and extra
+    positionals go through parse_argv(), which maps argparse's SystemExit(2) to 64 (never leaks
+    2); --help's SystemExit(0) is the one documented exception that propagates.
 
     Migration (validation Issue 2): a command found in _ALIASES ('toggle-lite') is remapped to
     its canonical name BEFORE validation, so a Rev 1 caller arms dictation instead of dying
@@ -808,7 +835,9 @@ def main(argv: list[str] | None = None) -> int:
     non-recover command — all validated BEFORE any I/O; the id must be the UUIDv4 'status'
     shows, checked with the daemon's own is_uuid_v4).
     """
-    args = _build_parser().parse_args(argv)
+    args = parse_argv(_build_parser(), argv)   # BUG-009: argparse-level usage errors → 64
+    if args is None:
+        return _EX_USAGE
     cmd: str | None = args.cmd  # None when no command given (positional is nargs='?')
     if cmd is not None:
         cmd = _ALIASES.get(

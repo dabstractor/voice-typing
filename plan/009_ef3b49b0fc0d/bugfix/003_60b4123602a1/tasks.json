@@ -263,7 +263,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "Cancel and CLI exit-code contracts (BUG-004, BUG-009)",
-          "status": "Researching",
+          "status": "Complete",
           "description": "The socket/keybind cancel path rewinds the whole pending tail (evdev keeps the -1), and every argparse-level usage error exits 64 so exit 2 stays exclusive to daemon-not-running.",
           "tasks": [
             {
@@ -294,14 +294,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Usage errors exit 64 uniformly (BUG-009)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "argparse's SystemExit(2) escapes for unknown options and extra positionals; one helper converts usage failures to 64 while --help still exits 0 and daemon-not-running keeps 2.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "parse_argv helper: argparse usage errors -> 64; keep 2 for daemon-not-running",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/cancel_cli_and_suite.md (BUG-009). ctl.py `main` :744: `args = _build_parser().parse_args(argv)` :773 lets argparse SystemExit(2) escape (unknown option, 3rd positional) while `--help` exits 0 through the same seam; manual 64s exist only after parsing (:779-815); exit 2 is reserved for daemon-not-running (:833-839, :907-911). Docstring :612-614 and the help text promise 64 for usage errors. Existing exit-code tests in tests/test_voicectl.py: 64 at :77/:308/:315/:726/:837, 2 at :86-95/:284/:291/:300; none exercise argparse-level errors.\n2. INPUT: `_build_parser()` :611-682 (positionals `cmd` and `id`, both nargs='?'); `_EX_USAGE` :151.\n3. LOGIC: add `parse_argv(parser, argv) -> argparse.Namespace | None`: call `parser.parse_args` inside try/except SystemExit - code 2 -> print `parser.format_usage()` plus 'voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)' to stderr and return None; any other code (0 for --help) -> `raise`. Use it at :773 (None -> return 64). Export it for the `vocab` sub-parser (P1.M4.T2.S1). Tests (in-process `ctl.main([...])`): `status --bogus` -> 64; `recover <uuid> extra` -> 64; `toggle extra` and `bogus` stay 64; `main(['--help'])` raises SystemExit(0); daemon down (XDG_RUNTIME_DIR unset) still 2.\n4. OUTPUT: `parse_argv` + uniform exit codes, reused by P1.M4.T2.S1.\n5. MOCKING: none (pure argv).\n6. DOCS: [Mode A] keep the `_build_parser` docstring and the `--help` description accurate. Verify: `timeout 120 .venv/bin/python -m pytest tests/test_voicectl.py -q` (bash 180); `XDG_RUNTIME_DIR=/nonexistent timeout 30 .venv/bin/voicectl status --bogus; echo $?` -> 64.",
@@ -320,21 +320,21 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Hermetic suite integrity (BUG-006)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "The whole-directory hermetic pytest run is red because test_cuda_check imports torch/ctranslate2 in-process; make the file hermetic by construction so the strict 'torch must never load' assertion is meaningful again.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Keep the whole-directory hermetic sweep green",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Block heavy imports inside tests/test_cuda_check.py and patch the last unpatched probe.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Autouse heavy-import blocker in tests/test_cuda_check.py + patch _ctranslate2_version",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/cancel_cli_and_suite.md (BUG-006). tests/test_cuda_check.py `test_main_cpu_verdict_exit_1_and_tiny_en` :74-85 patches only `_cuda_device_count` + `_torch_cuda_available`; `_main()` :145-~170 still calls `_ctranslate2_version()` :161 (real `import ctranslate2` at cuda_check.py:92, and torch on this install). Victim: tests/test_native_editor_harness.py `_HEAVY` :56, assertion :142-143 in `test_seeded_start_over_budget_applies_via_real_tokenizer` :131-148. The sibling test :58-72 patches all three probes.\n2. INPUT: cuda_check.py lazy probes `_cuda_device_count` :66-86, `_ctranslate2_version` :89-95, `_torch_cuda_available` :98-107 (all handle exceptions).\n3. LOGIC: autouse fixture in tests/test_cuda_check.py: `monkeypatch.setitem(sys.modules, name, None)` for 'torch', 'ctranslate2', 'faster_whisper' (importing a None entry raises ImportError; `_main` already degrades) so the file is hermetic by construction; also patch `_ctranslate2_version` in the CPU test like its sibling. Keep the harness assertion strict.\n4. OUTPUT: a green whole-directory sweep; the AGENTS.md hermetic claim is true again (do not edit AGENTS.md).\n5. MOCKING: the sys.modules blocker only.\n6. DOCS: none. Verify: `timeout 120 .venv/bin/python -m pytest tests/test_cuda_check.py tests/test_native_editor_harness.py -q` (bash 180), then the sweep `timeout 1500 .venv/bin/python -m pytest tests -q --tb=short -p no:cacheprovider --ignore=tests/test_feed_audio.py --ignore=tests/test_streaming.py` (bash 1560; expect 0 failed).",
