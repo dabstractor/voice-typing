@@ -11,7 +11,7 @@
           "type": "Milestone",
           "id": "P1.M1",
           "title": "Restore a truthful verification baseline (hermetic suite + validator harness)",
-          "status": "Researching",
+          "status": "Complete",
           "description": "Make the hermetic suite green again by fixing the one stale test (BUG-001, Major) and correct the validator harness's C2 check so it expects the first arm to succeed with an unwritable state dir. No product code changes in this milestone.",
           "tasks": [
             {
@@ -42,14 +42,14 @@
               "type": "Task",
               "id": "P1.M1.T2",
               "title": "Update validator harness C2 to expect first-arm success with an unwritable state dir",
-              "status": "Researching",
+              "status": "Complete",
               "description": "plan/010_8767744c76e2/validate.sh's e2e check `first-arm-write-failure` (C2) still assumes the first arm fails and the second arm recovers; since the Issue 1 fix the first arm succeeds and the second toggles off, so the check records a false FAIL. Rewrite the PASS condition and messages to the correct behavior.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T2.S1",
                   "title": "Rewrite the C2 first-arm-write-failure check's PASS condition and messages",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — plan/010_8767744c76e2/validate.sh lines 888-900 (check `C2 first-arm-write-failure`): after `chmod 555 \"$RUN/voice-typing\"`, toggle#1 gives rc/out/ph1 (NEVER asserted), `chmod 755`, toggle#2 gives rc2/out2/ph2/lit2, and PASS is exactly `[ $rc2 -eq 0 ] && [ \"$lit2\" = \"true\" ]` where lit2 = `jq -r '.listening' \"$STATE\"` read from the STATE FILE. With the Issue 1 fix toggle#1 SUCCEEDS (rc=0, reply carries 'listening: on') despite the unwritable state dir, so toggle#2 legitimately toggles OFF and lit2=false produces a false FAIL (plan/010_8767744c76e2/bugfix/001_9a5d90494062/architecture/system_context.md, 'Validator harness C2'). The original wedge the check was written against is described in plan/010_8767744c76e2/validation_report.md:36-42.\n2. INPUT: The existing block at lines 888-900 and its helpers `vt`, `vtq`, `st`, `dalive`, `dpid`, `trim` (lines 632-665). Nothing else; no product code is involved.\n3. LOGIC: Rewrite the comment (888-890) to the new desired behavior: the FIRST arm succeeds while the state dir is unwritable (in-memory arm, no wedge), the daemon stays healthy, and arming still works once writable. New PASS condition: toggle#1 `rc -eq 0` AND `out` contains 'listening: on' (and/or `ph1` from `vt status` is the listening/armed phase) AND `dalive c2` AND toggle#2 `rc2 -eq 0` AND `lit2 = false` (a clean toggle-off, now persistable since the dir is writable) AND zero `Traceback` lines in `$SCRATCH/c2/daemon.log`. Use the toggle#1 reply and `status` for the post-arm assertion — NOT the state file (toggle#1 cannot persist it). Rewrite the `bad` message to describe THIS failure mode (arm refused, wedge, daemon died, or second toggle wrong) instead of the retired rc=124 narrative. Keep the id `first-arm-write-failure`, the `ok e2e` / `bad e2e` wrappers, the teardown line (900) and the e2e phase's row count >= 50. Edit ONLY plan/010_8767744c76e2/validate.sh; leave plan/010_8767744c76e2/validation/validate.sh (byte-equal run snapshot), validation_report.md and validation_result.json untouched.\n4. OUTPUT: `bash -n plan/010_8767744c76e2/validate.sh` clean. A live re-run is OPTIONAL and heavyweight: the harness only runs from a checkout root that contains .venv, so use a scratch copy (bounded, torn down), invoke `VALIDATE_PHASES=\"e2e\" timeout 2400 bash validate.sh` under a bash-tool timeout well above that, and verify teardown (`ls /tmp/vt-validate.*` shows no leftovers). The e2e phase uses private runtime dirs and backend=null — do NOT stop or restart the user's live systemd unit. Record which verification was done. MOCKING: the harness supplies its own scripted host.\n5. DOCS: none — the harness is not user-facing documentation; its inline comment is updated as part of the change.",
@@ -73,14 +73,14 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "vocab list validates --profile before printing anything (BUG-002)",
-              "status": "Planned",
+              "status": "Ready",
               "description": "`voicectl vocab list --profile nope` currently prints the saved profile's header (and rows) to stdout before store.listing() raises unknown_profile. Make the error reply clean: stderr only, empty stdout, rc=1.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "Call store.listing() before the 'selected profile' header in _run_vocab",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py `_run_vocab` list branch (~863-864) prints `selected profile: {store.selection()}` BEFORE `rows = store.listing(sub.profile)`; vocabulary.py:374-386 `listing()` raises `VocabularyError('unknown_profile', ...)` for an unknown explicit profile, which the `except VocabularyError` at the bottom of `_run_vocab` turns into `voicectl: vocab: unknown_profile: unknown profile 'nope'` on stderr + rc=1 — but stdout already carries the header (and rows) of the SAVED profile.\n2. INPUT: `_run_vocab(rest)` in ctl.py; `VocabularyStore.listing(profile)` and `.selection()` in vocabulary.py (do not change them).\n3. LOGIC: In the `else:  # list` branch call `rows = store.listing(sub.profile)` FIRST so an unknown profile raises before any stdout write, THEN print the header and rows exactly as today. `--profile` unset (None) keeps listing the selected profile. Reuse the existing except path — no new error text. MOCKING: none — the store is file-based under $XDG_CONFIG_HOME; use tmp_path / monkeypatched XDG_CONFIG_HOME like the existing vocab-group tests in tests/test_voicectl.py and tests/test_vocabulary_store.py. Add a test asserting `vocab list --profile nope` gives rc=1, `out == ''`, the unknown_profile line on stderr, and that a valid `--profile` still prints header + rows.\n4. OUTPUT: Clean error reply for an unknown explicit profile; valid listings unchanged.\n5. DOCS: none — README.md:519 (`voicectl vocab list [--profile NAME]  own vs inherited entries + the selected profile`) and `voicectl vocab --help` stay accurate; no help text changes.",

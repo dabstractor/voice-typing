@@ -885,17 +885,30 @@ TOML
     fi
     chmod 755 "$RO" 2>/dev/null
 
-    # ---- C2: the SAME failure at the FIRST ARM (tmpfs full / runtime dir unwritable while
-    #          disarmed). Desired: one error reply, daemon healthy, arming works again once the
-    #          disk recovers. (AGENTS.md wedge class: an arm that never returns.)
+    # ---- C2: the runtime dir becomes UNWRITABLE while disarmed, then the user arms (tmpfs
+    #          full / XDG_RUNTIME_DIR perms). Desired (post Issue-1 fix): the FIRST arm SUCCEEDS
+    #          as an in-memory arm — no wedge, one clean reply — the daemon stays healthy, and
+    #          arming keeps working once the dir is writable again. The post-arm assertion reads
+    #          the toggle#1 REPLY + `status` (the live view): with the dir unwritable, state.json
+    #          cannot be persisted, so the STATE FILE is not a valid source for toggle#1.
     sandbox c2; boot c2 >/dev/null 2>&1; chmod 555 "$RUN/voice-typing"
-    out="$(timeout -k 2 12 "$VTCTL" toggle 2>&1)"; rc=$?; ph1="$(vt status 2>/dev/null | grep '^phase:' | awk '{print $2}')"
+    out="$(timeout -k 2 12 "$VTCTL" toggle 2>&1)"; rc=$?
+    # post-arm truth = the daemon's LIVE status flags (raw socket, the A3 idiom) + its phase.
+    # NOT the state file (dir is 555 -> cannot be persisted) and NOT the `listening` PHASE: after a
+    # successful arm the phase is `idle` (loaded, awaiting VAD); `listening` is set only by the VAD
+    # callbacks, which fire on an explicit `inject vad` that this block deliberately does not do.
+    j1="$(timeout -k 5 20 "$PY" -c 'import json,socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(sys.argv[1]); s.sendall((json.dumps({"cmd":sys.argv[2]})+"\n").encode()); print(s.recv(65536).decode().split("\n")[0])' "$SOCK" status 2>&1)"
+    arm1="$(printf '%s' "$j1" | jq -r '(.listening == true) and (.models_loaded == true) and (.load_error == "")' 2>/dev/null || echo false)"
+    ph1="$(printf '%s' "$j1" | jq -r '.phase // "?"' 2>/dev/null)"; [ "$ph1" = "?" ] && ph1="$(vt status 2>/dev/null | grep '^phase:' | awk '{print $2}')"
     chmod 755 "$RUN/voice-typing"
     out2="$(timeout -k 2 8 "$VTCTL" toggle 2>&1)"; rc2=$?; ph2="$(vt status 2>/dev/null | grep '^phase:' | awk '{print $2}')"; lit2="$(st '.listening')"
-    if [ $rc2 -eq 0 ] && [ "$lit2" = "true" ]; then
-      ok e2e first-arm-write-failure "unwritable state at first arm: rc=$rc '$(trim "$out" 80)'; phase $ph1 -> $ph2; arming RECOVERS once writable (rc=0)"
+    tb2="$(grep -c Traceback "$SCRATCH/c2/daemon.log" 2>/dev/null || true)"
+    if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q 'listening: on' \
+       && [ "$arm1" = "true" ] && printf '%s' "$ph1" | grep -qxE 'idle' && dalive c2 \
+       && [ $rc2 -eq 0 ] && [ "$lit2" = "false" ] && [ "${tb2:-0}" -eq 0 ]; then
+      ok e2e first-arm-write-failure "unwritable state at first arm: toggle#1 rc=0 '$(trim "$out" 80)' phase=$ph1 status.listening/models_loaded=true load_error='' (in-memory arm, no wedge); daemon healthy; toggle#2 rc=0 '$(trim "$out2" 80)' phase=$ph2 listening=$lit2 — clean toggle-off once writable; tracebacks=0"
     else
-      bad e2e first-arm-write-failure "unwritable state at the FIRST ARM wedges arming: toggle#1 rc=$rc '$(trim "$out" 90)'; phase stuck '$ph1'; after the dir is writable again toggle#2 rc=$rc2 '$(trim "$out2" 90)' phase='$ph2' — every later arm hangs until the client timeout (124) / the handler dies silently; daemon log tracebacks=$(grep -c Traceback "$SCRATCH/c2/daemon.log" 2>/dev/null)"
+      bad e2e first-arm-write-failure "unwritable state at the FIRST ARM: toggle#1 rc=$rc '$(trim "$out" 90)' phase='$ph1' status.flags_ok='$arm1' (expected rc=0 + 'listening: on' + phase idle + listening/models_loaded true); daemon alive=$(dalive c2 && echo yes || echo NO); after chmod 755 toggle#2 rc=$rc2 '$(trim "$out2" 90)' phase='$ph2' listening='$lit2' (expected rc=0 + listening=false); tracebacks=${tb2:-?} :: $(trim "$(dlog c2 6 | grep -iE 'error|OSError|Permission|Traceback' | head -n 3)" 300)"
     fi
     timeout -k 2 8 "$VTCTL" stop >/dev/null 2>&1; p="$(dpid c2)"; kill -TERM "$p" 2>/dev/null; wait_gone c2 8 || { kill -KILL "$p" 2>/dev/null; bad e2e first-arm-teardown "daemon would not exit on SIGTERM after the wedged arm"; }
 
