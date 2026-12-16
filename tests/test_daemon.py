@@ -2985,6 +2985,38 @@ def test_main_calls_run_start_stop_and_restore(monkeypatch):
     assert restored["called"] is True  # restore() ran in finally
 
 
+def test_main_config_error_logs_one_line_no_traceback(monkeypatch, caplog):
+    """BUG-005: a config ValueError/TypeError → ONE friendly line, no traceback in the journal."""
+    def _boom(*a, **k):
+        raise ValueError("[output] unknown key(s) graceful_stop (known: backend)")
+
+    monkeypatch.setattr(daemon.VoiceTypingConfig, "load", _boom)
+    caplog.set_level(logging.ERROR, logger="voice_typing")
+    rc = daemon.main()
+    assert rc == 1
+    recs = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(recs) == 1
+    assert recs[0].exc_info is None
+    assert recs[0].getMessage() == (
+        "failed to load config: [output] unknown key(s) graceful_stop (known: backend)"
+    )
+
+
+def test_main_unexpected_config_load_error_keeps_traceback(monkeypatch, caplog):
+    """Negative control: any other exception keeps the traceback form (the split is enforced)."""
+    def _boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(daemon.VoiceTypingConfig, "load", _boom)
+    caplog.set_level(logging.ERROR, logger="voice_typing")
+    rc = daemon.main()
+    assert rc == 1
+    recs = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(recs) == 1
+    assert recs[0].exc_info is not None
+    assert recs[0].getMessage() == "failed to load config; exiting"
+
+
 def test_main_wires_on_quit_to_daemon_shutdown(monkeypatch):
     bag = {}
 

@@ -38,7 +38,7 @@ from __future__ import annotations
 import os
 import tomllib
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -668,9 +668,10 @@ class VoiceTypingConfig:
 
         Each table ([asr]/[output]/[cancel]/[audio]/[feedback]/[filter]/[log]) overlays its
         dataclass defaults — only present keys override; missing tables/keys keep
-        defaults. Unknown keys raise TypeError (dataclass __init__ rejects them) so a
-        typo'd config key surfaces loudly instead of being silently ignored. Unknown
-        top-level TABLES raise TypeError the same way (BUG-006): a typo'd section
+        defaults. Unknown keys raise ValueError naming the section, the key(s) and the
+        known set (BUG-005) so a typo'd config key surfaces loudly in the friendly
+        [section] shape instead of being silently ignored. Unknown
+        top-level TABLES raise ValueError the same way (BUG-006): a typo'd section
         header like [outpt] would otherwise silently disable an entire feature.
         Malformed TOML is caught upstream by tomllib (TOMLDecodeError); a scalar where
         a table is expected raises TypeError via the Mapping check here.
@@ -680,7 +681,7 @@ class VoiceTypingConfig:
         # CONTENT validation stays with each section's own __init__/__post_init__.
         unknown = set(data) - _KNOWN_TABLES
         if unknown:
-            raise TypeError(
+            raise ValueError(
                 f"unknown config table(s): {', '.join(f'[{t}]' for t in sorted(unknown))}; "
                 f"known tables: {', '.join(sorted(_KNOWN_TABLES))}"
             )
@@ -690,6 +691,19 @@ class VoiceTypingConfig:
             if not isinstance(section, Mapping):
                 raise TypeError(
                     f"[{table_name}] must be a TOML table, got {type(section).__name__}"
+                )
+            # BUG-005 fail-fast gate BEFORE the dataclass call: a typo'd key must surface in the
+            # friendly [section] shape with the known set, never as a raw "unexpected keyword
+            # argument" TypeError. ValueError (not TypeError): the container is right, a NAME is
+            # wrong — the asr.device bad-VALUE precedent. Only KEY NAMES are printed (never values).
+            # Isolated block on purpose: P1.M3.T1.S2 carves the deprecated [output].graceful_stop
+            # alias out right here.
+            known = [f.name for f in fields(section_cls)]
+            unknown = set(section) - set(known)
+            if unknown:
+                raise ValueError(
+                    f"[{table_name}] unknown key(s) {', '.join(sorted(unknown))} "
+                    f"(known: {', '.join(known)})"
                 )
             return section_cls(**section)
 

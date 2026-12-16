@@ -147,21 +147,21 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Config load robustness (unknown keys, deprecated [output].graceful_stop)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "An unknown key inside a known table surfaces as a raw dataclass TypeError and crash-loops the daemon under Restart=on-failure — and PRD §4.5's own sample triggers it. Replace it with the friendly [section] error format and accept the documented misplaced key as a deprecated alias.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Friendly unknown-key rejection and a deprecated [output].graceful_stop alias (BUG-005)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Make VoiceTypingConfig.from_toml reject unknown keys and tables with the friendly '[section] ...' ValueError format, log config errors as one line in daemon.main, and accept `[output].graceful_stop` with a deprecation warning mapped to `[asr].graceful_stop`.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M3.T1.S1",
                   "title": "Reject unknown config keys/tables with a friendly [section] error; one-line daemon log",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/config.py `from_toml._overlay` (~694) does `section_cls(**section)`, so a typo'd key raises a raw `TypeError: OutputConfig.__init__() got an unexpected keyword argument 'graceful_stop'`; unknown top-level tables also raise a raw TypeError (~677-683). daemon.py:6865-6869 catches `Exception`, logs the traceback via `logger.exception('failed to load config; exiting')` and returns 1, so under the shipped unit's Restart=on-failure a one-key typo crash-loops with an unfriendly journal. Pinned tests: tests/test_config.py:138 `test_from_toml_unknown_key_raises`, :341 `test_cancel_unknown_key_raises`, :388/:396/:402 (unknown tables) expect TypeError; the wrong-TYPE tests (:162-171) expect TypeError naming the field and must NOT change.\n2. INPUT: `_overlay(section_cls, table_name)`, `dataclasses.fields(section_cls)` for the known-key list, and the existing friendly typed-error message style (`[asr] post_speech_silence_duration must be ...`).\n3. LOGIC: In `_overlay`, before `section_cls(**section)`, compute the set of section keys minus `{f.name for f in fields(section_cls)}`; if non-empty raise `ValueError` in the friendly format: `[<table>] unknown key(s) a, b (known: ...)`. Give unknown top-level tables the same friendly ValueError (keeping the known-set wording). Wrong-typed values keep raising TypeError exactly as today. Update the `from_toml` docstring (it currently promises 'Unknown keys raise TypeError'). In daemon.py:6865-6869 log a config ValueError/TypeError as ONE `logger.error('failed to load config: %s', exc)` line (no traceback) and keep `logger.exception` for anything else; still return 1. Move the four pinned tests to `pytest.raises(ValueError, match=...)` with the new message; add the PRD repro (`[output] graceful_stop=false` names `[output]` and `graceful_stop` and the known set) and an `[asr] langauge` typo case. MOCKING: none — pure dataclass/TOML tests with tmp_path config files.\n4. OUTPUT: The unknown-key gate in `from_toml` that P1.M3.T1.S2 carves the deprecated alias out of; a friendly one-line daemon boot failure.\n5. DOCS: [Mode A] Update the `from_toml` docstring in voice_typing/config.py. No README change — README documents keys, not error formats (confirm with `grep -n 'unknown key' README.md`).",
@@ -176,7 +176,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S2",
                   "title": "Accept [output].graceful_stop as a deprecated alias of [asr].graceful_stop",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M3.T1.S1"

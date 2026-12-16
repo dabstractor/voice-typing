@@ -136,8 +136,8 @@ def test_from_toml_empty_dict_is_all_defaults():
 
 
 def test_from_toml_unknown_key_raises():
-    """A typo'd key must surface as a loud TypeError, not be silently ignored."""
-    with pytest.raises(TypeError):
+    """A typo'd key must surface as a friendly ValueError, not be silently ignored."""
+    with pytest.raises(ValueError, match=r"\[output\] unknown key\(s\) bakcend"):
         VoiceTypingConfig.from_toml({"output": {"bakcend": "wtype"}})
 
 
@@ -150,7 +150,7 @@ def test_from_toml_section_not_a_table_raises():
 # ---------------------------------------------------------------------------
 # from_toml — wrong-TYPED values raise TypeError at load (bugfix Issue 4 / PRD §4.5)
 #
-# Unknown keys already raise TypeError (test_from_toml_unknown_key_raises). A wrong TYPE
+# Unknown keys already raise ValueError (test_from_toml_unknown_key_raises). A wrong TYPE
 # (e.g. auto_stop_idle_seconds = "thirty") used to load silently and break the feature at
 # runtime (a TypeError the _idle_watchdog swallowed -> auto-stop silently died).
 # AsrConfig/FeedbackConfig __post_init__ (P1.M3.T1.S1) now validates types at construction
@@ -182,8 +182,8 @@ def test_int_for_string_field_raises():
 # Rev 2 streaming-dictation knobs (PRD §4.2quater): asr.context_prompt, output.streaming,
 # [cancel] (on_backspace + devices). The bool fields must be GENUINE bools — int is
 # rejected (the mirror of the numeric guards rejecting bool); devices must be a list of
-# str (FilterConfig.blocklist guard style); unknown [cancel] keys raise TypeError via
-# from_toml's dataclass __init__.
+# str (FilterConfig.blocklist guard style); unknown [cancel] keys raise ValueError via
+# the BUG-005 gate.
 # ---------------------------------------------------------------------------
 
 _REV2_BOOL_FIELDS = (
@@ -339,8 +339,8 @@ def test_cancel_devices_not_shared_between_instances():
 
 
 def test_cancel_unknown_key_raises():
-    """A typo'd [cancel] key (on_backspce) surfaces as a loud TypeError, not silent ignore."""
-    with pytest.raises(TypeError):
+    """A typo'd [cancel] key (on_backspce) surfaces as a friendly ValueError, not silent ignore."""
+    with pytest.raises(ValueError, match=r"\[cancel\] unknown key\(s\) on_backspce"):
         VoiceTypingConfig.from_toml({"cancel": {"on_backspce": True}})
 
 
@@ -380,14 +380,14 @@ def test_audio_defaults_mpris():
 # ---------------------------------------------------------------------------
 
 def test_unknown_top_level_table_raises():
-    """A typo'd section header ([outpt]) must raise TypeError naming the table (BUG-006)."""
-    with pytest.raises(TypeError, match="outpt"):
+    """A typo'd section header ([outpt]) must raise ValueError naming the table (BUG-006)."""
+    with pytest.raises(ValueError, match="outpt"):
         VoiceTypingConfig.from_toml({"outpt": {"backend": "ydotool"}})
 
 
 def test_unknown_table_alongside_known_raises():
     """Mixed known + unknown tables raise: the real-world typo from BUG-006's repro."""
-    with pytest.raises(TypeError, match="cancell"):
+    with pytest.raises(ValueError, match="cancell"):
         VoiceTypingConfig.from_toml(
             {"asr": {"device": "cuda"}, "cancell": {"on_backspace": True}}
         )
@@ -395,14 +395,60 @@ def test_unknown_table_alongside_known_raises():
 
 def test_unknown_table_empty_mapping_content_raises():
     """A bare typo'd section with NO keys still fails — the header itself is the typo."""
-    with pytest.raises(TypeError, match="typo"):
+    with pytest.raises(ValueError, match="typo"):
         VoiceTypingConfig.from_toml({"typo": {}})
 
 
 def test_unknown_table_error_names_known_set():
     """The message lists the known tables so the fix is actionable from journalctl alone."""
-    with pytest.raises(TypeError, match="known tables.*\\blog\\b"):
+    with pytest.raises(ValueError, match="known tables.*\\blog\\b"):
         VoiceTypingConfig.from_toml({"outpt": {}})
+
+
+# ---------------------------------------------------------------------------
+# BUG-005: unknown keys/tables fail with the friendly [section] ValueError shape;
+# wrong-TYPED values keep their TypeError contract (above); the daemon journal gets
+# ONE friendly line (tests/test_daemon.py pins the log shape).
+# ---------------------------------------------------------------------------
+
+def test_prd_sample_output_graceful_stop_names_section_key_and_known_set():
+    """PRD §4.5's own sample ([output] graceful_stop) → friendly error, never a raw TypeError."""
+    with pytest.raises(ValueError) as e:
+        VoiceTypingConfig.from_toml({"asr": {"language": "en"}, "output": {"graceful_stop": False}})
+    m = str(e.value)
+    assert "[output]" in m and "graceful_stop" in m
+    assert "known: backend, append_space, streaming, stream_chunks, delivery, tmux_pane_seed" in m
+
+
+def test_asr_langauge_typo_names_known_set():
+    """The message names the typo'd key AND the known set (language is the real key)."""
+    with pytest.raises(ValueError) as e:
+        VoiceTypingConfig.from_toml({"asr": {"langauge": "en"}})
+    m = str(e.value)
+    assert "[asr] unknown key(s) langauge" in m
+    assert "language" in m
+
+
+def test_multiple_unknown_keys_are_listed_sorted():
+    """Several stray keys are listed deterministically (sorted); the known set stays in field order."""
+    with pytest.raises(ValueError) as e:
+        VoiceTypingConfig.from_toml({"output": {"zeta": 1, "alpha": 2}})
+    assert "alpha, zeta" in str(e.value)
+
+
+def test_unknown_key_error_does_not_leak_value():
+    """Key NAMES only — a stray key's value is never printed (the daemon's privacy posture)."""
+    with pytest.raises(ValueError) as e:
+        VoiceTypingConfig.from_toml({"output": {"secret_key": "hunter2"}})
+    assert "hunter2" not in str(e.value)
+
+
+def test_unknown_key_via_load_file_names_section(tmp_path):
+    """The PRD repro through the FILE path (load → from_toml) fails the same way."""
+    f = tmp_path / "c.toml"
+    f.write_text('[asr]\nlanguage = "en"\n[output]\ngraceful_stop = false\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[output\] unknown key\(s\) graceful_stop"):
+        VoiceTypingConfig.load(str(f))
 
 
 def test_all_known_tables_load():

@@ -6863,6 +6863,13 @@ def main() -> int:
     #    be configured).
     try:
         cfg = VoiceTypingConfig.load()
+    except (TypeError, ValueError) as exc:
+        # A user config error (unknown key/table, wrong type, malformed TOML — TOMLDecodeError
+        # is a ValueError): ONE friendly, actionable line — no traceback in the journal
+        # (BUG-005). Still fatal (return 1) so Restart=on-failure keeps its contract.
+        _setup_logging("INFO")
+        logger.error("failed to load config: %s", exc)
+        return 1
     except Exception:
         _setup_logging("INFO")
         logger.exception("failed to load config; exiting")
