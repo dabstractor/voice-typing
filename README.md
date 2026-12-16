@@ -388,7 +388,9 @@ Safety rails:
 
 While dictating — a tentative fragment on screen — a physical **Backspace** press cancels
 it: the fragment is erased (by subtraction: the rewind compensates `len(tail) − 1`,
-because the keystroke itself already deleted one character), the buffered audio of the
+because the keystroke itself already deleted one character. This subtraction is the
+evdev gesture's: the socket `voicectl cancel` path issues no keystroke and rewinds the
+whole pending fragment.), the buffered audio of the
 in-flight utterance is dropped, and the mic stays hot — just say the sentence again;
 the re-said words type live again from their first words (the post-cancel pause lifts
 as soon as you speak).
@@ -407,7 +409,8 @@ as soon as you speak).
 - Fallback: `voicectl cancel` runs the identical cancel path regardless of evdev, and
   doubles as the automated-test seam. The project ships NO keybindings (PRD §4.10;
   `install.sh` installs none) — if you want cancel on a key, add your own compositor
-  bind that runs `voicectl cancel`.
+  bind that runs `voicectl cancel`. Because this path issues no keystroke, it rewinds
+  the whole pending fragment (no −1).
 
 ## Media ducking while listening
 

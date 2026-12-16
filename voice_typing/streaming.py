@@ -346,8 +346,10 @@ class StreamingOutput:
             self._tail = ""
             self._lead_sep = False
             self._suppressed = True
-            # The cursor now sits one char into the erased fragment (the physical
-            # backspace's compensation) — the next fragment must not fuse onto it.
+            # The cursor now sits where the erased fragment was: one char into it after the
+            # evdev gesture's physical keystroke, or exactly at its start after the socket
+            # `cancel` (which rewinds the whole tail) — in both cases the next fragment
+            # must not fuse onto what remains.
             # (Only when a REAL fragment was erased: a tail-less cancel is plain
             # user editing — the screen state is the user's business, not ours.)
             if self._append_space and had_tail:

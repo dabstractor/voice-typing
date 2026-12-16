@@ -4814,6 +4814,67 @@ def test_cancel_len_1_tail_issues_no_backspace():
     assert d._backend.typed == [], d._backend.typed
 
 
+# BUG-004 (P1.M2.T1.S1, bugfix/003): the socket `voicectl cancel` path has NO keystroke —
+# full len(tail) rewind. The gesture tests above stay verbatim as the GESTURE case.
+def _socket_cancel(d):
+    srv = daemon.ControlServer(d)
+    return srv._dispatch(json.dumps({"cmd": "cancel"}))
+
+
+def test_socket_cancel_rewinds_the_full_pending_tail():
+    """BUG-004: `voicectl cancel` (socket) has NO keystroke — it must rewind the WHOLE pending
+    fragment (len(tail)), not len(tail)-1; the reply shape is unchanged and nothing is recorded."""
+    d, fb = _make_cancel_daemon()
+    d._stream = _FakeStream(tail_len=9)
+    resp = _socket_cancel(d)
+    assert resp["ok"] is True and resp["listening"] is True
+    assert d._backend.typed == [("bs", 9)], d._backend.typed
+    assert d._stream.reset_calls == 1
+    assert fb.finals == []
+
+
+def test_socket_cancel_len_1_tail_erases_the_char():
+    """A 1-char fragment over the socket is erased (bs 1) — no stray char, no belief desync."""
+    d, _fb = _make_cancel_daemon()
+    d._stream = _FakeStream(tail_len=1)
+    _socket_cancel(d)
+    assert d._backend.typed == [("bs", 1)], d._backend.typed
+
+
+def test_socket_cancel_without_tail_issues_no_backspace():
+    """Socket cancel with NO pending tail is still an idempotent no-op on the backend."""
+    d, _fb = _make_cancel_daemon()
+    resp = _socket_cancel(d)
+    assert resp["ok"] is True
+    assert d._backend.typed == [], d._backend.typed
+
+
+def test_cancel_keystroke_flag_matches_the_path():
+    """The kwarg is the seam: default = gesture (len-1); keystroke_deleted_char=False = full rewind."""
+    d, _fb = _make_cancel_daemon()
+    d._stream = _FakeStream(tail_len=8)
+    d.cancel()
+    assert d._backend.typed == [("bs", 7)]
+    d2, _fb2 = _make_cancel_daemon()
+    d2._stream = _FakeStream(tail_len=8)
+    d2.cancel(keystroke_deleted_char=False)
+    assert d2._backend.typed == [("bs", 8)]
+
+
+def test_socket_cancel_under_native_owner_is_busy_with_no_side_effects(monkeypatch):
+    """The busy gate precedes the flag: with a live native owner, BOTH paths reply busy and touch
+    nothing — no backspace, no tail reset (Success Definition d). The owner is stubbed at the
+    daemon's own seam (the test_daemon.py:6316 pattern); the real-reserve gesture-path twin is
+    tests/test_editor_session.py::test_cancel_is_busy_without_side_effects_under_native_owner."""
+    d, _fb = _make_cancel_daemon()
+    d._stream = _FakeStream(tail_len=9)
+    monkeypatch.setattr(d, "_native_owner_live_locked", lambda: True)
+    for resp in (_socket_cancel(d), d.cancel(keystroke_deleted_char=False)):
+        assert resp["ok"] is False and resp["busy"] is True and "native" in resp["error"]
+    assert d._backend.typed == []        # the gate fired BEFORE any rewind
+    assert d._stream.reset_calls == 0    # and BEFORE the tail reset
+
+
 def test_cancel_when_disarmed_is_noop():
     """Disarmed: cancel is an idempotent no-op — ok:true, NO backspace, host.cancel NOT called
     (never touch the recorder while nothing is in flight — the _safe_abort wedge rule)."""

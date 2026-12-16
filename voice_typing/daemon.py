@@ -2971,12 +2971,17 @@ class VoiceTypingDaemon:
         except Exception:
             logger.debug("context-prompt push failed (ignored)", exc_info=True)
 
-    def cancel(self) -> dict:
+    def cancel(self, *, keystroke_deleted_char: bool = True) -> dict:
         """Cancel the pending dictation fragment and KEEP listening (PRD §4.2quater; P1.M2.T7.S1).
 
-        The physical Backspace keystroke already deleted the FIRST character of the tentative
-        tail, so the daemon compensates by SUBTRACTION: press_backspace(max(len(tail) - 1, 0)) —
-        never len(tail) and never a re-type of the fragment. It then aborts the in-flight
+        The rewind compensates for what the caller's invocation already deleted. The evdev
+        Backspace GESTURE (keystroke_deleted_char=True, the default) has already removed the
+        FIRST character of the tentative tail, so it subtracts one: press_backspace(max(len(tail)
+        - 1, 0)). The socket `cancel` command / `voicectl cancel` (keystroke_deleted_char=False —
+        the evdev-free keybind fallback, PRD acceptance #12) issues no keystroke, so it rewinds
+        the WHOLE pending fragment: press_backspace(len(tail)). Either way: never a re-type of
+        the fragment, idempotent when no tail is pending (no backspace — plain user edits are
+        never compensated). It then aborts the in-flight
         utterance with an audio-DISCARDING cancel (host.cancel(): the child drops buffered/queued
         audio so NO late final from the cancelled utterance can land) and resets the streaming
         tail to a fresh one at the current cursor (committed text unchanged — the fragment is
@@ -3007,7 +3012,7 @@ class VoiceTypingDaemon:
                 # Not armed: nothing pending — idempotent no-op (never touch backend/host).
                 return {"ok": True, **self.status_snapshot()}
             tail_len = self._pending_tail_len()
-            n = max(tail_len - 1, 0)  # the keystroke already deleted 1 char
+            n = max(tail_len - (1 if keystroke_deleted_char else 0), 0)  # gesture: the keystroke deleted 1
             if n > 0:  # backends no-op at n<=0 too; the guard is the contract
                 self._backend.press_backspace(n)
             if self._text_in_flight.is_set() and self._host is not None:
@@ -5531,7 +5536,8 @@ class ControlServer:
         if cmd == "cancel":
             # P1.M2.T7.S1 (PRD §4.2quater): drop the pending fragment, keep listening.
             # Idempotent; returns the daemon's own {ok, listening, **status} dict.
-            return self._daemon.cancel()
+            # BUG-004: the socket path has NO physical keystroke — full tail rewind (no −1).
+            return self._daemon.cancel(keystroke_deleted_char=False)
         if cmd == "status":
             return {"ok": True, **self._daemon.status_snapshot()}
         if cmd == "quit":

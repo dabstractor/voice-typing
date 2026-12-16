@@ -263,21 +263,21 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "Cancel and CLI exit-code contracts (BUG-004, BUG-009)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "The socket/keybind cancel path rewinds the whole pending tail (evdev keeps the -1), and every argparse-level usage error exits 64 so exit 2 stays exclusive to daemon-not-running.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Socket cancel rewinds the full pending tail (BUG-004)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "VoiceTypingDaemon.cancel assumes a physical Backspace deleted one character; the socket command (the documented evdev-free keybind fallback, PRD acceptance #12) must rewind len(tail).",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "cancel(keystroke_deleted_char=...) : full rewind for the socket path, -1 for evdev",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/cancel_cli_and_suite.md (BUG-004). daemon.py `cancel()` :2968-3022 takes no args; :3004 `n = max(tail_len - 1, 0)` assumes the physical Backspace already deleted a char. Callers (only two): evdev `_on_cancel_backspace` :2767-2776 (wired `cancel_cb=` :1592, fed by key_listener.py :207-231) and the socket `ControlServer._dispatch` :5525-5528 `return self._daemon.cancel()`. tests/test_daemon.py: `_make_cancel_daemon` :4766-4776, `_FakeStream(tail_len=)` :4750-4763, `_FakeBackend` :739-755, `test_cancel_with_pending_tail_presses_len_minus_1` :4779-4789, `test_cancel_len_1_tail_issues_no_backspace` :4808-4814; in-process socket pattern `daemon.ControlServer(d)` + `srv._dispatch(json.dumps({'cmd':'cancel'}))` (~:4710).\n2. INPUT: `_pending_tail_len()` :2694-2707; `_reset_stream_after_cancel()` :2709-2719; streaming.py `reset_after_cancel` :334-356 (comment :349-350 repeats the -1 assumption).\n3. LOGIC: `def cancel(self, *, keystroke_deleted_char: bool = True)`; `n = max(tail_len - (1 if keystroke_deleted_char else 0), 0)`; `_dispatch` passes `keystroke_deleted_char=False`; the evdev path is unchanged. Fix the docstring :2971-2973 and the streaming comment. Tests: keep the -1 test as the GESTURE case; new socket test: `_make_cancel_daemon()` with `_FakeStream(tail_len=9)` -> `d._backend.typed == [('bs', 9)]`, `reset_calls == 1`, reply ok + listening; tail_len=1 over the socket -> [('bs', 1)] (no belief desync).\n4. OUTPUT: cancel contract documented in P1.M5.T1.S1.\n5. MOCKING: existing fakes; no host threads, no real backend.\n6. DOCS: [Mode A] README.md :374-375 and :391-394 - one sentence: the socket/keybind path (no keystroke) rewinds the whole pending fragment. Verify: `timeout 500 .venv/bin/python -m pytest tests/test_daemon.py -q --tb=no` (bash 560; 0 failed).",
@@ -294,14 +294,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Usage errors exit 64 uniformly (BUG-009)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "argparse's SystemExit(2) escapes for unknown options and extra positionals; one helper converts usage failures to 64 while --help still exits 0 and daemon-not-running keeps 2.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "parse_argv helper: argparse usage errors -> 64; keep 2 for daemon-not-running",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: architecture/cancel_cli_and_suite.md (BUG-009). ctl.py `main` :744: `args = _build_parser().parse_args(argv)` :773 lets argparse SystemExit(2) escape (unknown option, 3rd positional) while `--help` exits 0 through the same seam; manual 64s exist only after parsing (:779-815); exit 2 is reserved for daemon-not-running (:833-839, :907-911). Docstring :612-614 and the help text promise 64 for usage errors. Existing exit-code tests in tests/test_voicectl.py: 64 at :77/:308/:315/:726/:837, 2 at :86-95/:284/:291/:300; none exercise argparse-level errors.\n2. INPUT: `_build_parser()` :611-682 (positionals `cmd` and `id`, both nargs='?'); `_EX_USAGE` :151.\n3. LOGIC: add `parse_argv(parser, argv) -> argparse.Namespace | None`: call `parser.parse_args` inside try/except SystemExit - code 2 -> print `parser.format_usage()` plus 'voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)' to stderr and return None; any other code (0 for --help) -> `raise`. Use it at :773 (None -> return 64). Export it for the `vocab` sub-parser (P1.M4.T2.S1). Tests (in-process `ctl.main([...])`): `status --bogus` -> 64; `recover <uuid> extra` -> 64; `toggle extra` and `bogus` stay 64; `main(['--help'])` raises SystemExit(0); daemon down (XDG_RUNTIME_DIR unset) still 2.\n4. OUTPUT: `parse_argv` + uniform exit codes, reused by P1.M4.T2.S1.\n5. MOCKING: none (pure argv).\n6. DOCS: [Mode A] keep the `_build_parser` docstring and the `--help` description accurate. Verify: `timeout 120 .venv/bin/python -m pytest tests/test_voicectl.py -q` (bash 180); `XDG_RUNTIME_DIR=/nonexistent timeout 30 .venv/bin/voicectl status --bogus; echo $?` -> 64.",
