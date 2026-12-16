@@ -4,7 +4,7 @@
       "type": "Phase",
       "id": "P1",
       "title": "Bug-fix round 001: restore a green suite and harden voicectl, config and text-safety edges",
-      "status": "Planned",
+      "status": "Ready",
       "description": "Post-fix bug hunt at plan 010's validation-fix commit e061ffa. One Major (a stale test that leaves the hermetic suite RED at HEAD) plus seven Minor issues across voicectl's error paths, config loading, vocabulary boundaries, the native-protocol FrameReader and the pre-injection text guard. Also fixes the validator harness's stale C2 expectation so future validation runs stop recording a false FAIL against correct behavior. All findings were verified against the code at HEAD and are recorded in plan/010_8767744c76e2/bugfix/001_9a5d90494062/architecture/.",
       "milestones": [
         {
@@ -312,21 +312,21 @@
           "type": "Milestone",
           "id": "P1.M5",
           "title": "Changeset closeout (final verification sweep, changeset-level docs)",
-          "status": "Planned",
+          "status": "Ready",
           "description": "Run the full hermetic + adapter gates once every fix is in, then sweep README.md for anything the whole delta made stale.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M5.T1",
               "title": "Final hermetic verification sweep",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Confirm the hermetic pytest suite is 0 failed and the adapter suites stay green after all fixes, under the repo's AGENTS.md timeout discipline.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M5.T1.S1",
                   "title": "Run the hermetic sweep and adapter suites; report counts",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",
@@ -355,14 +355,14 @@
               "type": "Task",
               "id": "P1.M5.T2",
               "title": "Sync changeset-level documentation",
-              "status": "Planned",
+              "status": "Ready",
               "description": "Mode B catch-all: make README.md (and any overview doc spanning the delta) consistent with the whole changeset after every implementing subtask and the verification sweep are done.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M5.T2.S1",
                   "title": "Sweep README.md for staleness against the whole changeset",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T1.S1",

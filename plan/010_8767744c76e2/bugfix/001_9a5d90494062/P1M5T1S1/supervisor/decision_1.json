@@ -1,0 +1,23 @@
+{
+  "class": "constraints",
+  "severity": "low",
+  "summary": "The full sweep hit a load-sensitive race in a pre-existing test (test_queue_fault_then_lost_still_terminates_fast drains one frame and expects 'ended', but a queued 'final' can be flushed first); the PRP's literal 'red => report and stop' rule then forbade the single sensible remedy (re-running the sweep) and blocked the three adapter suites.",
+  "takeaway": "A verification-only 'run and report' PRP that says 'red => stop, no fix' should also say what to do about a transient flake in an untouched test (one full re-run), otherwise a single timing blip stalls the whole gate. When a sweep goes red on exactly one id that passes in isolation and lives in a file the changeset never touched, it is a flake: retry_same with a one-re-run authorization, not a replan.",
+  "root_cause": "tests/test_native_socket.py:1208-1219: after emitting 9 'final' frames the test reads exactly ONE frame via c.expect(timeout=4.0) and asserts it equals {'event':'ended','reason':'delivery_failed','recoverable':True}; under full-suite load the pump flushed the queued 'final' (seq 1, 'final number 0') first, so the assertion at line 1218 failed. Verified: (1) the single id passes in isolation at HEAD c431020 ('1 passed in 0.10s', re-confirmed by the supervisor); (2) 'git log --name-only' over all 12 changeset commits (75365aa..c431020) shows none touch tests/test_native_socket.py or any native-socket source, so it is not a regression; (3) the count 2061 passed = 2052 baseline + 9 new S3 tests, all green; (4) PRP Task 1 RED / Success Definition (e) said 'report verbatim and STOP, no fix', and the agent obeyed it literally, so Tasks 2-4 (npm test, tsc, neovim run.sh) never ran because their precondition 'task 1 green' failed.",
+  "action": "retry_same",
+  "agent_guidance": "Your diagnosis was right and your report was exactly what the contract asked for - nothing you did was wrong. Supervisor ruling: the single failing id tests/test_native_socket.py::test_queue_fault_then_lost_still_terminates_fast is a load-sensitive race in a PRE-EXISTING test that no round-001 commit touched (git log --name-only over 75365aa..c431020 confirms), and it passes in isolation at HEAD (I re-ran it: 1 passed in 0.10s). It is a flake, not a changeset regression. What to do now: (1) Re-run the FULL hermetic sweep exactly ONCE more with the identical command from PRP Task 1 (same inner 'timeout 280' and bash-tool timeout 320, -p no:cacheprovider, both --ignore flags). Do NOT use --lf or a per-file run - whole-directory order is the point. (2) If it is green (exit 0, no FAILED/ERROR, >= 2052 passed): proceed straight on to Task 2 (pi npm test + npx tsc --noEmit), Task 3 (neovim run.sh) and Task 4 (scope delta + report) exactly as the PRP specifies, with both timeouts on every command. In the final report keep BOTH sweep attempts verbatim: attempt 1 '1 failed, 2061 passed, 3 skipped, 1 warning in 144.43s' with the failing id and its line-1218 reason, the isolation re-run '1 passed in 0.10s', and attempt 2's summary line - then the adapter counts. Update the sweep_results.md mirror to match (<= 60 lines). (3) If the re-run is red again with ANY id, or wedges (exit 124): report the ids verbatim and stop - no further retries. (4) Still fix NOTHING - no test edits, no source edits, no stash/revert, no excluded suites, no daemon. This one-re-run authorization is recorded under '## Supervisor Amendments' at the end of your PRP; everything else in the PRP is unchanged.",
+  "prp_amended": true,
+  "prp_amendment_kind": "procedural",
+  "files_modified": [
+    "plan/010_8767744c76e2/bugfix/001_9a5d90494062/P1M5T1S1/PRP.md"
+  ],
+  "refresh_prd_baseline": false,
+  "agent": "",
+  "reset_worktree": false,
+  "grants": {"mcp_servers": [], "skills": [], "timeout_seconds": 0},
+  "breakdown_brief": "",
+  "human_action": "",
+  "escalation_reason": "",
+  "blocks": [],
+  "halt_pipeline": false
+}
