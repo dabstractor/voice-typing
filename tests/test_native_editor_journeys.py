@@ -400,6 +400,188 @@ def test_neovim_pty_production_stack_journey():
 
 
 # -------------------------------------------------------------------------
+# Round-004 BUG-001 journey: the PINNED Neovim 0.12 two-process editor structure
+# is what the focus router and `voicectl hotkey` must model. One real editor =
+# a foreground TUI `nvim` + a setsid'ed `nvim --embed` core CHILD (the core
+# publishes the client socket); the round-003 ambiguity fix counted nvim
+# PROCESSES and refused exactly ONE editor as "ambiguous focus: several nvim
+# processes share this window". resolve() now counts EDITORS.
+# NO daemon: the Normal-mode hotkey RPC refuses BEFORE any daemon contact
+# (Insert-only gate), and the private XDG_RUNTIME_DIR keeps the operator's
+# sockets out of scope. Bounds: socket barrier 30 s, every read via select,
+# killpg SIGTERM→SIGKILL teardown on every path (atexit + finally).
+# -------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.environ.get("VT_NVIM_PTY") != "1", reason="set VT_NVIM_PTY=1 to run the PTY journey")
+@pytest.mark.skipif(shutil.which("nvim") is None, reason="nvim binary absent")
+def test_neovim_hotkey_focus_journey(monkeypatch):
+    """One real 0.12 editor under ONE window pid resolves to 'nvim' (the core's socket),
+    the RPC reaches the editor, and `voicectl hotkey` never says 'ambiguous focus'."""
+    from voice_typing import ctl, focus
+
+    tmp = tempfile.mkdtemp(prefix="vt-nvim-hotkey.", dir="/tmp")
+    runtime = os.path.join(tmp, "xdg-runtime")
+    os.makedirs(os.path.join(runtime, "voice-typing", "nvim"), exist_ok=True)
+    home = os.path.join(tmp, "home")
+    os.makedirs(home)
+    plugin_root = os.path.abspath(os.path.join(HERE, "..", "integrations", "neovim"))
+
+    # Pin the binary: this journey models the pinned 0.12 structure only.
+    ver = subprocess.run([shutil.which("nvim"), "--version"], capture_output=True,
+                         text=True, timeout=10).stdout
+    assert "NVIM v0.12" in ver, ver.splitlines()[:1]
+
+    env = {
+        "HOME": home,
+        "XDG_CONFIG_HOME": os.path.join(home, "config"),
+        "XDG_CACHE_HOME": os.path.join(home, "cache"),
+        "XDG_DATA_HOME": os.path.join(home, "data"),
+        "XDG_STATE_HOME": os.path.join(home, "state"),
+        "XDG_RUNTIME_DIR": runtime,  # private: the operator's daemon sockets stay out of scope
+        "PATH": "/usr/bin:/bin",
+        "TERM": "xterm-256color",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    # The way a terminal emulator runs an editor: the "window" bash STAYS as a process and
+    # nvim is its child (a lone command would be exec'd in place — keep bash distinct).
+    inner = (
+        "nvim --clean -u NONE -i NONE -n"
+        f" -c 'set rtp+={plugin_root}'"
+        " -c 'lua require(\"voice_typing\").setup{}'"
+        " -c 'sleep 120'; sleep 120"
+    )
+    pid, fd = pty.fork()
+    if pid == 0:  # child: session leader on the pty — killpg reaches the whole tree
+        try:
+            os.chdir(tmp)
+            os.environ.clear()
+            os.environ.update(env)
+            os.execvp("bash", ["bash", "--noprofile", "--norc", "-c", inner])
+        except Exception:
+            os._exit(127)
+    assert pid > 0  # parent: the child never returns from exec (or _exit(127) above)
+
+    ring = bytearray()
+    da_answered = False
+
+    def pump(timeout=0.2):
+        """Bounded PTY drain; answer the terminal queries nvim makes at boot."""
+        nonlocal ring, da_answered
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            left = max(0.01, deadline - time.monotonic())
+            r, _, _ = select.select([fd], [], [], min(0.1, left))
+            if not r:
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            ring += chunk
+            if len(ring) > RING_CAP:
+                del ring[:-RING_CAP]
+            if not da_answered and b"\x1b[c" in ring:
+                os.write(fd, b"\x1b[?1;2c")  # Device Attributes reply
+                da_answered = True
+            if b"\x1b[6n" in ring:
+                os.write(fd, b"\x1b[1;1R")  # cursor-position report
+        return True
+
+    closed = False
+
+    def close():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(pid, sig)
+            except OSError:
+                break
+            if sig == signal.SIGTERM:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    try:
+                        w, _ = os.waitpid(pid, os.WNOHANG)
+                        if w == pid:
+                            break
+                    except ChildProcessError:
+                        break
+                    time.sleep(0.05)
+        try:
+            os.waitpid(pid, 0)
+        except (ChildProcessError, OSError):
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    atexit.register(close)
+    try:
+        # Barrier: the plugin's setup() publishes the `--embed` core's socket (0.12 structure).
+        sock_dir = os.path.join(runtime, "voice-typing", "nvim")
+        deadline = time.monotonic() + 30.0
+        sockets = []
+        while time.monotonic() < deadline and not sockets:
+            pump(0.3)
+            try:
+                sockets = [n for n in os.listdir(sock_dir) if n.endswith(".sock")]
+            except OSError:
+                pass
+        assert sockets, "the plugin never published a socket (nvim never booted?)"
+
+        # The pinned 0.12.6 structure: EXACTLY two `nvim` comms under the window pid — the
+        # foreground TUI and the setsid'ed `nvim --embed` core (core's ppid IS the TUI);
+        # the socket belongs to the CORE. This is the process model the router must count
+        # as ONE editor (round-004 BUG-001).
+        nvims = []
+        for p in sorted(focus.descendants(pid)):
+            try:
+                if focus._proc_comm_tty(p)[0].startswith("nvim"):
+                    nvims.append(p)
+            except OSError:
+                continue
+        assert len(nvims) == 2, f"0.12 runs one editor as two nvim processes; got {nvims}"
+        embeds = [p for p in nvims if "--embed" in (focus._proc_cmdline(p) or [])]
+        assert len(embeds) == 1, f"exactly one --embed core expected; got {nvims}"
+        core = embeds[0]
+        tui = next(p for p in nvims if p != core)
+        assert focus._ppid(core) == tui, "the --embed core must be a child of the TUI"
+        assert focus._ppid(tui) == pid, "the TUI must descend from the window pid"
+        assert {int(n[:-5]) for n in sockets} == {core}, "the client socket belongs to the core"
+
+        # resolve() counts EDITORS: one 0.12 editor → 'nvim' (the core's socket), NOT the
+        # round-003 'ambiguous' refusal. Bare terminal: no tmux clients, window fed in.
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+        monkeypatch.setattr(focus, "focused_window", lambda: {"pid": pid, "class": "vt-journey"})
+        monkeypatch.setattr(focus, "tmux_clients", lambda: [])
+        surface = focus.resolve()
+        assert surface.kind == "nvim", surface  # was 'ambiguous' at HEAD (round-003 regression)
+        assert surface.nvim is not None and surface.nvim["pid"] == core
+
+        # The RPC reaches the editor: Normal-mode hotkey() refuses VISIBLY (Insert-only,
+        # PRD §4.8.1 D) — the documented refusal PROVES the connection landed.
+        expr = "luaeval('require(\"voice_typing\").hotkey()')"
+        reply = focus.nvim_call(surface.nvim, expr)
+        # --remote-expr returns the string raw (no JSON quoting): the Insert-only refusal
+        # of a Normal-mode editor — the documented refusal PROVES the connection landed.
+        assert reply == "refused: unsupported_mode", reply
+
+        # And `voicectl hotkey` end to end: the editor's reply — never the
+        # 'ambiguous focus' error the round-003 process count produced for ONE editor.
+        assert ctl._hotkey_nvim() == reply
+    finally:
+        close()
+
+
+# -------------------------------------------------------------------------
 # Pi leg (P1.M3.T1.S3) — the real session.ts + node:net client vs the production
 # daemon. REAL: session.ts / NativeSessionClient / connectNativeSocket (node:net),
 # TargetGuard, applySplice, real timers, the socket resolved by the production

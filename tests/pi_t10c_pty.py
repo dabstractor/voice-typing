@@ -904,7 +904,7 @@ def s6_remap_revoke_before_launch(t: IsolatedTui) -> tuple[str, str, str]:
     if not _pointer_start_and_listen(t, since):
         return "fail", "Start never listened", ""
     t.send(b"\x05")  # ctrl+e — the REMAPPED app.editor.external chord (default is ctrl+g)
-    got = t.wait_until(
+    t.wait_until(
         lambda: (t.peer.find(lambda f: f.get("dir") == "c->d" and f.get("msg", {}).get("cmd") == "lost", since), t.marker.exists())[1]
         if t.marker.exists()
         else (t.peer.find(lambda f: f.get("dir") == "c->d" and f.get("msg", {}).get("cmd") == "lost", since), t.marker.exists())[1],

@@ -64,9 +64,9 @@ CONSUMED BY: daemon.VoiceTypingDaemon — constructed in __init__ as self._strea
   pending_tail_len() / reset_after_cancel() — those names are LOAD-BEARING.
   T5.S2 consumes the `committed` property for the context-prompt refresh.
 
-PURE STDLIB (logging, threading, time + textproc). No torch / ctranslate2 /
-realtimestt / pyaudio — imports cleanly in CPU-only and unit-test contexts.
-Nothing typed at import time; the engine starts no threads.
+PURE STDLIB (logging, threading, time + textproc + vocabulary — both stdlib-only).
+No torch / ctranslate2 / realtimestt / pyaudio — imports cleanly in CPU-only and
+unit-test contexts. Nothing typed at import time; the engine starts no threads.
 """
 
 from __future__ import annotations
@@ -76,6 +76,7 @@ import threading
 import time
 
 import voice_typing.textproc as textproc
+import voice_typing.vocabulary as vocabulary
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +90,12 @@ logger = logging.getLogger(__name__)
 # latest is remembered. Once divergence has persisted this long, ONE
 # minimal-diff rewind+retype lands with the LATEST partial, and the window
 # re-arms (a further divergence opens a fresh one). The commit's correction is
-# NEVER debounced — it is the authoritative end-of-utterance pass. Deliberately
-# a code constant, NOT config: the >=300 ms rate limit this replaces still
-# churned up to ~3 rewinds/sec on sustained divergence, and a wobbly decoder
+# NEVER debounced — it is the authoritative end-of-utterance pass — and neither
+# is a PURE-CORRECTION divergence (round-004 BUG-002: the raw heard spelling on
+# screen being corrected is not decoder wobble; it lands immediately as its own
+# minimal edit — debouncing it froze live typing for 2 s per mid-sentence term).
+# Deliberately a code constant, NOT config: the >=300 ms rate limit this replaces
+# still churned up to ~3 rewinds/sec on sustained divergence, and a wobbly decoder
 # must never be tuned back into that flicker.
 _REVISION_DEBOUNCE_S = 2.0
 
@@ -255,6 +259,10 @@ class StreamingOutput:
         # P1.M4.T4.S2: this arm's preferred vocabulary TERMS (spellings only; the daemon
         # sets this at arm). () = default OFF — every guard call is byte-identical to today.
         self.preferred_terms: tuple[str, ...] = ()
+        # Round-004 BUG-002: this arm's vocabulary RULES (the daemon sets this at arm,
+        # beside preferred_terms). () = default OFF — the pending-candidate hold and the
+        # pure-correction exemption below are byte-identical no-ops without them.
+        self.correction_rules: tuple = ()
         self._frozen: bool = False
         self._frozen_session: bool = (
             False  # True = survives reset_boundary() (P1.M2.T6.S3)
@@ -655,6 +663,22 @@ class StreamingOutput:
                 self._diverged_since = None
                 self._diverged_text = ""
                 delta = text[len(vtail) :]
+                # Round-004 BUG-002 (vocabulary hold): a trailing candidate correct()
+                # is HOLDING (right boundary unknown) is an UNDECIDED spelling — the
+                # word-mode path already never shows it; char mode must not either:
+                # displaying it raw and correcting it on the next stabilized partial
+                # diverges the diff base and pays the FULL revision debounce (a 2 s
+                # freeze + a mid-utterance rewind) for every configured term. Hold the
+                # candidate off the screen: the next partial either extends past it
+                # (boundary known → the corrected form types as a pure EXTEND) or
+                # retracts (nothing was displayed, nothing to rewind). Only a candidate
+                # FULLY inside the delta can be held here — a straddling one (its first
+                # word already on screen) falls through to the revision path, where the
+                # pure-correction exemption lands it immediately.
+                if self.correction_rules:
+                    pend = vocabulary.pending_tail_start(text, self.correction_rules)
+                    if len(vtail) <= pend < len(text):
+                        delta = delta[: pend - len(vtail)]
                 if self._chunk_words and _word_flush_point(delta) < 0:
                     # WORD CHUNKING: the delta is still mid-word (no boundary char
                     # yet) — hold it off the screen. Partials are cumulative, so the
@@ -692,6 +716,13 @@ class StreamingOutput:
                 # Fresh start: not a revision — type the guarded partial now. No
                 # clock sample (nothing on screen to rewind, no window to open).
                 fresh = text
+                # Round-004 BUG-002 (vocabulary hold): never display an UNDECIDED
+                # trailing candidate raw (see the EXTEND path) — hold it off screen
+                # until its right boundary is known.
+                if self.correction_rules:
+                    pend = vocabulary.pending_tail_start(fresh, self.correction_rules)
+                    if pend < len(fresh):
+                        fresh = fresh[:pend]
                 if self._chunk_words:
                     cut = _word_flush_point(fresh)
                     if cut < 0:
@@ -720,14 +751,26 @@ class StreamingOutput:
             self._diverged_text = text  # the LATEST divergent partial (never stale)
             if self._diverged_since is None:
                 self._diverged_since = now  # first divergent partial opens the window
-            if now - self._diverged_since < self._revision_debounce_s:
+            if (
+                now - self._diverged_since < self._revision_debounce_s
+                and not self._is_correction_divergence(
+                    self._tail[1:] if self._lead_sep else self._tail, text
+                )
+            ):
                 # Transient (so far) divergence: keep the current tail on screen,
                 # type nothing this cycle — if the decoder grows back past the
                 # tail the next cycle is a pure EXTEND (zero backspaces).
+                # Round-004 BUG-002: EXCEPT a pure-correction divergence — it is not
+                # wobble (the raw candidate reached the screen before its right
+                # boundary was known, or a straddling candidate the hold could not
+                # catch) and debouncing it freezes live typing for the full
+                # _REVISION_DEBOUNCE_S before rewinding anyway; it lands NOW as its
+                # own minimal edit, below.
                 self._feedback.update_partial(self._tail)
                 return
-            # PERSISTENT divergence (>= debounce): ONE minimal-diff rewind +
-            # retype with the LATEST partial (PRD §4.2quater rule 1): backspace
+            # PERSISTENT divergence (>= debounce) OR pure-correction divergence
+            # (round-004 BUG-002 — not wobble; lands immediately): ONE minimal-diff
+            # rewind + retype with the LATEST partial (PRD §4.2quater rule 1): backspace
             # ONLY the suffix past the longest common prefix of the diff base and
             # partial — never the whole tail. A last-word wobble rewinds just that
             # word; a retract rewinds only the retracted chars; only a genuinely
@@ -755,6 +798,19 @@ class StreamingOutput:
             self._diverged_text = ""
             self._feedback.update_partial(self._tail)
             return
+
+    def _is_correction_divergence(self, vtail: str, text: str) -> bool:
+        """Round-004 BUG-002: True iff `text` continues the FULLY CORRECTED form of the
+        displayed tail — the divergence's whole content is a CONFIGURED vocabulary
+        correction (the raw heard spelling reached the screen before its right boundary
+        was known; this partial carries the correction). Applying it immediately beats
+        the debounce window: waiting 2 s freezes live typing for every configured term
+        and then rewinds anyway. PURE over engine state; caller holds the lock.
+        No rules ⇒ False (byte-identical to today)."""
+        if not self.correction_rules or not vtail:
+            return False
+        corrected = vocabulary.correct(vtail, self.correction_rules, right_closed=True)
+        return bool(corrected) and _ci_startswith(text, corrected)
 
     def _repeats_last_sentence(self, text: str) -> bool:
         """True iff `text` is a verbatim (normalized) repeat of the last COMMITTED

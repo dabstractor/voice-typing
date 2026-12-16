@@ -5773,7 +5773,7 @@ def test_cancel_suppression_drop_cap_force_closes_window_and_processes_final():
     """D3.3: with the sentinel lost, at most _CANCEL_SUPPRESS_MAX_DROPS consecutive finals
     are dropped; the next one force-closes the window (WARNING) and is PROCESSED — the
     silent 'missing sections' chain terminates."""
-    d, fb = _make_cancel_daemon(); be = d._backend; host = d._host
+    d, fb = _make_cancel_daemon(); be = d._backend
     d.cancel()                      # latch; sentinel will be LOST
     d.on_final("first")             # drop 1
     d.on_final("second")            # drop 2

@@ -80,3 +80,44 @@ def test_empty_heard_rule_terminates():
 def test_empty_text_and_empty_rules_return_text():
     assert correct("", H, right_closed=True) == ""
     assert correct("abc", [Rule("x", "")], right_closed=False) == "abc"
+
+
+# ---------------------------------------------------------------------------
+# pending_tail_start — the live-streaming hold seam (round-004 BUG-002). It must
+# mark EXACTLY what correct(right_closed=False) leaves raw at text end.
+# ---------------------------------------------------------------------------
+
+from voice_typing.vocabulary import pending_tail_start  # noqa: E402
+
+
+def test_pending_marks_a_held_trailing_candidate():
+    # "Hyperland" ends at text end, right boundary unknown → correct() HOLDS it →
+    # the engine holds from its ORIGINAL start index.
+    assert pending_tail_start("open the Hyperland", H) == 9
+    assert pending_tail_start("Hyperland", H) == 0
+
+
+def test_pending_is_len_when_nothing_is_held():
+    text = "open the Hyperland rocks"
+    # Boundary known (a real neighbour) → correct() applies → nothing held.
+    assert pending_tail_start(text, H) == len(text)
+    # Mid-word growth (the trailing text is SHORTER than the heard) → nothing held.
+    assert pending_tail_start("open the Hyperlan", H) == len("open the Hyperlan")
+    # A left boundary is required (the §4.11 rule): "xhyperland" is not a match start.
+    assert pending_tail_start("xhyperland", H) == len("xhyperland")
+    # No rules → nothing ever held.
+    assert pending_tail_start("open the Hyperland", []) == len("open the Hyperland")
+    assert pending_tail_start("", H) == 0
+
+
+def test_pending_multi_word_heard_starts_at_the_phrase():
+    two_word = [Rule("hyprland", "hyper land")]
+    # The hold starts at the LEFTMOST match — the phrase's start, not its last word.
+    assert pending_tail_start("open the hyper land", two_word) == 9
+
+
+def test_pending_self_rules_hold_too():
+    # A term with corrections normalizes case variants of ITS spelling (self-rule):
+    # a trailing case variant is undecided too — held until the boundary is known.
+    assert pending_tail_start("use HyprLand", S) == 4
+    assert pending_tail_start("HyprLand rocks", S) == len("HyprLand rocks")

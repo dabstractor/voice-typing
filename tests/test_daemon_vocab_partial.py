@@ -304,3 +304,96 @@ def test_production_debounce_holds_the_edit_until_the_divergence_persists():
         ("type", "rland to"),
         ("type", " edit"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Round-004 BUG-002: a mid-sentence vocabulary correction must never stall live
+# typing. The engine holds an UNDECIDED trailing candidate off the screen (the
+# word-mode path already did this implicitly), so the corrected partial is a
+# pure EXTEND; a candidate that DID reach the screen (straddling / char-mode
+# flows the hold cannot catch) diverges as a pure correction and lands
+# IMMEDIATELY as its own minimal edit — never the 2 s debounce window.
+# Production settings throughout: revision_debounce_s = 2.0, char chunks.
+# ---------------------------------------------------------------------------
+
+
+def test_production_hold_a_live_correction_never_stalls_or_rewinds():
+    """The report's exact repro at production defaults: 'open the Hyperland' is held
+    off screen (raw spelling never displayed), so the corrected partial 'open the
+    hyprland config' is a pure EXTEND — zero backspaces, zero freeze — and the final
+    confirms the tail. PRD §4.2quater: zero mid-utterance rewinds, exactly one
+    correction."""
+    stream, be, _fb = _make_stream(clock=FakeClock(0.0, 3.0), revision_debounce_s=2.0)
+    stream.correction_rules = tuple(RULES)  # what the arm sync hands the engine
+    d = _host(stream, rules=RULES)
+    # Partial 1 ends with the heard word (right boundary unknown): correct() holds it
+    # AND the engine holds it off screen — the raw "Hyperland" NEVER reaches the screen.
+    _on_partial(d, "open the Hyperland")
+    assert be.calls == [("type", "open the ")]
+    assert stream.tail == "open the "
+    # Partial 2 carries the correction (boundary known now): a pure EXTEND of the held
+    # tail. The old code DIVERGED here and froze for the full 2 s debounce before
+    # rewinding; now the corrected form types immediately, zero backspaces.
+    _on_partial(d, "open the Hyperland config")
+    assert be.calls == [("type", "open the "), ("type", "hyprland config")]
+    assert stream.tail == "open the hyprland config"
+    # The final confirms the tail (extend path) — the committed text ends corrected.
+    stream.commit("open the hyprland config and edit it now")
+    assert not any(method == "bs" for method, _ in be.calls), be.calls
+    assert stream.committed == "open the hyprland config and edit it now "
+
+
+def test_production_straddling_candidate_correction_lands_immediately():
+    """The char-mode flow the hold cannot catch: partials end MID-candidate, so the raw
+    heard spelling reaches the screen; the corrected partial then DIVERGES — but a
+    pure-correction divergence is not wobble: it lands at once as its own minimal edit
+    (ci prefix 'use Hyp' → bs 6 + 'rland to'), never the debounce window."""
+    stream, be, _fb = _make_stream(clock=FakeClock(0.0, 3.0), revision_debounce_s=2.0)
+    stream.correction_rules = tuple(RULES)
+    d = _host(stream, rules=RULES)
+    _on_partial(d, "use Hyperlan")  # mid-word growth: not yet a candidate → typed
+    assert be.calls == [("type", "use Hyperlan")]
+    # Candidate completes AT text end: its start straddles the tail (first word already
+    # on screen) → the hold cannot trim it; the single trailing char extends.
+    _on_partial(d, "use Hyperland")
+    assert be.calls == [("type", "use Hyperlan"), ("type", "d")]
+    assert stream.tail == "use Hyperland"
+    # The corrected partial diverges — pure correction → ONE minimal edit NOW. The
+    # FakeClock never reaches a second sample: if the debounce applied, this would
+    # freeze mirror-only (the old behaviour).
+    _on_partial(d, "use Hyperland to")
+    assert be.calls == [
+        ("type", "use Hyperlan"),
+        ("type", "d"),
+        ("bs", 6),
+        ("type", "rland to"),
+    ]
+    assert stream.tail == "use Hyprland to"
+
+
+def test_production_hold_retract_never_typed_never_rewound():
+    """A held candidate that RETRACTS (the decoder grows back short of it): nothing was
+    displayed, so the retraction types as a pure extend — no backspace ever."""
+    stream, be, _fb = _make_stream(clock=FakeClock(0.0, 3.0), revision_debounce_s=2.0)
+    stream.correction_rules = tuple(RULES)
+    d = _host(stream, rules=RULES)
+    _on_partial(d, "open the Hyperland")
+    assert be.calls == [("type", "open the ")]
+    _on_partial(d, "open the hyper")  # retraction: 'Hyperland' dissolves
+    assert be.calls == [("type", "open the "), ("type", "hyper")]
+    assert not any(method == "bs" for method, _ in be.calls), be.calls
+
+
+def test_arm_sync_hands_the_engine_the_rules_beside_the_terms():
+    """_sync_preferred_terms (the ONE arm seam) hands the engine BOTH the preferred
+    TERMS (casing guard) and the RULES (BUG-002 hold/exemption); a duck-typed stream
+    without the attribute is left untouched (no AttributeError)."""
+    stream = SimpleNamespace(preferred_terms=(), correction_rules=())
+    d = SimpleNamespace(_vocab=SimpleNamespace(rules=RULES), _stream=stream)
+    daemon_mod.VoiceTypingDaemon._sync_preferred_terms(d)
+    assert stream.preferred_terms == ("hyprland",)
+    assert stream.correction_rules == tuple(RULES)
+    bare = SimpleNamespace(preferred_terms=())
+    d2 = SimpleNamespace(_vocab=None, _stream=bare)
+    daemon_mod.VoiceTypingDaemon._sync_preferred_terms(d2)
+    assert bare.preferred_terms == () and not hasattr(bare, "correction_rules")

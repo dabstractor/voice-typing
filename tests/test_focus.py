@@ -517,6 +517,7 @@ def test_resolve_refuses_ambiguous_targets(monkeypatch):
     assert (s.kind, s.detail, s.tmux, s.nvim) == ("ambiguous", "tmux", None, None)  # even though a server matches pane a's tty
     monkeypatch.setattr(focus, "tmux_clients", lambda: [])
     monkeypatch.setattr(focus, "nvim_processes", lambda pid: [11, 22])
+    monkeypatch.setattr(focus, "_is_nvim_core", lambda pid: False)  # two SEPARATE editors, not one 0.12 TUI+core
     s = focus.resolve(servers=[core])
     assert (s.kind, s.detail, s.nvim) == ("ambiguous", "nvim", None)                 # no server picked
     assert focus.Surface("generic", w, None, None).detail is None                   # default keeps constructors valid
@@ -533,6 +534,7 @@ def test_resolve_socket_less_nvim_is_unreachable_not_generic(monkeypatch):
     monkeypatch.setattr(focus, "is_descendant", lambda pid, anc: False)
     # (1) exactly one nvim process, no server -> unreachable, text-free detail code
     monkeypatch.setattr(focus, "nvim_processes", lambda pid: [777])
+    monkeypatch.setattr(focus, "_is_nvim_core", lambda pid: False)  # an editor, not a core half
     s = focus.resolve(servers=[])
     assert (s.kind, s.detail, s.tmux, s.nvim) == ("nvim-unreachable", "no socket", None, None)
     assert s.window is w
@@ -546,5 +548,104 @@ def test_resolve_socket_less_nvim_is_unreachable_not_generic(monkeypatch):
     assert focus.resolve(servers=[]).kind == "generic"
     # (4) >1 nvim process -> 'ambiguous' still wins over everything (BUG-003 precedence kept)
     monkeypatch.setattr(focus, "nvim_processes", lambda pid: [11, 22])
+    monkeypatch.setattr(focus, "_is_nvim_core", lambda pid: False)  # two SEPARATE editors
     s = focus.resolve(servers=[])
     assert (s.kind, s.detail) == ("ambiguous", "nvim")
+
+
+# ===========================================================================
+# Round-004 BUG-001: Neovim 0.12 runs ONE editor as TWO `nvim` processes — the
+# foreground TUI plus a setsid'ed `nvim --embed` core child (verified live on the
+# pinned v0.12.6: the core's ppid IS the TUI, tty_nr 0 / tpgid -1, fd0 the SAME
+# pty, and the CORE publishes $XDG_RUNTIME_DIR/voice-typing/nvim/<core pid>.sock).
+# resolve() must count EDITORS, not processes: the round-003 process count called
+# exactly ONE editor "ambiguous focus: several nvim processes share this window".
+# The real-binary journey (pty + plugin + socket) lives in
+# tests/test_native_editor_journeys.py::test_neovim_hotkey_focus_journey.
+# ===========================================================================
+
+
+def _wire_012_editor(monkeypatch, window_pid: int, tui: int, core: int):
+    """Wire the pinned 0.12 two-process editor model into resolve()'s seams:
+    window pid → TUI `nvim` → `nvim --embed` core (setsid'ed: never foreground)."""
+    monkeypatch.setattr(focus, "focused_window",
+                        lambda: {"pid": window_pid, "class": "Alacritty"})
+    monkeypatch.setattr(focus, "tmux_clients", lambda: [])  # bare terminal / GUI
+    monkeypatch.setattr(focus, "nvim_processes",
+                        lambda pid: [tui, core])             # BOTH halves descend
+    monkeypatch.setattr(focus, "is_descendant", lambda pid, anc: pid in (tui, core))
+    monkeypatch.setattr(focus, "in_foreground", lambda pid: False)  # the core: no controlling tty
+    cmdlines = {tui: ["nvim", "--clean", "-u", "NONE"],
+                core: ["nvim", "--embed", "--clean", "-u", "NONE"]}
+    monkeypatch.setattr(focus, "_proc_cmdline", lambda pid: cmdlines.get(pid))
+    monkeypatch.setattr(focus, "_ppid", lambda pid: {core: tui, tui: window_pid}.get(pid, 0))
+    comms = {tui: ("nvim", "/dev/pts/7"), core: ("nvim", "/dev/pts/7")}  # SAME pty as fd0
+
+    def fake_comm(pid):
+        if pid not in comms:
+            raise OSError(pid)  # dead / unrelated pid: unreadable
+        return comms[pid]
+
+    monkeypatch.setattr(focus, "_proc_comm_tty", fake_comm)
+
+
+def test_resolve_one_nvim_012_editor_resolves_to_its_core_socket(monkeypatch):
+    """THE round-003 regression's control: ONE real 0.12 editor (TUI + --embed core, core
+    publishing the socket) under the focused window pid resolves to 'nvim' — never
+    'ambiguous'. The core is the RPC target (it holds the editor state + the plugin)."""
+    _wire_012_editor(monkeypatch, 4009566, 846359, 846361)
+    server = {"pid": 846361, "tty": None, "server": "/run/user/1000/voice-typing/nvim/846361.sock"}
+    s = focus.resolve(servers=[server])
+    assert (s.kind, s.nvim) == ("nvim", server)
+
+
+def test_resolve_two_nvim_012_editors_are_still_ambiguous(monkeypatch):
+    """TWO real editors in the splits of ONE window pid (each = TUI + core, four nvim
+    processes): still 'ambiguous' — the refusal counts EDITORS, and these are two."""
+    monkeypatch.setattr(focus, "focused_window",
+                        lambda: {"pid": 4009566, "class": "Alacritty"})
+    monkeypatch.setattr(focus, "tmux_clients", lambda: [])
+    monkeypatch.setattr(focus, "nvim_processes", lambda pid: [846359, 846361, 846370, 846372])
+    monkeypatch.setattr(focus, "is_descendant", lambda pid, anc: True)
+    monkeypatch.setattr(focus, "in_foreground", lambda pid: False)
+    cmdlines = {846359: ["nvim", "--clean"], 846361: ["nvim", "--embed"],
+                846370: ["nvim", "--clean"], 846372: ["nvim", "--embed"]}
+    monkeypatch.setattr(focus, "_proc_cmdline", lambda pid: cmdlines.get(pid))
+    monkeypatch.setattr(focus, "_ppid",
+                        lambda pid: {846361: 846359, 846372: 846370}.get(pid, 4009566))
+    monkeypatch.setattr(focus, "_proc_comm_tty", lambda pid: ("nvim", "/dev/pts/7"))
+    server = {"pid": 846361, "tty": None, "server": "/x/846361.sock"}
+    s = focus.resolve(servers=[server])
+    assert (s.kind, s.detail, s.nvim) == ("ambiguous", "nvim", None)  # refuse, never pick
+
+
+def test_resolve_socketless_nvim_012_is_unreachable_not_ambiguous(monkeypatch):
+    """Round-003 BUG-007's diagnosis survives the 0.12 structure: an editor whose plugin
+    is ABSENT publishes NO socket → 'nvim-unreachable' ('no voice-typing client
+    registered'), not 'ambiguous' — the round-004 report's distorted-diagnosis case."""
+    _wire_012_editor(monkeypatch, 4009566, 846359, 846361)
+    s = focus.resolve(servers=[])
+    assert (s.kind, s.detail, s.nvim) == ("nvim-unreachable", "no socket", None)
+
+
+def test_is_nvim_core_pairs_the_embed_child_with_its_nvim_parent(monkeypatch):
+    """The pairing rule: `--embed` cmdline + nvim parent ⇒ the editor's core. A standalone
+    `nvim --embed` (a script's embedded instance under a non-nvim parent) is NOT folded,
+    and an unreadable pid is NEVER a core (a false core would hide a real second editor;
+    a false non-core only over-counts — the safe ambiguity refusal)."""
+    cmdlines = {201: ["nvim", "--clean"], 202: ["nvim", "--embed", "--clean"],
+                203: ["nvim", "--embed"], 204: None}
+    comms = {201: ("nvim", None), 202: ("nvim", None), 203: ("bash", None)}
+    monkeypatch.setattr(focus, "_proc_cmdline", lambda pid: cmdlines.get(pid))
+    monkeypatch.setattr(focus, "_ppid", lambda pid: {202: 201, 203: 100}.get(pid, 0))
+
+    def fake_comm(pid):
+        if pid not in comms:
+            raise OSError(pid)
+        return comms[pid]
+
+    monkeypatch.setattr(focus, "_proc_comm_tty", fake_comm)
+    assert focus._is_nvim_core(202)     # --embed under an nvim parent: the core half
+    assert not focus._is_nvim_core(201)  # the TUI itself: no --embed
+    assert not focus._is_nvim_core(203)  # --embed under a bash parent: not folded
+    assert not focus._is_nvim_core(204)  # unreadable pid: never a core (safe direction)

@@ -62,7 +62,6 @@ import argparse
 import atexit
 import dataclasses
 import importlib.util
-import json
 import os
 import re
 import shutil
@@ -279,7 +278,7 @@ def top_vram_consumers(limit: int = 5) -> list[str]:
             if len(parts) >= 2:
                 rows.append((float(parts[1]), os.path.basename(parts[0])))
         rows.sort(reverse=True)
-        return [f"{name} ({int(mib)} MiB)" for _mib, name in rows[:limit]]
+        return [f"{name} ({int(mib)} MiB)" for mib, name in rows[:limit]]
     except Exception:
         return []
 

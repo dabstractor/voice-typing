@@ -24,7 +24,12 @@ Precedence (``effective(choice)``):
   - ``"off"`` → empty vocabulary (profile "off"); nothing deleted.
   - a named profile → default entries + profile entries; the profile's rule WINS per
     heard spelling (a profile may override a default rule; it may not map one heard
-    to two of its own terms — ``conflict``).
+    to two of its own terms — ``conflict``). Round-004 BUG-003: the profile's claim
+    covers the profile terms' IMPLICIT SELF-RULES too — a spelling a profile term
+    owns (explicit heard, or the term's own name when it has ≥1 correction) retires
+    the default term's self-rule for that spelling, so a store built from valid CLI
+    commands always compiles; ``add`` validates the profile's own list AND the merged
+    view before writing (a conflict surfaces at the command, never at arm time).
   - any other string → ``unknown_profile``.
 
 Locking / atomicity (sidecar design; mirrors feedback.py's proven write path):
@@ -187,7 +192,8 @@ def _parse_strict(raw: str) -> dict:
     return data
 
 
-def compile_rules(entries: dict[str, list[str]]) -> list[Rule]:
+def compile_rules(entries: dict[str, list[str]], *,
+                  retire_terms: "Iterable[str]" = ()) -> list[Rule]:
     """Compile a term→corrections dict into sorted rewrite rules.
 
     A term yields the self-rule (heard = term, case-insensitive) ONLY when it has ≥1
@@ -196,11 +202,18 @@ def compile_rules(entries: dict[str, list[str]]) -> list[Rule]:
     a violation raises ``conflict`` (defense in depth — add/remove validate per
     profile; this re-validates the merged view). Sorted longest-heard-first, ties
     lexicographic.
+
+    ``retire_terms`` (round-004 BUG-003) names terms whose IMPLICIT SELF-RULE must
+    NOT compile: a named profile claimed that spelling (casefold) for a different
+    term — PRD §4.11 "a profile overrides the default's rule for the same heard
+    spelling" covers the implicit self-rule exactly like an explicit heard. Explicit
+    corrections of retired terms are untouched.
     """
+    retire = set(retire_terms)
     owner: dict[str, str] = {}  # casefold(heard) -> owning term
     candidates: list[Rule] = []
     for term, heards in entries.items():
-        if heards:  # self-rule only for terms WITH corrections
+        if heards and term not in retire:  # self-rule only for terms WITH corrections
             candidates.append(Rule(term=term, heard=term))
         candidates.extend(Rule(term=term, heard=h) for h in heards)
     for rule in candidates:
@@ -225,35 +238,57 @@ def compile_rules(entries: dict[str, list[str]]) -> list[Rule]:
 
 
 def _merge_profile_entries(default_entries: dict[str, list[str]],
-                           profile_entries: dict[str, list[str]]) -> dict[str, list[str]]:
+                           profile_entries: dict[str, list[str]]
+                           ) -> tuple[dict[str, list[str]], set[str]]:
     """Merge default + named-profile entries for one effective list.
 
-    A named profile ADDS to the default list and OVERRIDES the default's rule for the
-    same heard spelling (casefold): default-owned heards claimed by a profile term are
-    dropped (the profile's rule wins). A term present in BOTH unions its corrections.
-    A default term whose every correction was overridden leaves the merged rules (it
-    remains an inherited HINT — hints are computed from the raw entries, not this).
+    Returns ``(merged, retired)``. A named profile ADDS to the default list and
+    OVERRIDES the default's rule for the same heard spelling (casefold): default-owned
+    heards claimed by a profile term are dropped (the profile's rule wins). A term
+    present in BOTH unions its corrections (default heards another profile term
+    claims still drop). A default term whose every correction was overridden leaves
+    the merged rules (it remains an inherited HINT — hints are computed from the raw
+    entries, not this).
+
+    ``retired`` (round-004 BUG-003) names the default terms whose IMPLICIT SELF-RULE
+    must not compile: a profile claim owns that spelling for a different term. A
+    profile claim is an explicit heard OR a profile term's own name (when that term
+    has ≥1 correction — the self-rule a term with corrections normalizes); a bare
+    profile term claims nothing. Without this, a store built ONLY from valid CLI
+    commands failed to compile (a default term's self-rule colliding with a profile
+    claim) and the saved selection silently armed with vocabulary OFF.
     """
-    claimed: dict[str, str] = {}  # casefold(heard) -> owning profile term
+    # Profile claims: explicit heards + the profile terms' own self-rules.
+    claimed: dict[str, str] = {}  # casefold(spelling) -> owning profile term
     for term, heards in profile_entries.items():
+        if heards:
+            claimed.setdefault(term.casefold(), term)  # the profile term's self-rule
         for h in heards:
             claimed.setdefault(h.casefold(), term)
-    merged: dict[str, list[str]] = {t: list(hs) for t, hs in default_entries.items()}
-    for term, heards in profile_entries.items():
-        if term in merged:  # same term in both → union (casefold-compare)
-            have = {h.casefold() for h in merged[term]}
-            merged[term] = merged[term] + [h for h in heards if h.casefold() not in have]
-        else:
-            merged[term] = list(heards)
-    for term in list(merged):
+    merged: dict[str, list[str]] = {}
+    retired: set[str] = set()
+    for term, heards in default_entries.items():
+        owner = claimed.get(term.casefold())
+        if owner is not None and owner != term:
+            retired.add(term)  # the profile owns this spelling → retire the self-rule
         if term in profile_entries:
-            continue  # profile terms keep their (already unioned) heards
-        kept = [h for h in merged[term] if h.casefold() not in claimed]
+            continue  # the profile-owned union below carries this term
+        kept = [h for h in heards if h.casefold() not in claimed]
         if kept:
             merged[term] = kept
+        # else: fully overridden → no rules from this term (still an inherited HINT)
+    for term, heards in profile_entries.items():
+        if term in default_entries:
+            # Same term in both → union: the profile's heards, then the default's that
+            # no OTHER profile term claims (casefold-compare).
+            have = {h.casefold() for h in heards}
+            extra = [h for h in default_entries[term]
+                     if h.casefold() not in have
+                     and claimed.get(h.casefold()) in (None, term)]
+            merged[term] = list(heards) + extra
         else:
-            del merged[term]  # fully overridden → no rules from this term
-    return merged
+            merged[term] = list(heards)
+    return merged, retired
 
 
 class VocabularyStore:
@@ -379,10 +414,10 @@ class VocabularyStore:
         default_entries = profiles.get("default", {})
         own_terms = list(own_entries)
         inherited_terms = [t for t in default_entries if t not in own_entries]
-        merged = _merge_profile_entries(default_entries, own_entries)
+        merged, retired = _merge_profile_entries(default_entries, own_entries)
         return EffectiveVocabulary(profile=choice, hints=own_terms + inherited_terms,
                                    own=len(own_terms), inherited=len(inherited_terms),
-                                   rules=compile_rules(merged))
+                                   rules=compile_rules(merged, retire_terms=retired))
 
     # ---- public mutating API (lock → re-read → validate → modify → replace) ----
     def add(self, term, instead_of=None, profile: str = "default") -> ChangeResult:
@@ -427,6 +462,16 @@ class VocabularyStore:
                 entries[term_n] = [] if heard_n is None else [heard_n]
                 changed = True
             if changed:
+                # Round-004 BUG-003: validate the PROSPECTIVE state before the write —
+                # the profile's OWN list and (for a named profile) the MERGED view must
+                # both compile. A store built from valid CLI commands can then never
+                # fail at arm time; the conflict surfaces HERE, with the store
+                # byte-identical (no mkstemp/replace ran yet).
+                compile_rules(entries)
+                if profile_n != "default":
+                    merged, retired = _merge_profile_entries(
+                        data["profiles"].get("default", {}), entries)
+                    compile_rules(merged, retire_terms=retired)
                 self._atomic_write(data)
         return ChangeResult(changed=changed, profile=profile_n, term=term_n)
 
@@ -562,3 +607,43 @@ def correct(text: str, rules: "Iterable[Rule]", *, right_closed: bool) -> str:
             out.append(hit[0].term)                                    # user's exact casing
             pos = hit[1]                                               # jump past; never re-scan
     return "".join(out)
+
+
+def pending_tail_start(text: str, rules: "Iterable[Rule]") -> int:
+    """Leftmost ORIGINAL index of a trailing correction candidate that
+    ``correct(text, rules, right_closed=False)`` would HOLD — the start of a rule
+    match ending exactly at text end (its right boundary is unknown); ``len(text)``
+    when nothing is held.
+
+    The live-streaming hold (round-004 BUG-002): a held candidate is an UNDECIDED
+    spelling. Displaying it raw and correcting it on the next stabilized partial
+    diverges the streaming engine's diff base, so every mid-sentence configured
+    term paid the FULL revision debounce (a 2 s freeze, then a mid-utterance
+    rewind) — PRD §1's "lag/stutter reduced to imperceptible levels" and §4.2quater's
+    "zero mid-utterance rewinds". The engine holds the candidate off the screen
+    instead: the next partial either extends past it (boundary known → the corrected
+    form types as a pure extend) or retracts (nothing was displayed, nothing to
+    rewind).
+
+    Mirrors ``correct()``'s boundary rules EXACTLY — left boundary = text start or a
+    non-word char (the §4.11 rule), whole-word casefolded match, ONLY a match ending
+    at text end is held — so the engine holds precisely what correct() leaves raw.
+    A match ends at text end only when its length equals ``len(text) - start``, so
+    the scan checks one heard length per position. Pure: no I/O.
+    """
+    if not text:
+        return 0
+    folded, idx = _fold_map(text)
+    n = len(folded)
+    by_len: dict[int, list[str]] = {}
+    for r in rules:
+        h = r.heard.casefold()
+        if h:
+            by_len.setdefault(len(h), []).append(h)
+    for pos in range(n):
+        if pos and _is_word_char(text[idx[pos - 1]]):
+            continue  # not a left boundary — correct() would never start a match here
+        for h in by_len.get(n - pos, ()):  # only THIS length can end exactly at text end
+            if folded.startswith(h, pos):
+                return idx[pos]  # the ORIGINAL start index (per-char folding keeps it exact)
+    return n

@@ -32,8 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tests.test_streaming_core import FakeFeedback, _make_stream  # noqa: E402
-from voice_typing.streaming import StreamingOutput  # noqa: E402
+from tests.test_streaming_core import _make_stream  # noqa: E402
 
 
 LONG_TAIL = (

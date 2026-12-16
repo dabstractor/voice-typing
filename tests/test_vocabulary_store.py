@@ -524,3 +524,101 @@ def test_vocabulary_error_str_format():
     assert str(e) == "conflict: heard 'x' is taken"
     assert e.code == "conflict"
     assert e.message == "heard 'x' is taken"
+
+
+# ---------------------------------------------------------------------------
+# Round-004 BUG-003: a named profile's claim retires a default term's IMPLICIT
+# SELF-RULE, and add() validates the prospective state (own list + merged view)
+# before writing — a store built only from valid CLI commands always compiles.
+# ---------------------------------------------------------------------------
+
+def test_profile_claim_retires_default_term_self_rule(tmp_path):
+    """The report's exact repro: default term 'hyperland' (with a correction → implicit
+    self-rule heard 'hyperland') + profile term 'hyprland' explicitly claiming
+    'Hyperland'. PRD §4.11: the profile overrides the default's rule for the same
+    heard spelling — the implicit self-rule included. Previously: 'conflict' at arm
+    time and the saved selection silently armed with vocabulary OFF."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("hyperland", instead_of="hyper land")                # default: self + correction
+    s.add("hyprland", instead_of="Hyperland", profile="linux")  # profile claims 'Hyperland'
+    eff = s.effective("linux")  # was: VocabularyError conflict
+    heard_map: dict[str, str] = {}
+    for r in eff.rules:
+        heard_map.setdefault(r.heard.casefold(), r.term)
+    assert heard_map["hyperland"] == "hyprland"    # the profile's claim wins
+    assert heard_map["hyper land"] == "hyperland"  # the default's OTHER correction survives
+    assert all(not (r.term == "hyperland" and r.heard.casefold() == "hyperland")
+               for r in eff.rules)                  # the default self-rule is gone
+    # the default term remains an inherited HINT (hints come from the raw entries)
+    assert "hyperland" in eff.hints and "hyprland" in eff.hints
+
+
+def test_profile_term_name_claims_default_explicit_heard(tmp_path):
+    """Mirror case: a profile term whose NAME (with ≥1 correction → its self-rule)
+    casefold-matches a DEFAULT term's explicit heard — the default's heard is claimed
+    (the profile term's self-rule owns that spelling); the merged view compiles."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("a", instead_of="B")                        # default: heard 'B' → a
+    s.add("b", instead_of="x", profile="linux")       # linux: 'b' claims 'B' via self-rule
+    eff = s.effective("linux")  # was: conflict ('B' → a vs 'B' → b)
+    heard_map: dict[str, str] = {}
+    for r in eff.rules:
+        heard_map.setdefault(r.heard.casefold(), r.term)
+    assert heard_map["b"] == "b"        # the profile term's self-rule owns 'B'
+    assert heard_map["x"] == "b"
+    assert "a" in eff.hints             # 'a' is still an inherited hint (bare now)
+
+
+def test_casefold_equal_terms_in_both_lists_compile(tmp_path):
+    """default 'Hyperland' + profile 'hyperland' (casefold-equal names, both with
+    corrections): the profile term's name claims the shared casefolded spelling →
+    the default's self-rule is retired; every explicit correction survives."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("Hyperland", instead_of="hyper-land-1")
+    s.add("Hyperland", instead_of="hyper-land-2")
+    s.add("hyperland", instead_of="hyper-land-3", profile="linux")
+    eff = s.effective("linux")  # was: conflict on the casefolded self-rules
+    heard_map: dict[str, str] = {}
+    for r in eff.rules:
+        heard_map.setdefault(r.heard.casefold(), r.term)
+    assert heard_map["hyper-land-1"] == "Hyperland"
+    assert heard_map["hyper-land-2"] == "Hyperland"
+    assert heard_map["hyper-land-3"] == "hyperland"
+    assert heard_map["hyperland"] == "hyperland"   # the profile term's self-rule
+
+
+def test_add_refuses_a_self_rule_collision_at_add_time(tmp_path):
+    """The {A: [B], B: [C]} shape: B's heard collides with the self-rule A's heard
+    already owns. The add-time validation catches it AT THE COMMAND (the store stays
+    byte-identical) instead of at arm time."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("A", instead_of="B")
+    with pytest.raises(VocabularyError) as ei:
+        s.add("B", instead_of="C")
+    assert ei.value.code == "conflict"
+    assert s.listing(None) == [("A", ["B"], False)]  # the refused add wrote nothing
+
+
+def test_add_refuses_a_profile_self_rule_vs_explicit_heard(tmp_path):
+    """{P1: [h], P2: [g]} with casefold(P2) == casefold(h): P2's self-rule collides
+    with P1's explicit heard inside the SAME profile — refused at add time."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("X", instead_of="abc", profile="linux")
+    with pytest.raises(VocabularyError) as ei:
+        s.add("abc", instead_of="xyz", profile="linux")  # 'abc' self-rule vs X's heard
+    assert ei.value.code == "conflict"
+    assert s.listing("linux") == [("X", ["abc"], False)]
+
+
+def test_add_still_allows_a_bare_profile_term_that_claims_nothing(tmp_path):
+    """A BARE profile term has no self-rule and claims nothing — the default list's
+    rules (incl. self-rules) are untouched by it."""
+    s = VocabularyStore(tmp_path / "v.json")
+    s.add("hyperland", instead_of="hyper land")
+    s.add("Hyperland", profile="linux")  # bare hint only
+    eff = s.effective("linux")           # must compile
+    heard_map: dict[str, str] = {}
+    for r in eff.rules:
+        heard_map.setdefault(r.heard.casefold(), r.term)
+    assert heard_map["hyperland"] == "hyperland"   # the default self-rule SURVIVES
+    assert "Hyperland" in eff.hints

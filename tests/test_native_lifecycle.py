@@ -25,7 +25,6 @@ test_daemon.py drain precedent); nothing written under /tmp.
 
 from __future__ import annotations
 
-import argparse
 import logging
 import threading
 import time
@@ -323,7 +322,7 @@ def test_idle_auto_stop_routes_only_when_actually_idle():
     assert d._cfg.asr.auto_stop_idle_seconds > 0
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     d._last_speech_monotonic = time.monotonic() - 999  # idle beyond the threshold
 
     d._maybe_auto_stop()
@@ -336,7 +335,7 @@ def test_idle_auto_stop_routes_only_when_actually_idle():
     ends2 = tes._Ends()
     host2 = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
     d2, fc2, mt2, rec2, be2 = _make()
-    tok2 = _listening_native(d2, host2, ends2)
+    _listening_native(d2, host2, ends2)
     d2._last_speech_monotonic = time.monotonic()  # just spoke
     d2._maybe_auto_stop()
     assert d2._native.stage is Stage.LISTENING
@@ -348,7 +347,7 @@ def test_generic_voicectl_stop_drains_a_native_session():
     d, fc, mt, rec, be = _make()
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     _in_flight(d, host, 7)
 
     d.stop()  # the generic control path must ROUTE to native finishing
@@ -481,7 +480,7 @@ def test_cancel_window_straggler_final_drops_and_never_types():
     d, fc, mt, rec, be = _make()
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _mid_cancel_window(d, ends, host)
+    _mid_cancel_window(d, ends, host)
 
     # the reader's exact view mid-window: the listening gate passes, the fence is gone,
     # and the latch is the ONLY thing between this final and the generic typing path
@@ -533,7 +532,7 @@ def test_latch_clears_on_the_next_arm_generic_finals_flow_again():
     d._native_clock, d._native_timers = fc.now, mt
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _mid_cancel_window(d, ends, host)
+    _mid_cancel_window(d, ends, host)
     assert d._native_ended_gate is True
 
     with d._lock:

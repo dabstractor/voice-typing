@@ -26,7 +26,6 @@ from voice_typing import typing_backends as tb_mod
 from voice_typing.config import OutputConfig, VoiceTypingConfig
 from voice_typing.typing_backends import (
     NullBackend,
-    TmuxBackend,
     TypingBackend,
     WtypeBackend,
     YdotoolBackend,

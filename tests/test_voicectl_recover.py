@@ -221,7 +221,7 @@ class TestWireAndOutput:
         assert ro.err == ""
 
     def test_truncated_warning_on_stderr_only(self, monkeypatch, capsys, tripwires):
-        calls = fake_send(monkeypatch, canned={**OK, "truncated": True})
+        fake_send(monkeypatch, canned={**OK, "truncated": True})
         code = ctl.main(["recover"])
         ro = capsys.readouterr()
         assert code == 0
@@ -230,7 +230,7 @@ class TestWireAndOutput:
         assert "alpha" not in ro.err  # the TEXT never rides a warning line
 
     def test_possibly_applied_warning_on_stderr_only(self, monkeypatch, capsys, tripwires):
-        calls = fake_send(monkeypatch, canned={**OK, "possibly_applied": True})
+        fake_send(monkeypatch, canned={**OK, "possibly_applied": True})
         code = ctl.main(["recover"])
         ro = capsys.readouterr()
         assert code == 0
@@ -238,7 +238,7 @@ class TestWireAndOutput:
         assert "duplicat" in ro.err and "re-inserted" in ro.err
 
     def test_both_warnings_in_order(self, monkeypatch, capsys, tripwires):
-        calls = fake_send(
+        fake_send(
             monkeypatch, canned={**OK, "truncated": True, "possibly_applied": True}
         )
         code = ctl.main(["recover"])

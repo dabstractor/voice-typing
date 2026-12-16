@@ -7,7 +7,6 @@ Usage: sherpa_stream.py <model_dir with tokens.txt + encoder/decoder/joiner onnx
 from __future__ import annotations
 
 import glob
-import json
 import os
 import sys
 import time

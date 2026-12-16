@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).parent))          # tests/ has no __init__
 import test_daemon as td                                # _make_daemon, _fake_host_factory, _wait_for
 from voice_typing import daemon
 from voice_typing.editor_session import (Stage, Owner, EndRecord, NativeReservation, NativeReserveResult)
-from voice_typing.editor_protocol import START_CAP_S, ThreadTimers
+from voice_typing.editor_protocol import START_CAP_S
 
 
 class FakeClock:
@@ -257,7 +257,7 @@ def test_host_death_and_shutdown_end_the_reservation():
     d.begin_native_start(res.owner.token); d._native_worker.join(timeout=10.0)
     d._handle_dead_host()
     assert len(ends.records) == 1 and ends.records[0].reason == "disconnected" and ends.records[0].cause == "host-died"
-    res2 = d.reserve_native(object(), ID2, on_end=ends)       # STARTING owner, no worker
+    d.reserve_native(object(), ID2, on_end=ends)       # STARTING owner, no worker
     d.request_shutdown()
     assert [r.reason for r in ends.records] == ["disconnected", "shutdown"] and d._native.stage is Stage.ENDED
 
@@ -276,7 +276,7 @@ def test_three_way_race_delivers_exactly_once():
 
 def test_end_callback_runs_off_lock_and_exceptions_are_swallowed(caplog):
     import logging
-    d, fc, mt, _, _ = _native_daemon(); res = d.reserve_native(object(), ID)
+    d, fc, mt, _, _ = _native_daemon(); d.reserve_native(object(), ID)
     seen = []
     def hook(rec): seen.append(d.status_snapshot())            # takes _lock → would deadlock under it
     d._native_end_cb = hook; d.terminate_native("stopped", token=1); assert len(seen) == 1

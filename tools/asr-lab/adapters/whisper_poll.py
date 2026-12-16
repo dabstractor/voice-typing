@@ -5,7 +5,6 @@ Usage: whisper_poll.py <model> <compute_type>
 """
 from __future__ import annotations
 
-import json
 import sys
 import time
 

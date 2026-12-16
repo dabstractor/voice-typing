@@ -31,8 +31,8 @@ import types
 import pytest
 
 import voice_typing.daemon as vtd
-from voice_typing.editor_protocol import WRITE_CAP_S, validate_event
-from voice_typing.recorder_host import FinalClass, _CaptureBoundary, _RelayEvent
+from voice_typing.editor_protocol import validate_event
+from voice_typing.recorder_host import _CaptureBoundary
 
 import test_daemon as td  # noqa: E402 (repo convention: sibling-fake imports)
 from conftest import hermetic_cfg  # noqa: E402

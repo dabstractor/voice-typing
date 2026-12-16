@@ -29,8 +29,6 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 import json
 import re
 import subprocess
-import sys
-import time
 import unicodedata
 
 # (name, wav path, reference text) — canonical strings from tests/make_test_audio.sh
@@ -77,7 +75,7 @@ def wav_chunks(path: str, chunk_s: float = CHUNK_S):
     """Yield (offset_seconds, bytes) chunks of 16-bit mono PCM at native rate."""
     import wave
     with wave.open(path) as w:
-        rate, n = w.getframerate(), w.getnframes()
+        rate = w.getframerate()
         step = int(rate * chunk_s)
         off = 0.0
         while True:

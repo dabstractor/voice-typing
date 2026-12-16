@@ -22,9 +22,13 @@ context seed probe (`VoiceTypingDaemon._focus_seed`) and the global-hotkey dispa
                              pane focused the match is the pane TTY (nvim's stdin is the
                              pane's pty); otherwise the nvim pid chain must run under the
                              focused window pid (terminal-direct and GUI nvim). resolve()
-                             REFUSES when >1 tmux client OR >1 nvim process sits under the
+                             REFUSES when >1 tmux client OR >1 nvim EDITOR sits under the
                              one window pid (Surface kind 'ambiguous', BUG-003) instead of
-                             guessing a target.
+                             guessing a target. Neovim 0.12 runs ONE editor as TWO `nvim`
+                             processes — the foreground TUI plus a setsid'ed `nvim --embed`
+                             core child — so resolve() counts EDITORS, not processes: an
+                             `nvim --embed` process whose parent is nvim is its parent's
+                             core, never a separate editor (BUG-001, round-004).
 
 ZERO synthesized keystrokes and ZERO clipboard use: context comes from `tmux capture-pane`
 cut at the pane cursor, never from select-all + copy.
@@ -389,9 +393,12 @@ def _proc_comm_tty(pid: int) -> tuple[str, str | None]:
 
 
 def nvim_processes(window_pid: int) -> list[int]:
-    """nvim processes among the descendants of `window_pid` — by comm, NOT by published socket (BUG-003).
-    Sorted (deterministic). >1 under one terminal pid is ambiguous for resolve(); T4.S1 uses ==1 with
-    no socket for 'nvim-unreachable'. A pid that dies between the stat pass and the comm read is skipped."""
+    """nvim PROCESSES among the descendants of `window_pid` — by comm, NOT by published socket (BUG-003).
+    Sorted (deterministic). This is the RAW process list: Neovim 0.12 runs ONE editor as TWO
+    `nvim` processes (TUI + `--embed` core), so resolve() folds the cores with _is_nvim_core()
+    and counts EDITORS (BUG-001); the raw list stays the 'something nvim descends at all'
+    signal for 'nvim-unreachable' (T4.S1: no socket → the editor cannot answer). A pid that
+    dies between the stat pass and the comm read is skipped."""
     out: list[int] = []
     for pid in sorted(descendants(window_pid)):
         try:
@@ -402,13 +409,51 @@ def nvim_processes(window_pid: int) -> list[int]:
     return out
 
 
+def _proc_cmdline(pid: int) -> list[str] | None:
+    """/proc/<pid>/cmdline as a token list (NUL-separated); None when the pid is unreadable."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    return [t for t in raw.decode("utf-8", "replace").split("\0") if t]
+
+
+def _is_nvim_core(pid: int) -> bool:
+    """True iff `pid` is the `nvim --embed` CORE of a parent nvim process — the second half of
+    ONE Neovim 0.12 editor (BUG-001, round-004; verified live on the pinned v0.12.6):
+
+        window pid → TUI `nvim` (foreground, owns the tty) → `nvim --embed` core
+                     (setsid'ed: tty_nr 0, tpgid -1; fd0 the SAME pty; publishes the socket)
+
+    Counting nvim PROCESSES called that ONE editor 'ambiguous' (the round-003 regression):
+    the core pairs with its TUI parent via cmdline (`--embed`) + ancestry (parent comm
+    `nvim`), and resolve() counts editors, not processes. A plugin's own jobstart'ed
+    `nvim --embed` helper child pairs the same way — folding it into the parent editor is
+    right for focus: it has no UI of its own and never claims the keyboard (hotkey.lua's
+    UI guard). UNREADABLE ⇒ False: a false CORE would hide a real second editor (the
+    dangerous direction); a false non-core only over-counts, and over-counting is the
+    safe ambiguity refusal."""
+    args = _proc_cmdline(pid)
+    if args is None or "--embed" not in args:
+        return False
+    parent = _ppid(pid)
+    if parent <= 0:
+        return False
+    try:
+        return _proc_comm_tty(parent)[0].startswith("nvim")
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class Surface:
     """What the keyboard is talking to right now. 'ambiguous': two or more tmux clients
-    (detail 'tmux') or nvim processes (detail 'nvim') under ONE window pid — refuse, never
-    guess (BUG-003). 'nvim-unreachable': exactly one nvim process descends from the focused
-    window pid but published no client socket (BUG-007) — the editor is focused and cannot
-    answer; detail 'no socket'. detail is a fixed text-free CODE (not a sentence, never a pid/text)."""
+    (detail 'tmux') or nvim EDITORS (detail 'nvim') under ONE window pid — refuse, never
+    guess (BUG-003; a 0.12 TUI + its `--embed` core are ONE editor — BUG-001). 'nvim-
+    unreachable': exactly one nvim descends from the focused window pid but published no
+    client socket (BUG-007) — the editor is focused and cannot answer; detail 'no socket'.
+    detail is a fixed text-free CODE (not a sentence, never a pid/text)."""
 
     kind: str                  # "nvim" | "tmux" | "generic" | "ambiguous" | "nvim-unreachable"
     window: dict | None
@@ -420,8 +465,8 @@ class Surface:
 def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
             servers: list[dict] | None = None) -> Surface:
     """nvim (native client) > tmux (paste + capture seed) > ambiguous (REFUSED: >1 tmux client or
-    >1 nvim process under the focused window pid — BUG-003) > nvim-unreachable (REFUSED: exactly
-    one nvim descendant, no published socket — BUG-007) > generic (keystrokes)."""
+    >1 nvim EDITOR under the focused window pid — BUG-003; cores folded by _is_nvim_core — BUG-001)
+    > nvim-unreachable (REFUSED: an nvim descends, no published socket — BUG-007) > generic (keystrokes)."""
     window = window if window is not None else focused_window()
     state, front = tmux_focus(window, fronts) if window else ("none", None)
     if state == "ambiguous":  # two tmux clients under ONE pid: refuse before anything is picked (BUG-003)
@@ -439,7 +484,11 @@ def resolve(window: dict | None = None, fronts: list[TmuxFront] | None = None,
         return Surface("tmux", window, front, None)
     if window:  # bare terminal / GUI: an nvim under the focused window pid
         procs = nvim_processes(window["pid"])  # by comm, not by socket (BUG-003 helper; ONE sweep)
-        if len(procs) > 1:  # two editors under ONE pid: refuse, never pick by pid
+        # BUG-001 (round-004): count EDITORS, not processes — Neovim 0.12 runs ONE editor as the
+        # foreground TUI plus a setsid'ed `nvim --embed` core child (the core publishes the socket);
+        # counting nvim processes called that ONE editor ambiguous.
+        editors = [p for p in procs if not _is_nvim_core(p)]
+        if len(editors) > 1:  # two editors under ONE pid: refuse, never pick by pid
             return Surface("ambiguous", window, None, None, detail="nvim")
         cands = [e for e in servers if is_descendant(int(e.get("pid") or 0), window["pid"])]
         for entry in cands:  # a foreground tty owner first (an nvim started on its own tty)

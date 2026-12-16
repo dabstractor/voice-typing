@@ -330,7 +330,7 @@ def test_disconnected_loss_warns_with_recovery_hint():
     d._native_warning_sink = sink.msg
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     host.relay_event = _ev(7)
     d.on_final(TEXT)  # retained, un-offered
 
@@ -355,7 +355,7 @@ def test_target_lost_does_not_desktop_warn():
     d._native_warning_sink = sink.msg
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     host.relay_event = _ev(7)
     d.on_final(TEXT)
 
@@ -436,7 +436,7 @@ def test_possibly_applied_warning_mentions_partial_typing():
     d._native_warning_sink = sink.msg
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     host.relay_event = _ev(7)
     d.on_final(TEXT)
     q = d._native_queue
@@ -500,7 +500,7 @@ def test_shutdown_method_alone_expires_recovery():
     d, fc, mt, rec, be = _make()
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     host.relay_event = _ev(7)
     d.on_final(TEXT)  # retained
 
@@ -546,7 +546,7 @@ def test_dead_child_ends_without_drain_exactly_once():
     d.set_native_teardown(td_cb.record)
     ends = tes._Ends()
     host = _BHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     _in_flight(d, host, 7)
     ducks: list[int] = []
     real_release = d._duck_release
@@ -799,7 +799,7 @@ def test_end_cleanup_never_runs_under_the_lock():
     d3, fc3, mt3, _r3, _b3 = _make()
     host3 = _BHost(d3._cfg, d3._feedback, d3._latency, d3.on_final, d3._on_partial, d3._touch_speech)
     ends3 = _install(d3, host3)
-    tok3 = _listening_native(d3, host3, ends3)
+    _listening_native(d3, host3, ends3)
     d3.native_lost("disconnected")
     assert d3._native.stage is Stage.ENDED and len(ends3.records) == 1
 
@@ -918,7 +918,7 @@ def test_feedback_and_logs_carry_no_content(caplog):
     d._native_warning_sink = sink.msg
     ends = tes._Ends()
     host = _PromptHost(d._cfg, d._feedback, d._latency, d.on_final, d._on_partial, d._touch_speech)
-    tok = _listening_native(d, host, ends)
+    _listening_native(d, host, ends)
     d._context_prompt_active = True
     host.set_prompt(SEED)  # a confirmed seed is resident in the child
     host.relay_event = _ev(7)
@@ -966,7 +966,7 @@ def test_abnormal_end_logs_at_warning_level(caplog):
     d2, fc2, mt2, _r2, _b2 = _make()
     ends2 = tes._Ends()
     host2 = _BHost(d2._cfg, d2._feedback, d2._latency, d2.on_final, d2._on_partial, d2._touch_speech)
-    tok2 = _listening_native(d2, host2, ends2)
+    _listening_native(d2, host2, ends2)
     with caplog.at_level(logging.INFO, logger="voice_typing"):
         d2.native_lost("disconnected")
     lost = [r for r in caplog.records if "voice-typing native: ended id=" in r.getMessage()]

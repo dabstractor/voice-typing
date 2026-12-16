@@ -3023,16 +3023,24 @@ class VoiceTypingDaemon:
 
     def _sync_preferred_terms(self) -> None:
         """P1.M4.T4.S2: hand the engine THIS arm's preferred TERMS (spellings only; never the heard
-        forms; never logged) so apply_streaming_guards never lowercases a term at a fragment start."""
+        forms; never logged) so apply_streaming_guards never lowercases a term at a fragment start.
+        Round-004 BUG-002: the arm's RULES ride along — the engine holds an UNDECIDED trailing
+        correction candidate off the screen and lands a pure-correction divergence immediately
+        instead of paying the revision debounce (2 s freeze + rewind per mid-sentence term)."""
         sess = getattr(self, "_vocab", None)
         terms = (
             tuple(dict.fromkeys(r.term for r in sess.rules)) if sess is not None else ()
         )
+        rules = tuple(sess.rules) if sess is not None else ()
         stream = getattr(self, "_stream", None)
         if getattr(stream, "preferred_terms", None) != terms and hasattr(
             stream, "preferred_terms"
         ):
             stream.preferred_terms = terms
+        if getattr(stream, "correction_rules", None) != rules and hasattr(
+            stream, "correction_rules"
+        ):
+            stream.correction_rules = rules
 
     def _apply_vocabulary(self, cleaned: str) -> str:
         """P1.M4.T4.S2 (PRD §4.11 contract 5): the ONE final-acceptance correction. Runs right
