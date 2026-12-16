@@ -1,0 +1,15 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "check_cannot_fail",
+      "detail": "Task 1a / Success Criteria #1 / Critical #10 define the 'HARD precondition' as `grep -nE 'heard_in_on|right_closed|alias' tools/asr-lab/t11c_replay.py`. The bare `alias` alternative matches the alias-LESS harness too: at the old HEAD 62ac79a (which the PRP itself cites as ':722/:900 say ... alias->spelling is T11b evidence') that exact grep returns 2 hits. So in the very scenario the precondition exists to prevent (S1 not yet landed, parallel task), the check false-passes and the single permitted GPU run is burned on an alias-less record. Moot today only because S1 has since landed.",
+      "fix": "Drop the bare `alias` token. Use `grep -nE 'heard_in_on|right_closed' tools/asr-lab/t11c_replay.py` OR `--help | grep -- '--alias TERM:HEARD'` as the precondition (both verified to hit at current HEAD 58460a8; `heard_in_on` appears at :184 and `right_closed` at :8/:33/:186)."
+    },
+    {
+      "kind": "other",
+      "detail": "Stale facts in Goal precondition, Confidence Score, Critical #9/#10, Task 1b and Level 4: the PRP asserts 'At HEAD (62ac79a) the harness has NO alias arm ... tools/asr-lab/ is unmodified = S1 has not landed' and that S1's edits to tools/asr-lab/t11c_replay.py + tests/test_t11c_replay.py will show up as uncommitted entries in the pre-run `git status --short voice_typing integrations tools tests README.md` baseline. Reality now: HEAD is 58460a8 'P1.M2.T1.S1: alias arm, defaults off the plan tree' (S1 committed) and that scoped git status is EMPTY. An implementer following the PRP verbatim will be told to expect 'a handful of lines' and 'S1's harness/test edits EXPECTED here', then see none, and may wrongly conclude S1 is absent or that the baseline capture failed.",
+      "fix": "Update the PRP to state S1 landed at 58460a8 (DEFAULT_ALIAS = 'hyprland:Hyperland' at :140, so the alias arm runs by default and the item's command needs no --alias) and that the scoped baseline may legitimately be empty; the guard remains 'IDENTICAL to the Task 1b baseline' (empty == empty passes). Also note that `/tmp/t11c_baseline.txt` is a tiny tmpfs file and should be removed in Task 4 (repo Rule 3.5)."
+    }
+  ]
+}

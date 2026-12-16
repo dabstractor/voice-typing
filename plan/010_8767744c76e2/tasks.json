@@ -191,7 +191,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "T11c real-speech evidence and the acceptance-#15 claim gate",
-          "status": "Planned",
+          "status": "Researching",
           "description": "Objective: produce the full T11c record on the daemon's own model (hints off vs on, plus the corrections-enabled alias confirmation T11c names), and make every documentation claim match the recorded outcome. No fabricated benefit; NOT RUN is a first-class result.",
           "tasks": [
             {
@@ -223,14 +223,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "GPU-gated T11c evidence run",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Run the completed harness on a quiet GPU and record the outcome under this round's architecture directory.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Run T11c (A/B + alias arm) and record the result",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S1"
@@ -249,14 +249,14 @@
               "type": "Task",
               "id": "P1.M2.T3",
               "title": "Apply the acceptance-#15 claim gate to the recorded evidence",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Acceptance #15: T11c must demonstrate a recognition benefit without materially increasing false substitutions or breaking latency targets BEFORE the hint path is claimed on this model.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T3.S1",
                   "title": "Align README and asr-lab README with the T11c outcome",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M2.T2.S1"
