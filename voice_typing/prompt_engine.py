@@ -42,6 +42,7 @@ wiring in recorder_host.augment_kwargs_with_executor) and never cross the spawn 
 from __future__ import annotations
 
 import enum
+import inspect
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -187,6 +188,12 @@ class PromptInstallResult:
 
     state: PromptState
     tokens: int | None = None
+    hotwords_state: str = "none"   # §4.11: "applied" | "unavailable" | "none" (counts only)
+    hotwords_applied: int = 0
+    hotwords_omitted: int = 0
+
+
+_HINT_TOKEN_CAP = 96  # leaves >=127 of the 223-token window for the seed/rolling context
 
 
 def prompt_token_budget(model: Any) -> int | None:
@@ -258,6 +265,45 @@ def _encode_ids(tok: Any, text: str) -> list[int]:
         return _token_ids(tok.encode(text, add_special_tokens=False))
     except TypeError:
         return _token_ids(tok.encode(text))
+
+
+def _supports_hotwords(model: Any) -> bool:
+    """True iff the bound transcribe accepts `hotwords` — by name OR via **kwargs (VAR_KEYWORD).
+
+    Never raises. Call ONLY with a real (non-None) model object (the cold path returns first —
+    CRITICAL #3: a None model has no .transcribe, and probing at method entry would RAISE
+    AttributeError instead of the fail-closed UNCONFIRMED). The repo's fake transcribe shapes
+    are `**kwargs`, so a NAME-only check would probe every default double as unavailable.
+    """
+    fn = getattr(model, "transcribe", None)
+    if not callable(fn):
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return "hotwords" in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _fit_hotwords(tok: Any, budget: int, seed_tokens: int, hints: list[str]) -> tuple[list[str], int]:
+    """Deterministic budgeted fit (research §2). Returns (applied, omitted).
+
+    room = max(0, min(_HINT_TOKEN_CAP, budget) - seed_tokens): hints carve out of the SAME
+    window the seed uses — get_prompt clips seed and hints INDEPENDENTLY, so an unfitted fit
+    would left-clip the seed (joint overflow, CRITICAL #1). Counted on the decode-side
+    LEADING-SPACE form (CRITICAL #2: faster-whisper encodes " " + hotwords.strip()). Hints
+    fit in ORDER (own first, inherited last — EffectiveVocabulary.hints), so inherited terms
+    are dropped first and the omission is reported as a COUNT, never text.
+    """
+    room = max(0, min(_HINT_TOKEN_CAP, budget) - seed_tokens)
+    applied: list[str] = []
+    for h in hints:
+        cand = ", ".join(applied + [h])
+        if len(_encode_ids(tok, " " + cand)) <= room:
+            applied.append(h)
+    return applied, len(hints) - len(applied)
 
 
 def fit_initial_prompt(
@@ -403,6 +449,8 @@ class PromptedExecutor:
             None  # faster_whisper.WhisperModel — built lazily (CUDA import)
         )
         self._prompt: str | None = None
+        self._hotwords: str | None = None      # §4.11 hotword hints (fitted at install time)
+        self._hotwords_ok: bool | None = None  # availability probe cache (None = unprobed)
         self._lock = threading.Lock()
 
     # --- prompt management (child cmd ("prompt", {"text": ...}) -> set_prompt) -----------
@@ -423,7 +471,8 @@ class PromptedExecutor:
         except Exception:  # noqa: BLE001 — prompt updates must never break the cmd loop
             logger.exception("context-prompt: set_prompt failed (previous prompt kept)")
 
-    def install_initial_prompt(self, text: str | None) -> PromptInstallResult:
+    def install_initial_prompt(self, text: str | None, *,
+                               hotwords: list[str] | None = None) -> PromptInstallResult:
         """CONFIRMED §4.8.1 seed install — the observable counterpart of best-effort set_prompt.
 
         Semantics (all under self._lock — the SAME lock the decode's prompt read takes, so a
@@ -452,23 +501,36 @@ class PromptedExecutor:
         budget, the fit is re-run one token tighter so the proven bound is valid for
         the decode-side window; a seed that cannot fit even then is UNCONFIRMED,
         never a silently left-clipped prompt.
+
+        HOTWORDS (§4.11, P1.M4.T3.S1): `hotwords` (bounded preferred terms, own first) are
+        fitted into max(0, min(96, budget) - seed_tokens) — the SAME window the seed uses —
+        and stored for BOTH decode lanes. Reported as counts only (hotwords_state/
+        applied/omitted); the hint TEXT never appears here, in logs, or in reprs. The seed
+        verdict is computed first and is never downgraded by hints (CRITICAL #5).
         """
+        hints = [h for h in (hotwords or []) if isinstance(h, str) and h.strip()]  # pure, pre-lock
         with self._lock:
             model = self._model
             if model is None:
                 self._prompt = None  # cold: nothing is provable — fail closed to no prompt
+                self._hotwords = None  # NEVER probe here (CRITICAL #3): a None model raises
                 logger.debug("context-prompt: initial install unconfirmed (executor cold)")
-                return PromptInstallResult(PromptState.UNCONFIRMED)
+                return PromptInstallResult(PromptState.UNCONFIRMED, None,
+                                           "unavailable" if hints else "none", 0, len(hints))
+            if self._hotwords_ok is None:  # probed AFTER the cold check → a real model object
+                self._hotwords_ok = _supports_hotwords(model)
             budget = prompt_token_budget(model)
             tok = model_tokenizer(model)  # hf_tokenizer (real 1.x) first, .tokenizer fallback
             enc = getattr(tok, "encode", None)
             dec = getattr(tok, "decode", None)
             if budget is None or not callable(enc) or not callable(dec):
                 self._prompt = None
+                self._hotwords = None  # no usable tokenizer → hints cannot be fitted
                 logger.warning(
                     "context-prompt: initial install unconfirmed (no usable tokenizer/budget)"
                 )
-                return PromptInstallResult(PromptState.UNCONFIRMED)
+                return PromptInstallResult(PromptState.UNCONFIRMED, None,
+                                           "unavailable" if hints else "none", 0, len(hints))
 
             def _enc_ids(t: str) -> list[int]:
                 # BUG-001 (P1.M1.T1.S1): the raw HF path returns an `Encoding` object and
@@ -480,8 +542,12 @@ class PromptedExecutor:
             try:
                 if not (text or "").strip():  # None/""/whitespace: a CLEAR request (warm only)
                     self._prompt = None
+                    # CRITICAL #11 — the COMMON arm case (empty buffer / new paragraph):
+                    # fit hints with seed_tokens=0 (they may use the full min(96, budget))
+                    # while the state STAYS CLEAR (the relay's "clear" verdict is unchanged).
+                    hw = self._install_hotwords(tok, budget, 0, hints)
                     logger.debug("context-prompt: initial install clear")
-                    return PromptInstallResult(PromptState.CLEAR)
+                    return PromptInstallResult(PromptState.CLEAR, None, *hw)
                 fitted = ""
                 n = 0
                 # BUG-001 (P1.M1.T1.S1): fit at the model budget, then prove the bound
@@ -513,24 +579,55 @@ class PromptedExecutor:
                 if not fitted:
                     self._prompt = None
                     logger.warning("context-prompt: initial install unconfirmed (empty fit)")
-                    return PromptInstallResult(PromptState.UNCONFIRMED)
+                    hw = self._install_hotwords(tok, budget, 0, hints)  # seed absent → full room
+                    return PromptInstallResult(PromptState.UNCONFIRMED, None, *hw)
                 if n == 0 or n > budget:  # the bound must be PROVEN on the fitted text
                     self._prompt = None
                     logger.warning(
                         "context-prompt: initial install unconfirmed (bound not proven)"
                     )
-                    return PromptInstallResult(PromptState.UNCONFIRMED)
+                    hw = self._install_hotwords(tok, budget, 0, hints)
+                    return PromptInstallResult(PromptState.UNCONFIRMED, None, *hw)
                 self._prompt = fitted
+                hw = self._install_hotwords(tok, budget, n, hints)  # hints fit what the seed LEFT
                 logger.info(
                     "context-prompt: initial install applied (%d tokens, budget %d)", n, budget
                 )
-                return PromptInstallResult(PromptState.APPLIED, n)
+                return PromptInstallResult(PromptState.APPLIED, n, *hw)
             except Exception as exc:  # noqa: BLE001 — fail-closed; never raise with seed content
                 self._prompt = None
+                self._hotwords = None  # tokenizer misbehaved → fail closed for hints too
                 logger.warning(
                     "context-prompt: initial install unconfirmed (%s)", type(exc).__name__
                 )
-                return PromptInstallResult(PromptState.UNCONFIRMED)
+                return PromptInstallResult(PromptState.UNCONFIRMED, None,
+                                           "unavailable" if hints else "none", 0, len(hints))
+
+    def _install_hotwords(self, tok: Any, budget: int, seed_tokens: int,
+                          hints: list[str]) -> tuple[str, int, int]:
+        """The ONLY place hints are fitted/stored. Returns (state, applied, omitted).
+
+        Counts and state strings only — the hint TEXT never reaches a log line or this
+        result (CRITICAL #4). Budget exhaustion reports "none", NOT "unavailable".
+        """
+        if not self._hotwords_ok:  # probed + cached for a REAL model (never on the cold path)
+            self._hotwords = None
+            if hints:
+                logger.info(
+                    "context-prompt: hotwords unavailable on this model (%d hints ignored)",
+                    len(hints),
+                )
+            return ("unavailable", 0, len(hints)) if hints else ("none", 0, 0)
+        if not hints:
+            self._hotwords = None
+            return ("none", 0, 0)
+        applied, omitted = _fit_hotwords(tok, budget, seed_tokens, hints)
+        self._hotwords = ", ".join(applied) or None
+        logger.info(
+            "context-prompt: hotwords applied=%d omitted=%d (seed %d/%d)",
+            len(applied), omitted, seed_tokens, budget,
+        )
+        return ("applied" if applied else "none", len(applied), omitted)
 
     @property
     def prompt(self) -> str | None:
@@ -611,14 +708,17 @@ class PromptedExecutor:
         with self._lock:
             if self._model is None:
                 self._model = self._build_model()
-            segments, info = self._model.transcribe(
-                audio,
+                self._hotwords_ok = None  # cache tied to the LIVE model object (only build site)
+            kwargs = dict(
                 language=language or None,
-                initial_prompt=self._prompt if use_prompt else None,
+                initial_prompt=self._prompt if use_prompt else None,  # use_prompt gates ONLY this
                 beam_size=self._beam_size,
                 vad_filter=True,
                 condition_on_previous_text=False,
             )
+            if self._hotwords_ok and self._hotwords:
+                kwargs["hotwords"] = self._hotwords  # BOTH lanes; OMITTED when unavailable/none
+            segments, info = self._model.transcribe(audio, **kwargs)
             # Text assembly mirrors faster_whisper_engine.py: join segment texts, strip.
             text = " ".join(segment.text for segment in segments).strip()
             return TranscriptionResult(text=text, info=info)

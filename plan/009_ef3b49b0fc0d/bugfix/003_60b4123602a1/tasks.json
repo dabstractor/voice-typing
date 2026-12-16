@@ -446,14 +446,14 @@
               "type": "Task",
               "id": "P1.M4.T3",
               "title": "Daemon applies vocabulary at arm: bounded hints on both decode lanes, snapshot, status",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Hints ride the existing confirmed prompt seam into the single faster-whisper transcribe call; the daemon resolves the profile at every arm (explicit > adapter > saved) and publishes profile/hint state in status.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T3.S1",
                   "title": "Hotword hints through PromptedExecutor.install_initial_prompt / prime_prompt into both decode calls",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T1.S1"
@@ -470,7 +470,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S2",
                   "title": "Daemon: resolve the profile at every arm, snapshot hints, publish vocabulary status fields",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T3.S1",

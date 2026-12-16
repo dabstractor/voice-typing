@@ -1777,3 +1777,104 @@ def test_set_prompt_channel_unchanged():
     assert rq.items == [("prompt", {"text": "rolling update"})]
     assert all(k != "prime" for k, _ in rq.items)
 
+
+
+# ===========================================================================
+# P1.M4.T3.S1 — §4.11 hotword hints across the prime IPC (counts only, never text)
+# ===========================================================================
+
+
+def test_prime_prompt_payload_carries_hotwords():
+    """prime_prompt(hotwords=...) puts the list in the ("prime") payload; omitted → None."""
+    host = _make_host()
+    rq = _RecordingQueue()
+    host._cmd_q = rq
+    res = host.prime_prompt("seed", hotwords=["hyprland", "waybar"], timeout=0.05)
+    assert res.reason == "timeout"  # no ack dispatched — the payload is what we inspect
+    cmd, payload = rq.items[0]
+    assert cmd == "prime"
+    assert payload["hotwords"] == ["hyprland", "waybar"]
+    host2 = _make_host()
+    rq2 = _RecordingQueue()
+    host2._cmd_q = rq2
+    host2.prime_prompt("seed", timeout=0.05)
+    assert rq2.items[0][1]["hotwords"] is None  # omitted → None on the wire
+
+
+def test_child_relay_passes_hotwords_and_acks_counts():
+    """The relay validates + passes hints through; the ack carries the three COUNT fields
+    while the state verdict is UNCHANGED (a CLEAR install still acks "clear")."""
+    class _HwFake:
+        def __init__(self):
+            self.kwargs_seen = []
+
+        def install_initial_prompt(self, text, *, hotwords=None):
+            self.kwargs_seen.append(hotwords)
+            return SimpleNamespace(state=SimpleNamespace(value="clear"), tokens=None,
+                                   hotwords_state="applied", hotwords_applied=2,
+                                   hotwords_omitted=1)
+
+        def set_prompt(self, _text):
+            pass
+
+    ex = _HwFake()
+    q: queue.Queue = queue.Queue()
+    hints = ["hyprland", "waybar", "extra"]
+    recorder_host._handle_prime({"token": 1, "generation": 1, "text": None,
+                                 "hotwords": hints}, ex, q)
+    kind, payload = q.get_nowait()
+    assert kind == "prime_ack"
+    assert ex.kwargs_seen == [hints]  # passthrough to install_initial_prompt
+    assert payload["state"] == "clear"  # the relay's "clear" verdict is unchanged
+    assert payload["hotwords_state"] == "applied"
+    assert payload["hotwords_applied"] == 2 and payload["hotwords_omitted"] == 1
+    assert "hyprland" not in str(payload)  # CRITICAL #4: counts only, never the hint text
+
+
+def test_child_relay_non_list_hotwords_is_none():
+    """A non-list hotwords payload is unusable → None (no kwarg sent); the seed path is intact."""
+    class _HwFake:
+        def __init__(self):
+            self.kw = "unset"
+
+        def install_initial_prompt(self, text, **kw):
+            self.kw = kw
+            return SimpleNamespace(state=SimpleNamespace(value="applied"), tokens=3)
+
+        def set_prompt(self, _text):
+            pass
+
+    ex = _HwFake()
+    q: queue.Queue = queue.Queue()
+    recorder_host._handle_prime({"token": 1, "generation": 1, "text": "seed",
+                                 "hotwords": "not-a-list"}, ex, q)
+    _, payload = q.get_nowait()
+    assert "hotwords" not in ex.kw  # invalid type → None → the kwarg is NOT sent
+    assert payload["state"] == "applied" and payload["tokens"] == 3
+
+
+def test_child_prime_zero_lanes_ack_with_hints_defaults_counts():
+    """No executor armed + hints requested: KNOWN clear with the defaulted counts."""
+    q: queue.Queue = queue.Queue()
+    recorder_host._handle_prime({"token": 1, "generation": 1, "text": None,
+                                 "hotwords": ["a"]}, None, q)
+    _, payload = q.get_nowait()
+    assert payload["state"] == "clear" and payload["lanes"] == 0
+    assert payload["hotwords_state"] == "none"
+    assert payload["hotwords_applied"] == 0 and payload["hotwords_omitted"] == 0
+
+
+def test_prime_result_maps_hotwords_and_legacy_ack_defaults():
+    """PrimeResult carries the ack's counts; a LEGACY ack (no fields) defaults
+    "none"/0/0 — and so does every dead/timeout/unresolved path (CRITICAL #7)."""
+    host = _make_host()
+    res = _request_and_ack(host, {"state": "applied", "tokens": 7, "lanes": 1,
+                                  "hotwords_state": "applied", "hotwords_applied": 3,
+                                  "hotwords_omitted": 1})
+    assert (res.hotwords_state, res.hotwords_applied, res.hotwords_omitted) == ("applied", 3, 1)
+    host2 = _make_host()
+    res2 = _request_and_ack(host2, {"state": "applied", "tokens": 7, "lanes": 1})  # legacy ack
+    assert (res2.hotwords_state, res2.hotwords_applied, res2.hotwords_omitted) == ("none", 0, 0)
+    host3 = _make_host()
+    res3 = host3.prime_prompt("seed", hotwords=["a"], timeout=0.05)  # timeout → defaults
+    assert (res3.hotwords_state, res3.hotwords_applied, res3.hotwords_omitted) == ("none", 0, 0)

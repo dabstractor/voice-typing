@@ -651,7 +651,8 @@ def test_prompt_state_is_str_backed_and_result_carries_counts_only():
     assert PromptState.APPLIED == "applied"
     assert PromptState.CLEAR == "clear"
     assert PromptState.UNCONFIRMED == "unconfirmed"
-    assert set(PromptInstallResult.__dataclass_fields__) == {"state", "tokens"}  # NO text field
+    assert set(PromptInstallResult.__dataclass_fields__) == {  # counts/state only — NO text field
+        "state", "tokens", "hotwords_state", "hotwords_applied", "hotwords_omitted"}
     assert PromptInstallResult(PromptState.APPLIED, 5).tokens == 5
     assert PromptInstallResult(PromptState.CLEAR).tokens is None
 
@@ -857,3 +858,162 @@ def test_set_prompt_remains_best_effort_word_proxy_distinct_from_install():
     cold.set_prompt("hello there")  # cold set_prompt: still best-effort, no UNCONFIRMED dance
     assert cold.prompt == "hello there"
     assert rolling_context_prompt("done first. now the second") == "now the second"
+
+
+# ---------------------------------------------------------------------------
+# P1.M4.T3.S1 — hotword hints (§4.11): budgeted fit, both lanes, honest states
+# ---------------------------------------------------------------------------
+
+
+def _hw_warm_model(max_length=448, transcribe=None):
+    """_WarmModel + a transcribe method (the **kwargs shape probes as hotword-capable)."""
+    m = _WarmModel(max_length=max_length)
+    m.transcribe = transcribe if transcribe is not None else _hw_transcribe
+    return m
+
+
+def _hw_transcribe(audio, **kwargs):
+    _hw_transcribe.calls.append(kwargs)
+    return iter([_FakeSegment("ok")]), prompt_engine.TranscriptionInfo("en", 0.9)
+
+
+_hw_transcribe.calls = []
+
+
+class _NoHotWarmModel(_WarmModel):
+    """Explicit signature WITHOUT `hotwords` and WITHOUT **kwargs — probes unavailable."""
+
+    def transcribe(self, audio, *, language, initial_prompt, beam_size, vad_filter,
+                   condition_on_previous_text):
+        _NoHotWarmModel.calls.append((language, initial_prompt))
+        return iter([_FakeSegment("ok")]), prompt_engine.TranscriptionInfo("en", 0.9)
+
+
+_NoHotWarmModel.calls = []
+
+
+def test_hints_on_both_lanes_prompted_and_context_free():
+    _hw_transcribe.calls.clear()
+    ex = _warm_executor(_hw_warm_model())
+    res = ex.install_initial_prompt("editor seed", hotwords=["hyprland", "waybar"])
+    assert res.state is PromptState.APPLIED
+    assert res.hotwords_state == "applied" and res.hotwords_applied == 2
+    ex.transcribe(b"a")                      # prompted lane
+    ex.transcribe(b"a", use_prompt=False)    # context-free lane — hints still ride
+    assert len(_hw_transcribe.calls) == 2
+    assert _hw_transcribe.calls[0]["hotwords"] == "hyprland, waybar"
+    assert _hw_transcribe.calls[1]["hotwords"] == "hyprland, waybar"  # CRITICAL #6: both lanes
+    assert _hw_transcribe.calls[1]["initial_prompt"] is None
+
+
+def test_warm_clear_none_seed_installs_hints_and_state_stays_clear():
+    _hw_transcribe.calls.clear()
+    ex = _warm_executor(_hw_warm_model())
+    res = ex.install_initial_prompt(None, hotwords=["hyprland", "waybar"])
+    assert res.state is PromptState.CLEAR          # the relay's "clear" verdict is unchanged
+    assert res.tokens is None
+    assert res.hotwords_state == "applied" and res.hotwords_applied == 2
+    assert ex.prompt is None
+    ex.transcribe(b"a")
+    ex.transcribe(b"a", use_prompt=False)
+    assert _hw_transcribe.calls[-2]["hotwords"] == "hyprland, waybar"
+    assert _hw_transcribe.calls[-1]["hotwords"] == "hyprland, waybar"
+
+
+def test_warm_clear_empty_string_seed_installs_hints_too():
+    _hw_transcribe.calls.clear()
+    ex = _warm_executor(_hw_warm_model())
+    res = ex.install_initial_prompt("", hotwords=["a", "b"])
+    assert res.state is PromptState.CLEAR
+    assert res.hotwords_state == "applied" and res.hotwords_applied == 2
+    ex.transcribe(b"a")
+    assert _hw_transcribe.calls[-1]["hotwords"] == "a, b"
+
+
+def test_hints_fit_drops_inherited_first_and_reports_omitted():
+    # A seed sized so the hint room (96 - seed) fits EXACTLY ONE hint: own first ⇒
+    # "own" applies, the inherited term is dropped and reported as a COUNT (never text).
+    ex = _warm_executor(_hw_warm_model())
+    seed = "word " * 18  # 90 tokens → room = 96 - 90 = 6 (" own" = 4 fits; the pair = 21 does not)
+    res = ex.install_initial_prompt(seed, hotwords=["own", "inherited-extra"])
+    assert res.state is PromptState.APPLIED
+    assert res.hotwords_state == "applied"
+    assert res.hotwords_applied == 1 and res.hotwords_omitted == 1
+    assert ex._hotwords == "own"
+    assert res.hotwords_applied + res.hotwords_omitted == 2
+
+
+def test_seed_plus_hints_never_exceed_the_prompt_budget():
+    ex = _warm_executor(_hw_warm_model())
+    seed = "word " * 15  # 75 tokens → room 21: all three hints fit (JOINT check is meaningful)
+    res = ex.install_initial_prompt(seed, hotwords=["alpha", "beta", "gamma"])
+    assert res.state is PromptState.APPLIED and res.tokens is not None
+    assert res.hotwords_applied == 3  # the hints actually rode — the bound is proven, not vacuous
+    tok = ex._model.tokenizer
+    hint_tokens = len(prompt_engine._encode_ids(tok, " " + ex._hotwords))
+    assert res.tokens + hint_tokens <= prompt_engine.prompt_token_budget(ex._model)
+
+
+def test_unavailable_model_omits_kwarg_and_dictation_continues():
+    _NoHotWarmModel.calls.clear()
+    ex = _warm_executor(_NoHotWarmModel())
+    res = ex.install_initial_prompt("seed", hotwords=["hyprland"])
+    assert res.state is PromptState.APPLIED            # the seed verdict is unaffected
+    assert res.hotwords_state == "unavailable" and res.hotwords_applied == 0
+    assert res.hotwords_omitted == 1
+    assert ex._hotwords is None
+    result = ex.transcribe(b"a")                        # dictation continues, kwarg omitted
+    assert result.text == "ok"  # an explicit-signature fake would TypeError on hotwords=
+    assert _NoHotWarmModel.calls, "the fake transcribe was never called"
+
+
+def test_set_prompt_rolling_never_clears_hints():
+    _hw_transcribe.calls.clear()
+    ex = _warm_executor(_hw_warm_model())
+    ex.install_initial_prompt(None, hotwords=["hyprland"])
+    ex.set_prompt("rolling context update")
+    assert ex._hotwords == "hyprland"                  # CRITICAL #9: rolling ≠ hints
+    ex.transcribe(b"a")
+    assert _hw_transcribe.calls[-1]["hotwords"] == "hyprland"
+
+
+def test_hints_none_or_empty_report_none_and_omit_kwarg():
+    _hw_transcribe.calls.clear()
+    ex = _warm_executor(_hw_warm_model())
+    res = ex.install_initial_prompt("seed", hotwords=None)
+    assert res.state is PromptState.APPLIED
+    assert (res.hotwords_state, res.hotwords_applied, res.hotwords_omitted) == ("none", 0, 0)
+    res2 = ex.install_initial_prompt("seed", hotwords=[])
+    assert res2.hotwords_state == "none"
+    ex.transcribe(b"a")
+    assert "hotwords" not in _hw_transcribe.calls[-1]  # OMITTED when none (criterion c/d)
+
+
+def test_cold_executor_with_hints_reports_unavailable_without_caching():
+    ex = _executor()  # cold: warmup never built the model
+    res = ex.install_initial_prompt("seed", hotwords=["hyprland"])
+    assert res.state is PromptState.UNCONFIRMED        # the cold path NEVER raises
+    assert res.hotwords_state == "unavailable" and res.hotwords_omitted == 1
+    assert ex._hotwords_ok is None                     # NOT cached on the cold path
+    assert ex._hotwords is None
+
+
+def test_no_tokenizer_with_hints_is_unavailable_no_fit_attempted():
+    ex = _warm_executor(_WarmModel(max_length=None))   # budget None ⇒ no usable tokenizer path
+    res = ex.install_initial_prompt("seed", hotwords=["hyprland"])
+    assert res.state is PromptState.UNCONFIRMED
+    assert res.hotwords_state == "unavailable" and res.hotwords_omitted == 1
+    assert ex._hotwords is None
+
+
+def test_hint_text_never_reaches_logs_or_result_repr(caplog):
+    marker = "TOPSECRET-HINT"
+    caplog.set_level(logging.DEBUG, logger="voice_typing.prompt_engine")
+    ex = _warm_executor(_hw_warm_model())
+    res = ex.install_initial_prompt("seed", hotwords=[marker])
+    ex.transcribe(b"a")
+    res2 = _warm_executor(_NoHotWarmModel()).install_initial_prompt("seed", hotwords=[marker])
+    for r in (res, res2):
+        assert marker not in repr(r)
+    for rec in caplog.records:
+        assert marker not in rec.getMessage()          # CRITICAL #4: counts/state only

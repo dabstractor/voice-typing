@@ -18,10 +18,11 @@ satisfy PRD §7.9 + §6 T6(d). See plan/003.../P1M3T2S2/research/residual_cuda_c
 IPC PROTOCOL (two multiprocessing queues + one event):
   cmd_queue (daemon -> child):  ("arm", {}) | ("disarm", {}) | ("text", {}) | ("shutdown", {})
                               | ("prompt", {"text": ...})   # P1.M2.T5.S1 rolling context prompt
-                              | ("prime", {"token", "generation", "text"})
+                              | ("prime", {"token", "generation", "text", "hotwords"})
                                             # P1.M1.T2.S2 CONFIRMED priming (§4.8.1 initial seed;
                                             #   ack'd — unlike fire-and-forget "prompt"),
-                                            #   text=None requests a plain clear
+                                            #   text=None requests a plain clear; hotwords = the
+                                            #   §4.11 hint list (None when absent) — P1.M4.T3.S1
   abort_event (daemon -> child): a multiprocessing.Event SET by the daemon to interrupt a child
       blocked in recorder.text() (the cmd_queue is NOT read while text() blocks). A separate child
       thread polls it and calls recorder.abort(). ("abort", {}) on cmd_queue is belt-and-suspenders.
@@ -49,7 +50,12 @@ IPC PROTOCOL (two multiprocessing queues + one event):
                                  ("vad", {phase}) |        # "listening"|"speaking" (on_vad_detect_start/_start)
                                  ("speech_end", {}) |      # on_vad_stop -> latency.note_speech_end
                                  ("prime_ack", {"token", "generation", "state", "tokens",
-                                                "lanes"}) | # P1.M1.T2.S2: the CONFIRMED-priming ack
+                                                "lanes", "hotwords_state",
+                                                "hotwords_applied", "hotwords_omitted"}) |
+                                            # P1.M4.T3.S1: the §4.11 hotword COUNTS ride the ack
+                                            #   (state string + ints — NEVER hint text; absent on
+                                            #   a no-hints request, defaulted host-side).
+                                            # P1.M1.T2.S2: the CONFIRMED-priming ack
                                                             #   — OPAQUE outcome only, never text.
                                                             #   state = applied|clear|unconfirmed;
                                                             #   tokens = opaque count; lanes = the
@@ -222,6 +228,9 @@ class PrimeResult:
     lanes: int
     generation: int
     reason: str
+    hotwords_state: str = "none"  # §4.11: "applied" | "unavailable" | "none" (P1.M4.T3.S1)
+    hotwords_applied: int = 0     # hints fitted into the prompt window (COUNT — never text)
+    hotwords_omitted: int = 0     # hints the budget dropped (inherited-first order)
 
 
 class RecorderHost:
@@ -531,7 +540,8 @@ class RecorderHost:
             self._dead = True  # child gone; idempotent
 
     def prime_prompt(
-        self, text: "str | None", *, timeout: float = _PRIME_TIMEOUT_S
+        self, text: "str | None", *, hotwords: "list[str] | None" = None,
+        timeout: float = _PRIME_TIMEOUT_S
     ) -> PrimeResult:
         """Confirmed prompt priming across IPC (P1.M1.T2.S2; PRD §4.8.1 initial seed).
 
@@ -541,6 +551,10 @@ class RecorderHost:
         the current generation, then WAITS IN THE CALLER'S THREAD on _prime_evt (bounded;
         NEVER the reader thread, NEVER under any lock — either would strand text() or wedge
         the control clients; the reader only stores the matching ack + sets the Event).
+
+        `hotwords` (optional, P1.M4.T3.S1): the §4.11 hint list rides the payload; the ack's
+        hotwords_state/applied/omitted COUNTS map onto PrimeResult (a legacy ack or any
+        unresolved path defaults "none"/0/0). Hint TEXT never appears here or in the ack.
 
         Fencing: only the ack whose (token, generation) matches THIS request resolves it. A
         late ack (the caller already timed out) or an OLD child's ack (after a respawn) is
@@ -560,7 +574,8 @@ class RecorderHost:
         self._prime_token = tok
         self._prime_evt.clear()
         try:
-            self._cmd_q.put(("prime", {"token": tok, "generation": gen, "text": text}))
+            self._cmd_q.put(("prime", {"token": tok, "generation": gen, "text": text,
+                                       "hotwords": list(hotwords) if hotwords else None}))
         except (BrokenPipeError, OSError, EOFError):
             self._dead = True  # child gone; idempotent (mirrors set_prompt's catch)
             self._prime_token = None
@@ -588,11 +603,17 @@ class RecorderHost:
         state = str(ack.get("state", "unconfirmed"))
         lanes = int(ack.get("lanes", 0) or 0)
         tokens = ack.get("tokens") if state == "applied" else None
+        # §4.11 hotword counts (P1.M4.T3.S1): a LEGACY ack (no fields) defaults
+        # "none"/0/0 — the same values every unresolved (dead/timeout/stale) path
+        # carries via the defaulted PrimeResult fields (CRITICAL #7 back-compat).
+        hw_state = str(ack.get("hotwords_state", "none") or "none")
+        hw_applied = int(ack.get("hotwords_applied", 0) or 0)
+        hw_omitted = int(ack.get("hotwords_omitted", 0) or 0)
         if state in ("applied", "clear"):
             reason = "no-lane" if (state == "clear" and lanes == 0) else "ok"
         else:
             reason = "executor-error"  # unknown ⇒ unconfirmed; never "unavailable"
-        return PrimeResult(state, tokens, lanes, gen, reason)
+        return PrimeResult(state, tokens, lanes, gen, reason, hw_state, hw_applied, hw_omitted)
 
     def cancel_prime(self) -> None:
         """Fence the outstanding priming request (P1.M1.T2.S2): its (possibly late) ack can no
@@ -994,14 +1015,16 @@ class RecorderHost:
             # wait would strand text() and every other drained event. Fence: accept ONLY the
             # ack matching the outstanding (token, generation); stale/late acks (a timed-out
             # request, a cancelled request, or an OLD child after a respawn) are dropped with
-            # a counts-only DEBUG line. The stored dict is WHITELISTED to the 5 safe keys —
-            # the ack protocol never carries the seed text (CRITICAL privacy rule).
+            # a counts-only DEBUG line. The stored dict is WHITELISTED to the safe keys —
+            # the ack protocol never carries the seed text (CRITICAL privacy rule); the §4.11
+            # hotword fields are COUNTS/state strings only (P1.M4.T3.S1).
             tok = payload.get("token")
             gen = payload.get("generation")
             if tok is not None and tok == self._prime_token and gen == self._generation:
                 self._prime_ack = {
                     k: payload.get(k)
-                    for k in ("token", "generation", "state", "tokens", "lanes")
+                    for k in ("token", "generation", "state", "tokens", "lanes",
+                              "hotwords_state", "hotwords_applied", "hotwords_omitted")
                 }
                 self._prime_evt.set()
             else:
@@ -1575,6 +1598,10 @@ def _handle_prime(payload: dict, prompt_executor: Any, evt_q: Any) -> None:
     text = payload.get("text")
     if not isinstance(text, str) and text is not None:
         text = None  # a non-string seed is unusable — treat as None (clear-request semantics)
+    # §4.11 hotword hints (P1.M4.T3.S1): validate list[str] else None (a non-list is
+    # unusable → the hints are dropped, the seed path proceeds); filter non-str members.
+    raw_hw = payload.get("hotwords")
+    hints = [h for h in raw_hw if isinstance(h, str)] if isinstance(raw_hw, list) else None
     targets = list({id(t): t for t in _prompt_targets(prompt_executor)}.values())
     if not targets:
         # ready/capability already proved context-prompt is not armed → KNOWN empty (not
@@ -1582,15 +1609,23 @@ def _handle_prime(payload: dict, prompt_executor: Any, evt_q: Any) -> None:
         _safe_put(
             evt_q,
             ("prime_ack", {"token": tok, "generation": gen, "state": "clear",
-                           "tokens": None, "lanes": 0}),
+                           "tokens": None, "lanes": 0,
+                           "hotwords_state": "none",
+                           "hotwords_applied": 0, "hotwords_omitted": 0}),
         )
         return
     states: list[str] = []
     tokens: "int | None" = None
     failed = False
+    hw_states: list[str] = []  # §4.11 per-lane hotword states (aggregated below; counts only)
+    hw_applied = 0
+    hw_omitted = 0
     for _exec in targets:
         try:
-            res = _exec.install_initial_prompt(text)
+            # The kwarg rides ONLY when hints were requested — legacy executors (whose
+            # install_initial_prompt takes just `text`) stay untouched (CRITICAL #7).
+            kw = {"hotwords": hints} if hints is not None else {}
+            res = _exec.install_initial_prompt(text, **kw)
             raw_state = getattr(res, "state", None)
             st = getattr(raw_state, "value", None) or (str(raw_state) if raw_state is not None else "")
             st_l = str(st).lower()
@@ -1602,12 +1637,22 @@ def _handle_prime(payload: dict, prompt_executor: Any, evt_q: Any) -> None:
                 st = "unconfirmed"  # UNCONFIRMED / anything unknown — fail to UNKNOWN
             states.append(st)
             tokens = getattr(res, "tokens", None)
+            hw_states.append(str(getattr(res, "hotwords_state", "none") or "none"))
+            hw_applied += int(getattr(res, "hotwords_applied", 0) or 0)
+            hw_omitted += int(getattr(res, "hotwords_omitted", 0) or 0)
         except Exception as exc:  # CRITICAL privacy rule: TYPE name only — never str(exc)
             logger.warning(
                 "child: priming install raised (%s) — unconfirmed", type(exc).__name__
             )
             states.append("unconfirmed")
+            hw_states.append("none")  # the install never reported — hints unknown/off
             failed = True
+    if "applied" in hw_states:
+        hw_state = "applied"
+    elif "unavailable" in hw_states:
+        hw_state = "unavailable"
+    else:
+        hw_state = "none"
     if failed or any(s == "unconfirmed" for s in states):
         state = "unconfirmed"
     elif all(s == "applied" for s in states):
@@ -1616,19 +1661,17 @@ def _handle_prime(payload: dict, prompt_executor: Any, evt_q: Any) -> None:
         state = "clear"
     else:
         state = "unconfirmed"  # mixed lanes → partial → UNKNOWN (never over-claim)
-    _safe_put(
-        evt_q,
-        (
-            "prime_ack",
-            {
-                "token": tok,
-                "generation": gen,
-                "state": state,
-                "tokens": tokens if state == "applied" else None,
-                "lanes": len(targets),
-            },
-        ),
-    )
+    ack = {
+        "token": tok,
+        "generation": gen,
+        "state": state,
+        "tokens": tokens if state == "applied" else None,
+        "lanes": len(targets),
+    }
+    if hints is not None:  # the counts ride ONLY a hints request (legacy ack shape intact)
+        ack.update({"hotwords_state": hw_state,
+                    "hotwords_applied": hw_applied, "hotwords_omitted": hw_omitted})
+    _safe_put(evt_q, ("prime_ack", ack))
 
 
 def _default_prompt_executor_factory(model: str, device: str, compute_type: str) -> Any:
