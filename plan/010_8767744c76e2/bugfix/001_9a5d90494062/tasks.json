@@ -66,7 +66,7 @@
           "type": "Milestone",
           "id": "P1.M2",
           "title": "voicectl error-path UX (vocab list, invalid-command chooser, argparse usage)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "Three Minor fixes in voice_typing/ctl.py's error paths: an unknown `--profile` must not print another profile's listing, the invalid-command chooser must include `vocab`, and argparse usage errors must print the usage block once. All are stderr-only behavior changes with pinned tests to keep green.",
           "tasks": [
             {
@@ -97,14 +97,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Invalid-command chooser includes vocab (BUG-003)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "`voicectl frobnicate` and the no-command hint list 13 commands without `vocab`, while `--help` advertises 14. Build both chooser strings from _COMMANDS plus `vocab` without modifying the pinned `_COMMANDS` tuple.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Build both chooser hints from (*_COMMANDS, 'vocab')",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py:111 `_COMMANDS` has 13 names (no `vocab`); both chooser hints (~1044-1052: `a command is required; choose from ...` and `invalid command '...'; choose from ...`) are built from `', '.join(_COMMANDS)`. The comment at ~795-801 says `vocab` is DELIBERATELY excluded because pinned tests hold the tuple exact: tests/test_voicectl.py:517 (`set(ctl._COMMANDS) == commands`) and :548 (exact tuple). `--help` (ctl.py ~699-708) already advertises 14 commands including `vocab`.\n2. INPUT: `_COMMANDS` (read-only) and the two print sites in `main()`.\n3. LOGIC: Introduce ONE chooser tuple next to `_COMMANDS`, e.g. `_CHOOSER = (*_COMMANDS, \"vocab\")`, and use it in BOTH hint sites so each lists 14 names ending with `vocab`. Do NOT modify `_COMMANDS` (pinned). Keep rc=64 and stderr. No existing test pins the exact chooser string (verified by grep), so add tests: `voicectl frobnicate` and `voicectl` with no command each give rc 64, stdout empty, stderr containing 'vocab' and all 14 names. MOCKING: `XDG_RUNTIME_DIR` pointed at a nonexistent dir (as the existing usage-error tests do) so no socket is touched.\n4. OUTPUT: Both hints list the same 14 commands as `--help`; tests/test_voicectl.py:496,517,531,548 still pass.\n5. DOCS: none — README.md:51 already documents the full command list; the runtime stderr text is not documented verbatim.",
@@ -121,14 +121,14 @@
               "type": "Task",
               "id": "P1.M2.T3",
               "title": "Argparse usage errors print the usage block once (BUG-004)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "parse_argv reprints parser.format_usage() after argparse has already written usage + error to stderr. Drop the duplicate, keep the fixed exit-64 line and the 64-vs-2 contract.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T3.S1",
                   "title": "Remove the redundant format_usage() in parse_argv",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/ctl.py:749-757 `parse_argv` catches argparse's `SystemExit(2)` and prints `parser.format_usage()` again plus the fixed line `voicectl: usage error (exit 64; exit 2 is reserved for daemon-not-running)`, but argparse has ALREADY written usage + `error:` to stderr, so every argparse-level error shows the usage block twice. `parse_argv` is SHARED by the top-level parser and the vocab sub-parser (`_run_vocab`), so one fix covers `voicectl --bogus`, `voicectl start extra1 extra2`, `voicectl vocab`, `voicectl vocab add --instead-of X`. Pinned tests: tests/test_voicectl.py:1144,1156,1169 (and ~1207) assert the `usage error (exit 64` / `reserved for daemon-not-running` line is on stderr with stdout empty.\n2. INPUT: `parse_argv(parser, argv)`; argparse's documented behavior — `error()` prints usage + message then raises SystemExit(2); `--help` raises SystemExit(0).\n3. LOGIC: Remove the redundant `print(parser.format_usage(), ...)`. Keep the exit-64 line (the 64-vs-2 distinction stays visible), `return None`, the `if e.code == 2` guard and the re-raise for any other code (SystemExit(0) from --help must still exit 0). Update the docstring ('print the usage + a fixed line' -> argparse already printed usage + error; we only add the exit-64 line). Add tests asserting stderr contains exactly ONE 'usage:' line for `--bogus`, an extra positional, and the sub-parser paths `voicectl vocab` and `voicectl vocab add --instead-of X`. MOCKING: XDG_RUNTIME_DIR at a nonexistent dir as the existing usage-error tests do.\n4. OUTPUT: Every argparse-level error prints the usage block once, argparse's error line, then the exit-64 line; rc=64; stdout empty.\n5. DOCS: none — cosmetic stderr change; no help or README text documents the duplicate.",

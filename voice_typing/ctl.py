@@ -125,6 +125,11 @@ _COMMANDS: tuple[str, ...] = (
 )  # Rev 2 single-mode (P1.M1.T2.S3); 'cancel' = Backspace-cancel fallback (P1.M2.T7.S1);
 # 'session' = R.6 recovery surface (P1.M6.T2.S3); 'recover' = native editor recovery read
 # (P1.M1.T5.S2, PRD §4.8.1 C)
+# BUG-003 (P1.M2.T2.S1): the runtime chooser hints list the SAME 14 commands as --help's
+# usage line. `vocab` is the daemon-less group (intercepted in main() BEFORE _COMMANDS is
+# consulted), so it is NOT in _COMMANDS — which the pinned tests hold exact — but a user who
+# mistypes the vocab verb must still be shown it. Single source for BOTH hints.
+_CHOOSER: tuple[str, ...] = (*_COMMANDS, "vocab")
 # Per-session output mode (2026-11-27): toggle-block / start-block arm in BLOCK mode (nothing
 # typed until the utterance ends, then the whole final once); toggle-stream / start-stream arm
 # in STREAM mode (live partials). Plain toggle/start keep the configured default ([output]
@@ -1046,12 +1051,12 @@ def main(argv: list[str] | None = None) -> int:
     if cmd not in _COMMANDS:  # missing (None) or unknown string -> usage error
         if cmd is None:
             print(
-                f"voicectl: a command is required; choose from {', '.join(_COMMANDS)}",
+                f"voicectl: a command is required; choose from {', '.join(_CHOOSER)}",
                 file=sys.stderr,
             )
         else:
             print(
-                f"voicectl: invalid command {cmd!r}; choose from {', '.join(_COMMANDS)}",
+                f"voicectl: invalid command {cmd!r}; choose from {', '.join(_CHOOSER)}",
                 file=sys.stderr,
             )
         return _EX_USAGE

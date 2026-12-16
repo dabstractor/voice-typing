@@ -1548,3 +1548,49 @@ def test_vocab_list_valid_profile_and_unset_print_header_and_rows(tmp_path, monk
     rc = ctl.main(["vocab", "list"])            # --profile unset -> unchanged behavior
     out2, _ = capsys.readouterr()
     assert rc == 0 and out2.splitlines()[0].startswith("selected profile: ")
+
+
+# --- BUG-003 (P1.M2.T2.S1): chooser hints include `vocab` (14 names == --help) -------------
+
+def test_invalid_command_chooser_lists_all_14_including_vocab(monkeypatch, capsys):
+    """A mistyped command's chooser must list the SAME 14 names --help's cmd usage line
+    advertises — including `vocab`, which _COMMANDS deliberately excludes (daemon-less,
+    intercepted before the gate). The HINT is ordered → the exact list is asserted HERE."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)   # the file's idiom; never reached
+    assert ctl.main(["frobnicate"]) == 64
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "invalid command 'frobnicate'" in err
+    names = err.split("choose from ", 1)[1].strip().split(", ")
+    assert names == [*ctl._COMMANDS, "vocab"] and len(names) == 14 and names[-1] == "vocab"
+
+
+def test_missing_command_hint_lists_all_14_including_vocab(monkeypatch, capsys):
+    """The no-command hint shares the SAME single source (_CHOOSER) — 14 names ending
+    with `vocab`; rc 64, stderr only, stdout empty."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert ctl.main([]) == 64
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "a command is required" in err
+    names = err.split("choose from ", 1)[1].strip().split(", ")
+    assert names == [*ctl._COMMANDS, "vocab"] and len(names) == 14 and names[-1] == "vocab"
+
+
+def test_chooser_matches_help_usage_line():
+    """Drift guard (ORDER-INSENSITIVE, mirrors :531-539's membership style): every
+    _CHOOSER name appears in the `cmd` positional's help line — the hints can never
+    silently diverge from --help again. Never compared in order (the help line's order
+    differs) and never by naive split (its last segment carries a parenthetical)."""
+    usage_help = next(a for a in ctl._build_parser()._actions if a.dest == "cmd").help or ""
+    for name in ctl._CHOOSER:
+        assert name in usage_help, f"{name!r} missing from the cmd usage line: {usage_help}"
+
+
+def test_commands_tuple_unchanged_chooser_shape():
+    """Shape pins: _COMMANDS stays the EXACT 13-tuple WITHOUT `vocab` (the daemon-less
+    group is intercepted in main() before the gate — appending to _COMMANDS is forbidden
+    and would break the pinned surface tests); _CHOOSER is derived, 14, last == vocab."""
+    assert len(ctl._COMMANDS) == 13 and "vocab" not in ctl._COMMANDS
+    assert ctl._CHOOSER == (*ctl._COMMANDS, "vocab")
+    assert len(ctl._CHOOSER) == 14 and ctl._CHOOSER[-1] == "vocab"
