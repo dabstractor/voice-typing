@@ -7,6 +7,8 @@ control-socket transport is a recorder. Pins the contract the Hyprland binding r
 no nvim focused → EXACTLY `toggle`; a focused nvim answers for itself (its native session)
 and the daemon socket is never opened; a focused nvim that cannot answer NEVER degrades to
 keystrokes (words typed into Normal mode are commands) — it is an error, exit 1.
+An AMBIGUOUS target (two tmux clients or two nvims under ONE terminal window) is refused the
+same way — never a guessed editor, never the generic toggle.
 """
 from __future__ import annotations
 
@@ -112,3 +114,47 @@ def test_notify_is_best_effort(monkeypatch):
     monkeypatch.setattr(ctl.subprocess, "run", lambda argv, **kw: seen.append((argv, kw.get("timeout"))))
     ctl._notify("title", "body", urgency="critical")
     assert seen == [(["notify-send", "-a", "voice-typing", "-u", "critical", "title", "body"], 2)]
+
+
+# === BUG-003 / P1.M1.T3.S3: an ambiguous focus target is refused — never a guessed editor, never toggle ===
+
+
+@pytest.mark.parametrize("surface, code", [
+    (focus.Surface("ambiguous", WINDOW, None, None, detail="tmux"), "tmux"),
+    (focus.Surface("ambiguous", WINDOW, None, None, detail="nvim"), "nvim"),
+])
+def test_ambiguous_focus_is_refused_not_toggled(monkeypatch, capsys, surface, code):
+    sent, calls, notes = _wired(monkeypatch, surface)
+    assert ctl.main(["hotkey"]) == 1
+    assert sent == [] and calls == []                      # no toggle over the socket, no nvim was asked
+    assert capsys.readouterr().out == f"voice-typing: {ctl._AMBIGUOUS_FOCUS[code]}\n"
+    assert notes == [("voice-typing: " + ctl._AMBIGUOUS_FOCUS[code].removeprefix("error: "),
+                      ctl._HOTKEY_HINTS["ambiguous focus"], "critical")]
+
+
+def test_ambiguous_focus_messages_are_fixed_text_free_and_hintable():
+    assert ctl._AMBIGUOUS_FOCUS == {
+        "tmux": "error: ambiguous focus: several tmux clients share this window; "
+                "focus exactly one (its own window) or use plain toggle",
+        "nvim": "error: ambiguous focus: several nvim processes share this window; "
+                "focus exactly one (its own window) or use plain toggle only in Insert mode",
+    }
+    for msg in (*ctl._AMBIGUOUS_FOCUS.values(), ctl._AMBIGUOUS_FOCUS_DEFAULT):
+        assert msg.startswith("error: ") and "ambiguous focus" in msg   # main()'s two substring rules
+        assert not any(ch in msg for ch in "%$")                       # no pane id / pid formatting
+    assert "ambiguous focus" in ctl._HOTKEY_HINTS
+
+
+def test_ambiguous_focus_with_unknown_detail_still_refuses(monkeypatch, capsys):
+    sent, calls, notes = _wired(monkeypatch, focus.Surface("ambiguous", WINDOW, None, None, detail=None))
+    assert ctl.main(["hotkey"]) == 1 and sent == [] and calls == []
+    assert f"voice-typing: {ctl._AMBIGUOUS_FOCUS_DEFAULT}\n" == capsys.readouterr().out
+    assert notes[0][1] == ctl._HOTKEY_HINTS["ambiguous focus"] and notes[0][2] == "critical"
+
+
+def test_router_refusals_are_not_labelled_as_nvim_replies(monkeypatch, capsys):
+    """nvim's own reply keeps the 'nvim:' label; an 'error:' produced by the router is not nvim's doing."""
+    _wired(monkeypatch, focus.Surface("nvim", WINDOW, FRONT, ENTRY))
+    assert ctl.main(["hotkey"]) == 0 and "voice-typing: nvim: start\n" in capsys.readouterr().out
+    _wired(monkeypatch, focus.Surface("nvim", WINDOW, FRONT, ENTRY), reply=None)
+    assert ctl.main(["hotkey"]) == 1 and "nvim:" not in capsys.readouterr().out   # "did not answer": router-side

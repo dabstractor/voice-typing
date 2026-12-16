@@ -100,7 +100,7 @@
               "type": "Task",
               "id": "P1.M1.T3",
               "title": "Refuse ambiguous tmux/nvim targets instead of guessing (BUG-003)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "One Wayland window pid can host several tmux clients or nvims (splits/tabs). focus.py must report the ambiguity, TmuxBackend must fall back to keystrokes, and voicectl hotkey must refuse visibly.",
               "subtasks": [
                 {
@@ -139,7 +139,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T3.S3",
                   "title": "voicectl hotkey refuses an ambiguous focus target",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T3.S1"
@@ -165,7 +165,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T4.S1",
                   "title": "focus.py: detect a socket-less nvim under the focused window ('nvim-unreachable')",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M1.T3.S1"

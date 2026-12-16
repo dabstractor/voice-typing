@@ -702,7 +702,25 @@ _HOTKEY_HINTS = {
         "restart it (or run :lua require('voice_typing').setup{})."
     ),
     "did not answer": "nvim is busy (a prompt or macro is open) or the plugin is not loaded.",
+    "ambiguous focus": (
+        "Splits or tabs: two tmux clients or two nvim editors share ONE terminal window, so the "
+        "key cannot tell which one you mean. Give each its own window. (Plain toggle types into "
+        "the focused split — in nvim, only safe from Insert mode.)"
+    ),
 }
+
+# BUG-003 / P1.M1.T3.S3: focus.resolve() -> Surface(kind="ambiguous", detail="tmux"|"nvim") — two or
+# more tmux clients / nvim processes under ONE window pid (splits/tabs). The hotkey REFUSES with one
+# fixed text-free message per detail code; never a guessed editor, never the generic toggle. The
+# hint above is found by main() as a SUBSTRING of the message ("ambiguous focus").
+_AMBIGUOUS_FOCUS: dict = {
+    "tmux": "error: ambiguous focus: several tmux clients share this window; "
+            "focus exactly one (its own window) or use plain toggle",
+    "nvim": "error: ambiguous focus: several nvim processes share this window; "
+            "focus exactly one (its own window) or use plain toggle only in Insert mode",
+}
+_AMBIGUOUS_FOCUS_DEFAULT = ("error: ambiguous focus: several targets share this window; "
+                            "focus exactly one (its own window)")
 
 
 def _hotkey_nvim() -> str | None:
@@ -713,12 +731,18 @@ def _hotkey_nvim() -> str | None:
 
     An nvim that IS focused but unreachable never falls back to keystrokes — a blind toggle
     types words into Normal mode as commands — the reply is an error string instead (exit 1).
+    An AMBIGUOUS target (two or more tmux clients, or nvim processes, under ONE window pid —
+    splits/tabs of one terminal: BUG-003) is REFUSED the same way: a fixed text-free error
+    string (_AMBIGUOUS_FOCUS, by the surface's detail code). The key never guesses an editor
+    and never degrades to the generic toggle; the caller exits 1.
     A router crash degrades to the generic route: worst case == the pre-router behavior.
     """
     try:
         from voice_typing import focus  # stdlib-only
 
         surface = focus.resolve()
+        if surface.kind == "ambiguous":  # BUG-003: refuse, never guess (checked BEFORE the generic fall-through)
+            return _AMBIGUOUS_FOCUS.get(surface.detail or "", _AMBIGUOUS_FOCUS_DEFAULT)
         if surface.kind != "nvim":
             if surface.kind == "tmux" and surface.tmux and "nvim" in (surface.tmux.command or ""):
                 return ("error: this nvim has no voice-typing client registered "
@@ -823,9 +847,14 @@ def main(argv: list[str] | None = None) -> int:
         # editor-initiated by design, so the compositor's dictation key asks the FOCUSED nvim
         # to start/stop its own native session over its RPC socket. No nvim focused → this is
         # exactly `toggle` (the daemon's "auto" backend routes tmux paste itself; pane seed only with tmux_pane_seed=true).
+        # An AMBIGUOUS target (BUG-003: two tmux clients or two nvims under ONE window pid) is an
+        # error, exit 1 — the key never guesses an editor.
         reply = _hotkey_nvim()
         if reply is not None:
-            print(f"voice-typing: nvim: {reply}")
+            # nvim's own reply is labelled "nvim:"; an "error:" is the router's own refusal
+            # (ambiguous target, no client, no answer) and is not nvim's doing.
+            label = "" if reply.startswith("error: ") else "nvim: "
+            print(f"voice-typing: {label}{reply}")
             if reply.startswith(("error", "refused")):
                 hint = next((h for key, h in _HOTKEY_HINTS.items() if key in reply), "")
                 _notify("voice-typing: " + reply.removeprefix("error: ").removeprefix("refused: "),
