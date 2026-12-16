@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import subprocess
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
@@ -171,17 +172,70 @@ def focused_tmux(window: dict | None = None, fronts: list[TmuxFront] | None = No
     return None
 
 
+def _cell_width(ch: str, col: int) -> int:
+    """Display cell width of `ch` starting at column `col` (focus_router Decision 2).
+
+    Combining marks and format chars (Cf) are width 0 (they ride the preceding base);
+    TAB advances to the next multiple of 8 — COLUMN-DEPENDENT (a tab at col 0 is width
+    8, at col 7 width 1; CRITICAL #3); East-Asian W/F are width 2 (tmux reports cursor_x
+    in SCREEN CELLS, so codepoints and cells diverge on wide text); else 1.
+    """
+    if unicodedata.combining(ch) > 0 or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    if ch == "\t":
+        return 8 - (col % 8)
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _cells_prefix(row: str, cursor_x: int) -> str:
+    """The prefix of `row` occupying display cells [0, cursor_x).
+
+    Loop order (CRITICAL #1): check `col >= cursor_x` BEFORE appending, then append, then
+    advance by the char's width — that is what INCLUDES a wide char that starts before
+    cursor_x but ends at/after it (straddle) while excluding anything that starts at/after
+    the caret column. Zero-width marks/format chars (CRITICAL #2): a 0-width char BELONGS
+    to the char already emitted — it is appended whenever `out` is non-empty and NEVER
+    triggers the caret break, so a base is never split from its marks; a 0-width char with
+    an empty `out` is not emitted (tmux never parks the cursor on a lone mark, but a
+    leading mark must not leak in).
+    """
+    out: list[str] = []
+    col = 0
+    for ch in row:
+        w = _cell_width(ch, col)
+        if w == 0 and out:
+            out.append(ch)  # attach to the preceding base; never widen, never break
+            continue
+        if col >= cursor_x:
+            break  # nothing that STARTS at/after the caret column
+        out.append(ch)  # a wide char straddling cursor_x is included
+        col += w
+    return "".join(out)
+
+
 def tmux_text_before_caret(front: TmuxFront, *, max_bytes: int = SEED_MAX_BYTES) -> str:
-    """The visible pane up to the caret (capture-pane cut at cursor_x/cursor_y), newest
-    ≤ max_bytes. An off-screen cursor yields "" — never a guess."""
-    out = _run(["tmux", "capture-pane", "-p", "-J", "-t", front.pane_id], timeout=_TIMEOUT_TMUX_S)
+    """The visible pane up to the caret — PHYSICAL rows + a display-cell cut, newest
+    <= max_bytes.
+
+    capture-pane WITHOUT -J so `rows` are the pane's PHYSICAL rows and #{cursor_y}
+    addresses the caret's row exactly (the old -J join merged wrapped lines, so every
+    row below a wrap was misindexed and whole rows at/below the caret leaked in).
+    The caret row is cut by CELL columns (_cells_prefix: EAW W/F = 2, Mn/Me/Cf = 0,
+    tab -> next multiple of 8; a wide char straddling the caret column is included)
+    because tmux reports cursor_x in screen cells, not codepoints.
+
+    NEVER returns text after the caret (PRD 4.8.1 A): nothing from rows below the caret
+    row, nothing starting at/after the caret column. An off-screen cursor or a capture
+    failure yields "" — never a guess.
+    """
+    out = _run(["tmux", "capture-pane", "-p", "-t", front.pane_id], timeout=_TIMEOUT_TMUX_S)
     if not out:
         return ""
     rows = out.split("\n")
     if front.cursor_y >= len(rows):
         return ""
     kept = [row.rstrip() for row in rows[:front.cursor_y]]
-    kept.append(rows[front.cursor_y][:front.cursor_x].rstrip())
+    kept.append(_cells_prefix(rows[front.cursor_y], front.cursor_x).rstrip())
     while kept and not kept[-1]:
         kept.pop()
     return tail_bytes("\n".join(kept).strip(), max_bytes)

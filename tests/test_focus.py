@@ -79,6 +79,70 @@ def front_at(x, y):
     return focus.TmuxFront(1, "s", "%1", None, "zsh", x, y)
 
 
+def test_capture_pane_argv_has_no_join(monkeypatch):
+    """BUG-002: capture-pane WITHOUT -J — the joined output can have FEWER rows than the
+    screen, so #{cursor_y} would index the wrong row. Physical rows only."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(focus, "_run", lambda cmd, **kw: seen.append(cmd) or "x\n")
+    focus.tmux_text_before_caret(front_at(0, 0))
+    assert seen == [["tmux", "capture-pane", "-p", "-t", "%1"]]
+    assert "-J" not in seen[0]
+
+
+def test_wrapped_line_and_caret_on_last_row_exclude_ghost_text(monkeypatch):
+    """BUG-002 repro: a wrapped line above the caret (its continuation is its OWN physical
+    row) + a zsh autosuggestion ghost after the caret. Physical-row indexing keeps every
+    head row exact and the cell cut excludes the ghost; nothing below the caret appears."""
+    row0 = "LONG " + "x" * 49          # the wrapped line's physical first row
+    row1 = "y" * 20                    # its continuation — its OWN physical row
+    row2 = "$ echo done"
+    row3 = "$ W_CARET| ghost"          # caret row; '|' is col 9 → excluded
+    monkeypatch.setattr(focus, "_run", lambda cmd, **kw: "\n".join([row0, row1, row2, row3]))
+    result = focus.tmux_text_before_caret(front_at(9, 3))
+    assert result == "\n".join([row0, row1, row2, "$ W_CARET"])
+    assert result.endswith("$ W_CARET")
+    assert "ghost" not in result       # text AFTER the caret never leaks into the seed
+
+
+def test_cjk_row_cuts_by_cells(monkeypatch):
+    """tmux's cursor_x is a CELL column: a CJK char is 2 cells, so a codepoint slice is
+    wrong by one per wide char. A char STARTING before the caret is included even when it
+    STRADDLES the caret column; anything starting at/after it is excluded."""
+    monkeypatch.setattr(focus, "_run", lambda cmd, **kw: "\u65e5\u672c\u8a9eabc\n")
+    assert focus.tmux_text_before_caret(front_at(6, 0)) == "\u65e5\u672c\u8a9e"  # 語 straddles 4-5
+    assert focus.tmux_text_before_caret(front_at(4, 0)) == "\u65e5\u672c"
+    assert focus.tmux_text_before_caret(front_at(5, 0)) == "\u65e5\u672c\u8a9e"  # straddle included
+    # emoji (EAW W = 2 cells) through the public path:
+    monkeypatch.setattr(focus, "_run", lambda cmd, **kw: "\U0001f40d x\n")
+    assert focus.tmux_text_before_caret(front_at(2, 0)) == "\U0001f40d"
+    assert focus.tmux_text_before_caret(front_at(4, 0)) == "\U0001f40d x"
+
+
+def test_combining_and_format_chars_attach():
+    """Width-0 chars (combining marks, ZWJ/Cf) attach to the base they follow — never
+    widen, never break a cluster; a LEADING 0-width char (empty out) is not emitted."""
+    assert focus._cells_prefix("e\u0301x", 1) == "e\u0301"   # combining acute rides 'e'
+    assert focus._cells_prefix("a\u200db", 1) == "a\u200d"   # ZWJ is Cf: attaches to its base
+    assert focus._cells_prefix("a\u200db", 2) == "a\u200db"
+    assert focus._cells_prefix("\u0301x", 0) == ""            # nothing emitted yet → nothing
+    # a ZWJ family sequence stays intact (bases never split from their joiners):
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"      # 👨‍👩‍👧
+    # x=4: 👧 starts AT col 4 → excluded; the trailing ZWJ stays because its base 👩 (col 2)
+    # was included — a 0-width char attaches to whatever base was emitted (CRITICAL #2):
+    assert focus._cells_prefix(family, 4) == "\U0001f468\u200d\U0001f469\u200d"
+    assert focus._cells_prefix(family, 6) == family
+
+
+def test_tab_advances_to_next_multiple_of_8(monkeypatch):
+    """Tab width is COLUMN-DEPENDENT: 8 - (col % 8) — col 1 → 7 (lands on 8), col 0 → 8."""
+    assert focus._cells_prefix("a\tb", 8) == "a\t"   # a(col0) + tab(col1, w7) → col 8
+    assert focus._cells_prefix("a\tb", 1) == "a"     # caret at col 1: the tab is excluded
+    monkeypatch.setattr(focus, "_run", lambda cmd, **kw: "a\tb\n")
+    # through the PUBLIC function the caret row is rstripped, so the trailing tab drops:
+    assert focus.tmux_text_before_caret(front_at(8, 0)) == "a"
+    assert focus.tmux_text_before_caret(front_at(9, 0)) == "a\tb"
+
+
 def test_resolve_nvim_by_pane_tty_then_tmux_then_ancestry_then_generic(monkeypatch):
     """Neovim 0.12's editor core is `nvim --embed`, setsid'ed (never a tty's foreground
     group): inside tmux the pane TTY alone identifies it, by design."""
