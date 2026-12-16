@@ -7,13 +7,51 @@ REGARDLESS of any caller-supplied defaults. All tests here are HERMETIC: the
 probes (is_cuda_available / _cuda_device_count / _torch_cuda_available /
 _ctranslate2_version) are monkeypatched — a real ctranslate2/torch import is
 never triggered in-process (AGENTS.md: heavy CUDA loads are minutes).
+Enforced BY CONSTRUCTION: the autouse _block_heavy_imports fixture plants None
+in sys.modules for torch/ctranslate2/faster_whisper (BUG-006), so a forgotten
+probe patch can never leak a heavy import into the pytest process (which would
+trip test_native_editor_harness's "torch must never load" assertion in a
+whole-directory run).
 
 Run: timeout 600 .venv/bin/python -m pytest tests/test_cuda_check.py -q
 """
 import subprocess
 import sys
 
+import pytest
+
 from voice_typing import cuda_check
+
+
+@pytest.fixture(autouse=True)
+def _block_heavy_imports(monkeypatch):
+    """BUG-006: hermetic BY CONSTRUCTION. A None entry in sys.modules makes
+    `import torch` / `import ctranslate2` / `import faster_whisper` raise ImportError in
+    this process; cuda_check's lazy probes already catch that and degrade
+    ('<not installed>' / 0 devices / False), so every test still runs the real code path
+    with NO heavy module ever loaded — no matter which probe a test forgets to patch.
+    monkeypatch restores the prior entries on teardown (cannot leak into other files)."""
+    for name in ("torch", "ctranslate2", "faster_whisper"):
+        monkeypatch.setitem(sys.modules, name, None)
+
+
+def test_blocker_degrades_unpatched_probes():
+    """BUG-006 — the durable proof that the autouse _block_heavy_imports fixture WORKS.
+
+    Calls the REAL, UNPATCHED lazy probes. On this install the real imports succeed (torch and
+    ctranslate2 are installed), so this test FAILS if the blocker is missing, not autouse,
+    misnamed, or uses delitem (a deleted entry lets the real import through again). Only the
+    None-in-sys.modules mechanism can make these degrade without any monkeypatch on the probes.
+    """
+    assert cuda_check._ctranslate2_version() == "<not installed>"
+    assert cuda_check._torch_cuda_available() is False
+    assert cuda_check._cuda_device_count()[0] == 0
+    # The blocker entries are PRESENT as None (dict membership is by key, so
+    # `"torch" in sys.modules` is True here — do NOT copy the harness's `not in` form):
+    # key present, value None ⇒ no real module object was loaded.
+    assert sys.modules.get("torch") is None
+    assert sys.modules.get("ctranslate2") is None
+    assert sys.modules.get("faster_whisper") is None
 
 
 def test_cuda_defaults_is_three_key_single_model():
@@ -77,9 +115,13 @@ def test_main_cpu_verdict_exit_1_and_tiny_en(monkeypatch, capsys):
         lambda: (0, "no CUDA-capable device/driver visible to ctranslate2"),
     )
     monkeypatch.setattr(cuda_check, "_torch_cuda_available", lambda: False)
+    # BUG-006: patch the THIRD probe too (sibling idiom) — _main() otherwise reaches the
+    # real `import ctranslate2`. The autouse blocker above makes this belt-and-suspenders.
+    monkeypatch.setattr(cuda_check, "_ctranslate2_version", lambda: "<not installed>")
     rc = cuda_check._main()
     out = capsys.readouterr().out
     assert rc == 1
+    assert "ctranslate2_version=<not installed>" in out  # the blocker + patch are effective
     assert "VERDICT=cpu-fallback-required" in out
     assert "resolved: device=cpu compute_type=int8 model=tiny.en" in out
 
