@@ -111,6 +111,15 @@ Shared vectors exist: `integrations/pi/test/protocol.test.ts`, `integrations/neo
 `tests/test_editor_protocol_vectors.py`. Whether they carry the three selection cases
 (`default` / `off` / named) identically for both adapters: **?** (P1.M1.T4.S1).
 
+### P1.M1.T4.S1 record (2026-12-16) — G5 daemon-side finding + adapter-parity closure
+
+| Clause | Finding | Disposition |
+|---|---|---|
+| "an in-editor status line shows the ACTIVE profile the daemon reports" | adapters show the REQUESTED profile; the v1 `listening` frame (`_EVENT_KEYS["listening"]`) carries no `vocabulary_profile`, so the daemon-resolved value (e.g. what `default` resolved to, or a store-fallback "off" on a broken store) is not visible in-editor. | daemon-side wire gap — record only; candidate for a v2 frame field. Not patched in T4.S1 (closed schema). |
+
+T4.S1 closure: adapter parity (default|off|named) proven via editor_v1.json + Pi/Neovim tests;
+the "?" at :52/:112 is resolved for the adapter side.
+
 ## T11c
 
 | Clause | Tooling | Evidence |

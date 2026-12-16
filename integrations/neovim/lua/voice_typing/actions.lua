@@ -214,7 +214,10 @@ function M.new(deps)
           return
         end
         if sl.on_listening then
-          sl.on_listening(seeded, why)
+          sl.on_listening(seeded, why, vocabulary_profile) -- P1.M1.T4.S1: the REQUESTED profile (the v1 listening frame carries none)
+        end
+        if ind.on_listening then -- the caret badge needs it too — without this branch the indicator's callback is dead code
+          ind.on_listening(seeded, why, vocabulary_profile)
         end
       end,
       on_finishing = function()

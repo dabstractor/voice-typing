@@ -42,7 +42,11 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
 ### The optional `vocabulary_profile` field
 
 `start({vocabularyProfile})` takes a profile name from `voicectl vocab list`,
-`default`, or `off` (`off` = this session runs with no vocabulary). Daemon-side
+`default`, or `off` (`off` = this session runs with no vocabulary). The key is sent
+verbatim AFTER TRIM — the extension option is trimmed in `index.ts` (`" linux "` rides
+as `linux`; a non-string, empty, or whitespace-only value is ignored with ONE warning
+and dictation keeps working — the client itself only gates on a non-empty string).
+Daemon-side
 precedence: an explicit `voicectl --vocab` beats `vocabulary_profile`, which beats
 the saved `voicectl vocab use` selection — but `--vocab` is not accepted on native
 editor sessions at all, so this field IS the per-session route there. Daemon-version

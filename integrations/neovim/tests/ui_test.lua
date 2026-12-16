@@ -35,6 +35,7 @@ package.path = here .. "../lua/?.lua;" .. here .. "../lua/?/init.lua;" .. packag
 local statusline = require("voice_typing.statusline")
 local toggle = require("voice_typing.toggle")
 local Client = require("voice_typing.client")
+local indicator = require("voice_typing.indicator")
 
 local T = { pass = 0, nfail = 0 }
 
@@ -752,6 +753,46 @@ case("real: %{v:lua…render()} renders the label; highlight groups resolve", fu
   eq(vim.api.nvim_eval_statusline("%{v:lua.require'voice_typing.statusline'.render()}", {}).str,
     "", "v:lua render clears on ended")
   d:reset()
+end)
+
+-- ---------------------------------------------------------------------------
+-- 12. the caret badge carries the REQUESTED vocabulary profile (P1.M1.T4.S1):
+--     "🎤 listening · vocab:<p>" ONLY when set; unset stays byte-identical
+--     (the partial_test/ui_test:442 law). Real extmarks in a scratch buffer —
+--     the partial_test.lua recipe. HL groups untouched.
+-- ---------------------------------------------------------------------------
+
+case("dynamic: indicator badge vocab suffix is conditional and cleared on ended", function()
+  local NS = vim.api.nvim_create_namespace("voice_typing.indicator")
+  local function badge_text(buf)
+    local marks = vim.api.nvim_buf_get_extmarks(buf, NS, 0, -1, { details = true })
+    if #marks == 0 then
+      return nil
+    end
+    return marks[1][4].virt_text[1][1]
+  end
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "alpha beta" })
+  local win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_buf(win, buf)
+  vim.api.nvim_win_set_cursor(win, { 1, 6 })
+  local ind = indicator.new()
+  local cbs = ind:client_callbacks()
+  -- UNSET baseline: byte-identical to the pre-§4.11 badge.
+  ind:pinned({ buf = buf, win = win, row = 1, col = 6 })
+  cbs.on_state("listening")
+  eq(badge_text(buf), "🎤 listening", "unset: the badge is byte-identical")
+  -- SET: the profile arrives via on_listening's 3rd arg (actions.lua's production fan-out).
+  cbs.on_listening(true, "seeded", "linux")
+  eq(badge_text(buf), "🎤 listening · vocab:linux", "set: the badge carries the requested profile")
+  -- a later state render keeps the suffix (order-independent).
+  cbs.on_state("listening")
+  eq(badge_text(buf), "🎤 listening · vocab:linux", "a later state render keeps the suffix")
+  -- ended clears it: a later session never shows a stale profile.
+  cbs.on_state("ended")
+  ind:pinned({ buf = buf, win = win, row = 1, col = 6 })
+  cbs.on_state("listening")
+  eq(badge_text(buf), "🎤 listening", "ended: the stale profile is gone")
 end)
 
 -- ===========================================================================

@@ -81,7 +81,7 @@ function M.run(T)
   end
   local applicable =
     #by_kind.request + #by_kind.event + #by_kind.truncate + #by_kind.frame
-  T.eq(applicable, 83, "expected exactly 83 applicable cases (request+event+truncate+frame; +5 editor-start vocabulary_profile vectors, P1.M4.T5.S1)")
+  T.eq(applicable, 84, "expected exactly 84 applicable cases (request+event+truncate+frame; +6 editor-start vocabulary_profile vectors (default|off|named), P1.M1.T4.S1)")
   print(string.format(
     "note: skipping %d pad cases (S3 splice_padding owns them — they are not transport)",
     #by_kind.pad

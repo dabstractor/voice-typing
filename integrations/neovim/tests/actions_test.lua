@@ -407,6 +407,8 @@ local function build(over)
     statusline_callbacks = function()
       return sl
     end,
+    vocabulary_profile = over.vocabulary_profile, -- P1.M1.T4.S1: reach actions.lua's normaliser
+    indicator = over.indicator, -- P1.M1.T4.S1: fake indicator for the production fan-out proof
     warn = function(msg)
       s.warnings[#s.warnings + 1] = msg
     end,
@@ -782,6 +784,48 @@ case("transport_loss_with_zero_offers_stays_silent_and_distinct", function()
   eq(#user.losses, 1, "on_loss fired")
   eq(#user.ends, 0, "on_end NOT fired for transport loss")
   eq(actions.state().reason, "mode_change", "reason recorded")
+end)
+
+-- ---------------------------------------------------------------------------
+-- 13. vocabulary_profile fans out on listening (P1.M1.T4.S1): the normalised profile rides
+--     BOTH sinks (statusline + indicator) as on_listening's THIRD argument; invalid values
+--     warn ONCE, never ride the spec, and fan out nil.
+-- ---------------------------------------------------------------------------
+
+case("vocabulary_profile_fans_out_on_listening", function()
+  for _, v in ipairs({ "default", "off", "linux" }) do
+    local s, sl, _, a = build({ vocabulary_profile = v }) -- ONE table; no s.sl
+    a.start()
+    local c = s.clients[1]
+    eq(c.spec.vocabulary_profile, v, "spec carries " .. v) -- sent on the wire
+    c:emit("listening", true, "seeded")
+    flush(s)
+    eq(sl.on_listening_args[3], v, "statusline sees " .. v)
+  end
+  local s, sl, _, a = build() -- unset
+  a.start()
+  s.clients[1]:emit("listening", true, "seeded")
+  flush(s)
+  eq(sl.on_listening_args[3], nil, "unset → nil")
+  for _, bad in ipairs({ 42, "", "   " }) do -- invalid
+    local s2, sl2, _, a2 = build({ vocabulary_profile = bad })
+    a2.start()
+    eq(s2.clients[1].spec.vocabulary_profile, nil, "invalid never sent")
+    eq(#s2.warnings, 1, "ONE ignored warning")
+    ok(s2.warnings[1]:find("vocabulary_profile", 1, true) ~= nil, "fixed words")
+    s2.clients[1]:emit("listening", true, "seeded")
+    flush(s2)
+    eq(sl2.on_listening_args[3], nil, "invalid → nil profile")
+  end
+  -- PRODUCTION WIRING: a fake indicator receives the profile through actions.lua
+  local ind = { args = nil }
+  ind.client_callbacks = function() return { on_listening = function(...) ind.args = { ... } end } end
+  local s3, _, _, a3 = build({ vocabulary_profile = "linux", indicator = ind })
+  a3.start()
+  s3.clients[1]:emit("listening", true, "seeded")
+  flush(s3)
+  ok(ind.args ~= nil, "indicator on_listening FIRED (the ind. fan-out exists)")
+  eq(ind.args[3], "linux", "indicator receives the requested profile")
 end)
 
 -- ---------------------------------------------------------------------------

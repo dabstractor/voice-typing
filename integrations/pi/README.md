@@ -579,8 +579,11 @@ keeping the newest suffix — a long seed is trimmed, never rejected.
   applies to generic starts only — native editor sessions take this field
   instead; the CLI flag is not accepted on them.) Sent on
   `editor-start` ONLY when set (an unconfigured session's first frame stays
-  byte-identical). Mis-typed (non-string or empty) ⇒ ONE warning, ignored — dictation
-  keeps working. DAEMON-VERSION NOTE: an unknown profile name — or a daemon older
+  byte-identical). The value is TRIMMED before it rides the frame (`" linux "` sends
+  `linux`); mis-typed (non-string, empty, or whitespace-only after trim) ⇒ ONE warning,
+  ignored — dictation keeps working. Vocabulary selection NEVER changes delivery routing;
+  the session's status surface shows the REQUESTED profile (the daemon's active one is in
+  `voicectl status`). DAEMON-VERSION NOTE: an unknown profile name — or a daemon older
   than P1.M4.T3 — refuses the start with `invalid_request` (shown as a session loss;
   never retried without the field); update the daemon or unset the option.
 - **Target-loss triggers (revoke BEFORE delegation/mutation, sticky).** Every

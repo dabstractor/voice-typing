@@ -105,6 +105,20 @@
    }
   },
   {
+   "name": "req.start.ok.vocab-default",
+   "kind": "request",
+   "frame": {
+    "cmd": "editor-start",
+    "version": 1,
+    "id": "123e4567-e89b-42d3-a456-426614174000",
+    "context": "x",
+    "vocabulary_profile": "default"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
    "name": "req.start.ok.vocab-empty",
    "kind": "request",
    "frame": {

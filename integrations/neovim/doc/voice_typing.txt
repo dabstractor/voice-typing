@@ -90,11 +90,14 @@ first). Options: >
 	command		  true (default): register :VoiceTyping (force=false)
 	plugs		  true (default): the four <Plug> hooks
 	vocabulary_profile  optional profile name (string): rides the start frame
-			  ONLY when set; same names as `voicectl start --vocab`
+			  ONLY when set (trimmed); same names as `voicectl start --vocab`
 			  (`default`, `off`, or a profile from `voicectl vocab list`).
-			  Beats the saved `voicectl vocab use` selection. An unknown
-			  profile — or an older daemon — refuses the start with
-			  `invalid_request`: update the daemon or remove the setting.
+			  Beats the saved `voicectl vocab use` selection; never changes
+			  delivery routing. A non-string, empty, or whitespace-only value
+			  warns once and is ignored — dictation keeps working. While
+			  listening the caret badge appends `vocab:<name>` (the requested
+			  profile). An unknown profile — or an older daemon — refuses the
+			  start with `invalid_request`: update the daemon or remove the setting.
 	deps		  injection: socket_path, client_factory, callbacks
 			  {on_start, on_end, on_loss, on_error, on_refused},
 			  client_deps, splice_deps, send_context, excluded_ft, ...

@@ -72,8 +72,8 @@ test("all 83 applicable vector kinds are present (pad noted for S4)", async (t) 
 		byKind("truncate").length +
 		byKind("frame").length;
 	assert.ok(
-		applicable === 83,
-		`expected exactly 83 applicable cases (request+event+truncate+frame), got ${applicable}`,
+		applicable === 84,
+		`expected exactly 84 applicable cases (request+event+truncate+frame; +6 editor-start vocabulary_profile vectors), got ${applicable}`,
 	);
 	await t.test(
 		"the 18 pad cases are S4's splice_padding (skipped in S2)",
@@ -112,6 +112,20 @@ test("vocabulary_profile on another cmd is invalid_request (closed schema)", () 
 		(err: unknown) => err instanceof ProtocolError && err.code === "invalid_request",
 		"expected invalid_request for vocabulary_profile outside editor-start",
 	);
+});
+
+test("T11a: default | off | named ride editor-start identically (shared vectors)", () => {
+	for (const name of [
+		"req.start.ok.vocab-default",
+		"req.start.ok.vocab-off",
+		"req.start.ok.vocab-profile",
+	]) {
+		const c = CASES.find((x) => x.name === name);
+		assert.ok(c, name);
+		const out = validateRequest(c!.frame);
+		assert.deepEqual(out, c!.frame, name);
+		assert.equal(out.vocabulary_profile, c!.frame.vocabulary_profile, name);
+	}
 });
 
 // --- event vectors (22) — accepted events must also encode within the frame bound ---

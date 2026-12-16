@@ -43,6 +43,7 @@ function M.new(deps)
     _target = nil, -- { buf, win, row, col } of the pin
     _mark = nil, -- extmark id while shown
     _state = nil, -- last client state fed
+    _vocab_profile = nil, -- P1.M1.T4.S1: the REQUESTED vocabulary profile (nil = unset)
     _hls_defined = false,
   }, Badge)
 end
@@ -66,11 +67,14 @@ function Badge:_define_hls()
 end
 
 -- Remove the decoration. Idempotent; safe after the pinned buffer vanished. The remembered
--- STATE stays (a later pin re-shows it); the target and any in-flight ghost do not.
+-- STATE stays (a later pin re-shows it); the target and any in-flight ghost do not. The
+-- vocabulary profile does NOT stay (P1.M1.T4.S1): a later unprofiled session must never
+-- show a stale one — the next session's on_listening sets it fresh.
 function Badge:clear()
   self:_drop_mark()
   self._target = nil
   self._ghost = nil
+  self._vocab_profile = nil
 end
 
 function Badge:_drop_mark()
@@ -137,6 +141,13 @@ end
 function Badge:_show(state)
   local t = self._target
   local badge = TEXT[state]
+  -- P1.M1.T4.S1 (G3): the listening badge carries the REQUESTED vocabulary profile — the
+  -- daemon's v1 listening frame carries none, and the requested value IS the daemon-active
+  -- one on every accepted start. Conditional: unset ⇒ the badge string is byte-identical
+  -- to the pre-§4.11 form (ui_test/partial_test pin it); HL groups are untouched.
+  if state == "listening" and self._vocab_profile and badge then
+    badge = badge .. " · vocab:" .. self._vocab_profile
+  end
   if not t or not badge then
     return
   end
@@ -193,6 +204,14 @@ function Badge:client_callbacks()
     end,
     on_offer = function()
       self._ghost = nil -- the verified final supersedes the preview
+      if TEXT[self._state or ""] then
+        self:_show(self._state)
+      end
+    end,
+    on_listening = function(_seeded, _why, profile) -- P1.M1.T4.S1: actions.lua fans the
+      -- REQUESTED profile here as the 3rd arg (the v1 frame carries none); redraw so a
+      -- profile arriving after the listening state shows immediately.
+      self._vocab_profile = profile
       if TEXT[self._state or ""] then
         self:_show(self._state)
       end

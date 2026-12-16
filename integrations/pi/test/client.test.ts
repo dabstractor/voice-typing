@@ -983,3 +983,143 @@ test("index.ts: the alias pins the profile; a mis-typed option warns ONCE, ignor
 		fs.rmSync(xdg, { recursive: true, force: true });
 	}
 });
+
+// --- P1.M1.T4.S1 (T11a): the `default` selection vector + the trim/invalid rows ---
+
+test("vocabularyProfile 'default' rides the frame verbatim, LAST (T11a parity)", async () => {
+	const rig = makeClient();
+	await rig.client.start({ context: "x", vocabularyProfile: "default" });
+	await tick();
+	const parsed = JSON.parse(rig.server.writes[0]!);
+	assert.equal(parsed.vocabulary_profile, "default", "'default' rides the frame verbatim");
+	assert.deepEqual(
+		Object.keys(parsed),
+		["cmd", "version", "id", "context", "vocabulary_profile"],
+		"key order: cmd, version, id, context, vocabulary_profile",
+	);
+});
+
+test("status line shows default / off / linux and nothing when unset (T11a)", async () => {
+	for (const v of ["default", "off", "linux"] as const) {
+		const rig = vocabRig();
+		try {
+			setVocabularyProfile(v);
+			const started = runVoiceAction("start");
+			assert.equal(started.sent, true);
+			const frame = await startFrame(rig.server);
+			const parsed = JSON.parse(frame);
+			assert.equal(parsed.vocabulary_profile, v, `${v} rides the frame`);
+			rig.server.pushJson({ event: "starting", id: parsed.id });
+			rig.server.pushJson({ event: "listening", id: parsed.id, context_seeded: true });
+			for (let i = 0; i < 200 && currentVoiceClient()?.state !== "listening"; i += 1) {
+				await tick();
+			}
+			assert.equal(sessionUiDetail().vocabularyProfile, v, `the listening detail carries ${v}`);
+		} finally {
+			rig.cleanup();
+		}
+	}
+	const rig = vocabRig();
+	try {
+		const started = runVoiceAction("start");
+		assert.equal(started.sent, true);
+		await startFrame(rig.server);
+		assert.equal(sessionUiDetail().vocabularyProfile, undefined, "unset ⇒ undefined");
+	} finally {
+		rig.cleanup();
+	}
+});
+
+test("index.ts: ' linux ' rides TRIMMED; invalid values send NO key and the start still proceeds (T11a)", async () => {
+	const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "vtclient-vocabtrim-xdg-"));
+	process.env.XDG_RUNTIME_DIR = xdg;
+	resetStateForTest();
+	const clock = new FakeClock();
+	const server = new FakeServerTransport();
+	setVoiceIoForTest({ clock, transport: () => server });
+	const editor = new MockEditor([""]);
+	setTargetGuardFactory(() => {
+		return new TargetGuard({
+			mount: { instance: () => editor, checkMounted: () => true, valid: () => true },
+			editor: editor as unknown as EditorComponent,
+			client: () => currentVoiceClient(),
+		});
+	});
+	const notes: Array<[string, string]> = [];
+	let installed: unknown;
+	const handlers: Record<string, Array<(event: unknown, ctx: unknown) => void>> = {};
+	const pi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
+			(handlers[event] ??= []).push(handler);
+		},
+		registerCommand: () => {},
+		registerShortcut: () => {},
+	} as unknown as ExtensionAPI;
+	const ctx = {
+		mode: "tui",
+		ui: {
+			getEditorComponent: () => installed,
+			setEditorComponent: (f: unknown) => {
+				installed = f;
+			},
+			notify: (msg: string, level: string) => {
+				notes.push([msg, level]);
+			},
+			setWidget: () => {},
+		},
+	} as unknown as ExtensionContext;
+	const warns = () =>
+		notes.filter(([msg, level]) => level === "warning" && /vocabularyProfile ignored/.test(msg));
+	const editorStartFrames = () => server.writes.filter((w) => w.includes('"editor-start"'));
+	/** Start + wait for a NEW editor-start frame; return it parsed. */
+	const startAndWait = async (): Promise<Record<string, any>> => {
+		const before = editorStartFrames().length;
+		const started = runVoiceAction("start");
+		assert.equal(started.sent, true, "the start is never refused for a bad profile");
+		for (let i = 0; i < 200 && editorStartFrames().length === before; i += 1) {
+			await tick();
+		}
+		const frames = editorStartFrames();
+		assert.ok(frames.length > before, "the start frame IS written (never a silent no-arm)");
+		return JSON.parse(frames.at(-1)!);
+	};
+	try {
+		// Wave 1: a padded " linux " rides TRIMMED — Neovim parity (actions.lua trims too).
+		createVoiceTypingExtension(pi, { vocabularyProfile: " linux " });
+		handlers["session_start"]!.at(-1)!({}, ctx);
+		assert.equal(warns().length, 0, "a padded-but-valid value never warns");
+		assert.equal((await startAndWait()).vocabulary_profile, "linux", "the wire carries the TRIMMED value");
+
+		// Waves 2-4: an invalid value sends NO key; the start frame IS still written;
+		// each gets ONE fixed-word warning (dictation keeps working — ignore, never no-arm).
+		for (const bad of [42, "", "  "]) {
+			resetStateForTest();
+			installed = undefined;
+			notes.length = 0;
+			createVoiceTypingExtension(pi, { vocabularyProfile: bad as unknown as string });
+			handlers["session_start"]!.at(-1)!({}, ctx);
+			assert.equal(warns().length, 1, `${JSON.stringify(bad)} warns ONCE`);
+			const parsed = await startAndWait();
+			assert.equal(parsed.cmd, "editor-start", "the start proceeds regardless");
+			assert.ok(!("vocabulary_profile" in parsed), `${JSON.stringify(bad)} sends NO key`);
+		}
+
+		// Wave 5: unset is NOT a misuse — no key, no warning.
+		resetStateForTest();
+		installed = undefined;
+		notes.length = 0;
+		createVoiceTypingExtension(pi, {});
+		handlers["session_start"]!.at(-1)!({}, ctx);
+		assert.equal(warns().length, 0, "unset never warns");
+		const unsetParsed = await startAndWait();
+		assert.ok(!("vocabulary_profile" in unsetParsed), "unset sends NO key");
+	} finally {
+		resetStateForTest();
+		releaseVoiceClient();
+		setVoiceIoForTest(null);
+		setTargetGuardFactory(null);
+		setNotifySink(() => {});
+		setVocabularyProfile(undefined);
+		fs.rmSync(xdg, { recursive: true, force: true });
+	}
+});

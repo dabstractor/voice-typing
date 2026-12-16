@@ -1,0 +1,10 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "other",
+      "detail": "The item's LOGIC requires 'an invalid value fails with a visible setup error and never arms'. The PRP deliberately implements the opposite for non-string / empty / whitespace-only values: ignore + warn once and still send editor-start (Critical #3, Deliverable 3 test 2c, Anti-Patterns: 'Don't fix the adapter to refuse to arm'). Only an unknown NAME never arms, and only because the daemon rejects it. The PRP justifies this with the existing documented contract (README:455, index.ts:335, actions.lua), but the deviation is never reconciled with the item's wording, so the implementer will ship behaviour the contract says is wrong while the PRP reads as fully compliant.",
+      "fix": "Either (a) get the item owner to accept 'invalid type/empty/whitespace => ignored with a visible warning, dictation proceeds unprofiled; unknown name => daemon rejects, never arms' as the intended semantics and state that in the PRP's Why/Scope as an explicit, approved deviation (and in the t11_coverage_matrix.md closure line), or (b) if 'never arms' is really required, change the adapter behaviour and tests in both adapters (refuse start with a visible error on any invalid value) — a larger change than this PRP scopes. Do not leave the contradiction implicit."
+    }
+  ]
+}

@@ -327,7 +327,8 @@ export function createVoiceTypingExtension(
 			// the `vocabulary_profile` alias; a mis-typed value warns ONCE and is
 			// ignored (dictation keeps working — Neovim parity, README:455). No env var,
 			// no default: unset ⇒ the key never rides the frame (byte-identical default).
-			const profile = options.vocabularyProfile ?? options.vocabulary_profile;
+			const raw = options.vocabularyProfile ?? options.vocabulary_profile; // P1.M1.T4.S1: trim like Neovim (actions.lua) — "  " ⇒ ignored+warned, " linux " ⇒ "linux"
+			const profile = typeof raw === "string" ? raw.trim() : raw;
 			if (profile !== undefined && (typeof profile !== "string" || profile === "")) {
 				if (!state.vocabProfileWarned) {
 					state.vocabProfileWarned = true;
