@@ -555,8 +555,31 @@ def _fold_map(text: str) -> "tuple[str, list[int]]":
 
 
 def _is_word_char(ch: str) -> bool:
-    """A word character per the §4.11 boundary rule: str.isalnum() or '_'."""
+    """A word character per the §4.11 boundary rule: str.isalnum() or '_'.
+
+    Kept pure — pending_tail_start and the documented §4.11 rule use it as-is. BUG-006:
+    correct()'s boundary additionally treats an apostrophe BETWEEN alphanumerics as a
+    word character (a contraction joiner, see _is_inner_apostrophe), so this predicate
+    deliberately stays the plain rule rather than special-casing apostrophes.
+    """
     return ch.isalnum() or ch == "_"
+
+
+_APOSTROPHES = ("'", "\u2019")
+
+
+def _is_inner_apostrophe(text: str, i: int) -> bool:
+    """True when text[i] is ' or ’ AND both ORIGINAL neighbours are alnum (a contraction joiner).
+
+    BUG-006: in "won't" the apostrophe joins two alnum neighbours, so it counts as a word
+    character at correct()'s boundary checks — "won" is not a whole word inside a
+    contraction, and the taught rule must not fire there. An apostrophe at a text edge or
+    with a non-alnum neighbour ("'won", "won'", "o'(") is NOT a joiner and stays a boundary.
+    Indexes ORIGINAL text (never folded positions — ß/ﬁ casefold length differences); the
+    ``0 < i < len(text) - 1`` guard keeps text start/end in range.
+    """
+    return (0 < i < len(text) - 1 and text[i] in _APOSTROPHES
+            and text[i - 1].isalnum() and text[i + 1].isalnum())
 
 
 def correct(text: str, rules: "Iterable[Rule]", *, right_closed: bool) -> str:
@@ -565,7 +588,10 @@ def correct(text: str, rules: "Iterable[Rule]", *, right_closed: bool) -> str:
     Whole words/phrases only (never substrings); case-insensitive via casefold; the user's exact
     stored casing is emitted; surrounding punctuation is preserved; the longest applicable match
     wins at each position; each occurrence is replaced once and the output is never re-scanned
-    (no chaining). Boundary = text start/end or a char that is not (str.isalnum() or '_').
+    (no chaining). Boundary = text start/end or a char that is not (str.isalnum() or '_');
+    additionally an apostrophe (' or ’) with alnum on BOTH sides does NOT form a boundary — a
+    contraction joiner (BUG-006) — so a taught stem is never a whole word inside e.g. "won't"
+    (while an edge apostrophe like "'won" or "won'" still is: the joiner needs both neighbours).
 
     right_closed: True when `text` ends at a known boundary (a final's utterance end) — a match
     ending at text end qualifies. False for a live partial — a match ending at text end WAITS
@@ -586,15 +612,17 @@ def correct(text: str, rules: "Iterable[Rule]", *, right_closed: bool) -> str:
     pos = 0
     while pos < n:
         hit = None
-        if pos == 0 or not _is_word_char(text[idx[pos - 1]]):       # left boundary
+        if pos == 0 or (not _is_word_char(text[idx[pos - 1]])
+                        and not _is_inner_apostrophe(text, idx[pos - 1])):  # left boundary
             for rule in order:
                 heard = rule.heard.casefold()
                 if not folded.startswith(heard, pos):
                     continue
                 end = pos + len(heard)
                 if end < n:
-                    if _is_word_char(text[idx[end]]):
-                        continue                                        # word char → not a boundary
+                    if (_is_word_char(text[idx[end]])
+                            or _is_inner_apostrophe(text, idx[end])):
+                        continue                      # word char / contraction joiner → not a boundary
                 elif not right_closed:
                     continue                                            # text end, boundary unknown
                 hit = (rule, end)
@@ -625,9 +653,14 @@ def pending_tail_start(text: str, rules: "Iterable[Rule]") -> int:
     form types as a pure extend) or retracts (nothing was displayed, nothing to
     rewind).
 
-    Mirrors ``correct()``'s boundary rules EXACTLY — left boundary = text start or a
-    non-word char (the §4.11 rule), whole-word casefolded match, ONLY a match ending
-    at text end is held — so the engine holds precisely what correct() leaves raw.
+    Mirrors ``correct()``'s boundary rules — left boundary = text start or a non-word
+    char (the §4.11 rule), whole-word casefolded match, ONLY a match ending at text end
+    is held. BUG-006: correct() now also treats an apostrophe between alnum neighbours as
+    a word char, so a heard starting INSIDE a contraction ("t" in "won't") is never
+    corrected there; this function's left test stays the plain §4.11 rule (pinned
+    unchanged), and a candidate held in that narrow case resolves on the next partial
+    (extend or retract) — held candidates are never displayed, so the asymmetry cannot
+    surface.
     A match ends at text end only when its length equals ``len(text) - start``, so
     the scan checks one heard length per position. Pure: no I/O.
     """

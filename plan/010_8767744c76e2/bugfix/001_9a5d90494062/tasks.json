@@ -204,14 +204,14 @@
               "type": "Task",
               "id": "P1.M4.T1",
               "title": "Contraction-safe vocabulary boundaries (BUG-006)",
-              "status": "Ready",
+              "status": "Complete",
               "description": "`correct()` treats the apostrophe as a word boundary, so a `won -> one` rule rewrites \"I won't go\" to \"I one't go\". Treat U+0027/U+2019 as a word character when sandwiched between two alphanumerics.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T1.S1",
                   "title": "Treat an apostrophe between alphanumerics as a word character in correct()",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/vocabulary.py:557-560 `_is_word_char(ch) = ch.isalnum() or ch == '_'`; `correct()` (562-608) tests the left neighbour `text[idx[pos-1]]` and the right neighbour `text[idx[end]]` with it, so `'` is a boundary and `won` matches inside `won't`.\n2. INPUT: `_fold_map(text)` (541-554: casefolded text + `idx` mapping folded position -> original index), `correct()`, and `pending_tail_start()` (610+, same boundary logic); tests/test_vocabulary_correct.py (21 tests incl. test_open_partial_waits_for_right_boundary).\n3. LOGIC: Add a helper that is true when the ORIGINAL char at a given index is `'` (U+0027) or `’` (U+2019) AND both its original neighbours are `str.isalnum()`. Use it at BOTH boundary checks of `correct()`: the LEFT boundary at folded `pos` is NOT a boundary when `text[idx[pos-1]]` is such an apostrophe (a match must not start mid-contraction), and the RIGHT boundary at folded `end` is NOT a boundary when `text[idx[end]]` is one. Guard text start/end and the folded-vs-original index difference through `_fold_map`. Keep right_closed hold semantics, longest-match, no chaining, casefold behavior, and `pending_tail_start` intact (add a test that `pending_tail_start('I won', rules)` still holds). Tests: `correct(\"I won't go\", {'one': ['won']}, right_closed=True)` unchanged; `don't stop` with `do not: [don]` unchanged; `I won the race` still becomes `I one the race`; the typographic `’`; an apostrophe at a word edge (`'won`, `won'`) stays a boundary; case-variant heard forms.\n4. OUTPUT: Contraction stems are never rewritten; whole-word/phrase behavior otherwise unchanged (all 21 existing tests pass).\n5. DOCS: [Mode A] Update the `correct()` and `_is_word_char` docstrings and the module docstring's boundary rule in vocabulary.py. README's vocabulary section does not spell out the boundary rule — no README change.",
