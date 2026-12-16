@@ -54,7 +54,7 @@ serialized on one thread anyway, and cancel() (which holds the daemon _lock and
 then wants this lock) can only ever wait for one in-flight type/backspace
 (~150 ms), never deadlock (this code never takes the daemon _lock back).
 
-CONSUMES: typing_backends.TypingBackend (type_text / press_backspace, P1.M1.T3.S1);
+CONSUMES: typing_backends.TypingBackend (type_text / press_backspace, P1.M1.T3.S1); textproc.strip_unsafe_controls (BUG-008 ingest strip + the _safe_type choke point, P1.M4.T3.S3 — textproc is the single source of the unsafe-control set);
   a Feedback-like object exposing update_partial(text) (already >=10 Hz throttled —
   this engine adds NO throttle of its own); the cfg.output.streaming bool
   (P1.M1.T1.S1); textproc.apply_streaming_guards (this subtask, textproc.py).
@@ -611,6 +611,11 @@ class StreamingOutput:
         text); frozen mirrors the TYPED tail (the screen truth); all streaming
         paths mirror the typed tail.
         """
+        # BUG-008 (P1.M4.T3.S3): sanitize on INGEST — the FIRST statement, before
+        # any diff/guard/bookkeeping/feedback. Ingest (not wrapper-only) is what
+        # keeps _tail, keep_n and the backspace arithmetic in the SAME stripped
+        # space as the screen (a control byte must never be a phantom divergence).
+        text = textproc.strip_unsafe_controls(text)
         with self._lock:
             if not self._streaming:
                 # Rev 1 parity: mirror the raw partial, type nothing, tail stays "".
@@ -889,6 +894,9 @@ class StreamingOutput:
         WITHOUT advancing the checkpoint (the frozen tail stays on screen — PRD
         "stranded tail freezes"; T6.S3 formalizes the cleanup). Never raises.
         """
+        # BUG-008 (P1.M4.T3.S3): sanitize on INGEST — before the guards/diff/
+        # bookkeeping, same first-statement rule as on_partial.
+        final_text = textproc.strip_unsafe_controls(final_text)
         with self._lock:
             if not self._streaming:
                 return  # Rev 1 rollback hatch: engine is a mirror-only pass-through
@@ -1042,7 +1050,10 @@ class StreamingOutput:
     def _safe_type(self, s: str) -> bool:
         """type_text that fails SAFE: log WARNING + freeze instead of killing the reader."""
         try:
-            self._backend.type_text(s)
+            # BUG-008 choke point (P1.M4.T3.S3): NO control bytes reach any backend
+            # from the streaming path — enforcement; ingest already stripped, and
+            # callers record the string they passed (unchanged behavior).
+            self._backend.type_text(textproc.strip_unsafe_controls(s))
             return True
         except Exception as exc:  # noqa: BLE001 — the reader thread must survive
             logger.warning("streaming type_text(%r) failed (%s); freezing tail", s, exc)

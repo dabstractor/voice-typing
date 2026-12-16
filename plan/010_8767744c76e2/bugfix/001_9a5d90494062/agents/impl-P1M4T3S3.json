@@ -1,0 +1,21 @@
+{
+  "role": "impl",
+  "item": "P1.M4.T3.S3",
+  "key": "P1M4T3S3",
+  "agent": "prd_agent_profile_impl_agent",
+  "session": "prd-impl-P1M4T3S3",
+  "tag": "impl-P1M4T3S3-2258921",
+  "cwd": "/home/dustin/projects/voice-typing",
+  "prompt_file": "",
+  "started": 1797459768,
+  "artifacts": [
+    "The item's PRP: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/P1M4T3S3/PRP.md",
+    "Research notes: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/P1M4T3S3/research/",
+    "Task tree: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/tasks.json",
+    "Static part of your kickoff prompt: /home/dustin/projects/voice-typing/plan/010_8767744c76e2/bugfix/001_9a5d90494062/agents/_template-impl.md"
+  ],
+  "args": [],
+  "resolved_cmd": "pi-bolt --provider strata-merika --model qwen4-35b-a3b-ud-q4_k_m --thinking low",
+  "resolved_wrapper": "prd_agent_profile_impl_agent",
+  "live_cmd": "pi-bolt --provider strata-merika --model qwen4-35b-a3b-ud-q4_k_m --thinking low"
+}

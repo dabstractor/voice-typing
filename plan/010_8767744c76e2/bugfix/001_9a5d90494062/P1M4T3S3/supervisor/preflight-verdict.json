@@ -1,0 +1,15 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "other",
+      "detail": "Validation Loop L4 (scope guards) and Success Criterion (g) assume a clean tree: `git status --porcelain  # ONLY: streaming.py(M), tests/test_streaming_sanitize.py(??)` and `git diff --stat ... voice_typing/vocabulary.py ... | wc -l  # 0`. The working tree is NOT clean right now: S2 (P1.M4.T3.S2, uncommitted — last commit is S1 411d2e1) left `M voice_typing/vocabulary.py`, `M tests/test_vocabulary_store.py`, `M tests/test_voicectl.py` (3 files, +64/-1), plus untracked plan/ files. Both L4 checks therefore false-fail on a correct implementation, and Task 3's 'Commit if directed' gives no staging guidance — an implementer who 'fixes' the status by `git checkout`/`stash` destroys S2's work, and a `git commit -a`/`add -A` sweeps S2's files into the S3 commit.",
+      "fix": "In Task 0 add: `git status --porcelain` and `git diff --stat` (record as the pre-task baseline; note S2's three uncommitted files explicitly). In L4 replace the two checks with path-scoped forms: `git status --porcelain -- voice_typing/streaming.py tests/test_streaming_sanitize.py` (expect exactly ` M voice_typing/streaming.py` and `?? tests/test_streaming_sanitize.py`) and `git diff --stat -- voice_typing/typing_backends.py voice_typing/textproc.py voice_typing/daemon.py voice_typing/ctl.py README.md | wc -l` (0) — drop vocabulary.py from that list (S2 owns its current diff) and instead assert its `git diff --stat` is byte-identical to the Task 0 baseline. Add to Task 3: stage ONLY those two paths (`git add voice_typing/streaming.py tests/test_streaming_sanitize.py`); never revert, stash or commit S2's files."
+    },
+    {
+      "kind": "other",
+      "detail": "Minor — Validation Loop L4: `grep -c \"strip_unsafe_controls\" voice_typing/streaming.py  # 4` is a raw line count that only holds if the implementer copies Task 2's comments verbatim (none mention the function name). A docstring/comment that names `textproc.strip_unsafe_controls` — e.g. expanding the CONSUMES line onto a second line or documenting the ingest strip — makes a correct implementation fail the (g) check, inviting the implementer to delete documentation to hit the number.",
+      "fix": "Make the check structural instead of a magic count: `grep -n \"textproc.strip_unsafe_controls\" voice_typing/streaming.py` and verify it shows the three call sites (first statement of on_partial, first statement of commit, inside _safe_type's try) plus the CONSUMES line — i.e. `>= 4` lines, each at an expected anchor; keep the `_UNSAFE|chr(0x` == 0 grep as the real single-source guard."
+    }
+  ]
+}
