@@ -1,0 +1,10 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "other",
+      "detail": "Validation Loop L4, last pipeline line: `git diff --quiet vocabulary.py ctl.py && echo \"L4 PASS: no source change\" || git diff ... | grep -E '<interface>' && echo \"L4 FAIL: T11b interface touched\" || echo \"L4 PASS: source fix confined\"`. `&&`/`||` are equal-precedence left-associative, so this parses as `((((A && B) || C) && D) || E)`. On the EXPECTED happy path (no source change) A succeeds, B prints PASS, `(… || C)` is true, and D then runs and prints `L4 FAIL: T11b interface touched` (E is skipped). The implementer sees a PASS and a contradicting FAIL on the one gate that exists (no .prd/checks.json), which either sends them hunting a non-existent interface edit or teaches them to ignore L4 FAIL lines.",
+      "fix": "Replace the one-liner with explicit branches, e.g.:\n  if git diff --quiet voice_typing/vocabulary.py voice_typing/ctl.py; then echo \"L4 PASS: no source change (interfaces intact)\";\n  elif git diff voice_typing/vocabulary.py voice_typing/ctl.py | grep -qE '^[-+].*(def correct|def compile_rules|class EffectiveVocabulary|def hints|def rules)'; then echo \"L4 FAIL: T11b interface touched\";\n  else echo \"L4 PASS: source fix confined (not an interface)\"; fi\nApply the same reading to the preceding `git diff --name-only | grep -vE … && echo … || echo …` line (it is correct only because grep's exit status carries the branch; leave as is or convert for symmetry)."
+    }
+  ]
+}

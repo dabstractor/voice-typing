@@ -99,12 +99,25 @@ def test_persistence_roundtrip(tmp_path):
     assert s2.selection() == "default"
 
 
-def test_write_is_newline_terminated_and_indent2(tmp_path):
+def test_write_is_newline_terminated_and_indent2(tmp_path, monkeypatch):
     p = tmp_path / "vocabulary.json"
     VocabularyStore(p).add("foo")
     raw = p.read_text(encoding="utf-8")
     assert raw.endswith("\n")
     assert "\n  " in raw  # indent=2
+    # "atomic writes" (matrix row, P1.M1.T2.S1): the temp file is swapped in via
+    # os.replace — never a direct write of the live path (a crash mid-write cannot
+    # tear the store; mkstemp's 0o600 is inherited by the store file).
+    replaced: list[tuple[str, str]] = []
+    real_replace = os.replace
+
+    def _spy_replace(src, dst, *a, **k):
+        replaced.append((src, dst))
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", _spy_replace)
+    assert VocabularyStore(p).add("bar").changed is True
+    assert len(replaced) == 1 and replaced[0][1] == p  # the store path itself (Path)
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +135,10 @@ def test_add_idempotent_pair_and_casefold(tmp_path):
     assert s.add("foo", instead_of="bar").changed is True
     assert s.add("foo", instead_of="bar").changed is False  # exact pair repeat
     assert s.add("foo", instead_of="BAR").changed is False  # casefold-owned → idempotent
+    # "another --instead-of EXTENDS the same entry" (matrix row L24, P1.M1.T2.S1):
+    # a second DISTINCT heard appends to the same term's correction list.
+    assert s.add("foo", instead_of="baz").changed is True
+    assert json.loads((tmp_path / "v.json").read_text(encoding="utf-8"))["profiles"]["default"]["foo"] == ["bar", "baz"]
 
 
 def test_add_auto_creates_named_profile(tmp_path):
@@ -247,6 +264,28 @@ def test_dangling_saved_selection_resolves_to_default(tmp_path):
     eff = s.effective()                       # choice=None → dangling resolves to default
     assert eff.profile == "default"
     assert eff.hints == ["foo"]
+
+
+def test_use_repairs_a_dangling_saved_selection(tmp_path):
+    """PRD §4.11: `use default` 'returns to the default list' — and must REPAIR a
+    persisted dangling selection (the daemon treats it as 'unavailable' at arm).
+    The first half (dangling → default list) is pinned above; this pins the repair.
+    (P1.M1.T2.S1 / matrix row e₂.)"""
+    p = tmp_path / "vocab.json"
+    p.write_text(json.dumps({"version": 1, "selected": "ghost",
+                             "profiles": {"default": {"foo": []}}}), encoding="utf-8")
+    s = VocabularyStore(p)
+    assert s.effective().profile == "default"          # dangling half (pinned above)
+    r = s.use("default")
+    assert r.changed is True and r.profile == "default"
+    assert json.loads(p.read_text(encoding="utf-8"))["selected"] == "default"  # persisted
+    assert s.selection() == "default"
+    assert s.effective().profile == "default" and s.effective().hints == ["foo"]
+    # an unknown name never repairs by accident, and leaves the file byte-identical:
+    before = p.read_bytes()
+    with pytest.raises(VocabularyError) as ei:
+        s.use("ghost")
+    assert ei.value.code == "unknown_profile" and p.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------

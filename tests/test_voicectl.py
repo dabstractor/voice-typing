@@ -1428,3 +1428,62 @@ def test_main_vocab_real_round_trip_records_the_kwarg(monkeypatch, tmp_path, cap
         srv.stop()
     assert code == 0
     assert stub.arm_kwargs == [{"vocab": "linux"}]
+
+
+def test_vocab_toggle_overrides_only_arming_and_still_stops_a_listening_session(
+    monkeypatch, tmp_path, capsys, xdg_store
+):
+    """PRD §4.11: 'Toggling an active generic session off still stops it; the override
+    is for arming only.' A LISTENING session + `toggle --vocab linux` must send wire cmd
+    "toggle" (never a re-arm), the daemon flips it OFF, and the vocab kwarg rides the wire
+    for the (not-taken) arming half. (P1.M1.T2.S1 / matrix row L39.)
+
+    LIVE ControlServer (CRITICAL #2): the fake-sender twin
+    test_vocab_accepted_on_all_six_arm_commands proves the wire field but never a listening
+    state — only a real dispatch to a stub that IS listening proves the stop.
+    """
+
+    class _KwargStub(_StubDaemon):
+        """Copy of the nested class in test_main_vocab_real_round_trip_records_the_kwarg
+        (not importable — it is NESTED there): _StubDaemon.toggle(self) takes no kwargs and
+        would TypeError through the live server's toggle(**arm_kwargs) dispatch."""
+
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.arm_kwargs: list[dict] = []
+
+        def toggle(self, **kw):
+            self.arm_kwargs.append(kw)
+            return super().toggle()
+
+    stub = _KwargStub()
+    srv, _sock = _server_for(stub, monkeypatch, tmp_path)  # TUPLE: (srv, socket_path)
+    try:
+        assert ctl.main(["start"]) == 0 and stub.is_listening()
+        capsys.readouterr()
+        assert ctl.main(["toggle", "--vocab", "linux"]) == 0
+        assert stub.calls == ["start", "toggle"]  # toggle reached the daemon, NOT start
+        assert not stub.is_listening()             # the LISTENING session was STOPPED
+        assert stub.arm_kwargs == [{"vocab": "linux"}]  # the override rode the wire
+        assert capsys.readouterr().out == "listening: off\n"
+    finally:
+        srv.stop()
+
+
+def test_status_renders_vocabulary_line_but_never_store_entries(monkeypatch, capsys, xdg_store):
+    """PRD §4.11: 'status … shows the active profile … plus whether word hints are
+    unavailable or some did not fit. It does not print vocabulary entries; listing them
+    is explicit.' (matrix row L50; P1.M1.T2.S1.) The renderer (ctl.format_result) reads
+    only the profile name + hint COUNTS — a stored term/heard must never appear."""
+    ctl.default_store().add("systemd")                 # ctl.default_store resolves XDG at CALL time
+    ctl.default_store().add("systemd", "System D")     # (the seam the xdg_store fixture uses)
+    reply = {
+        **_STATUS_ON,
+        "vocabulary_profile": "linux",
+        "vocabulary_hints": {"state": "ok", "applied": 2, "omitted": 0},
+    }
+    monkeypatch.setattr(ctl, "send_command", lambda *a, **k: dict(reply))  # status = plain send
+    assert ctl.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "vocabulary: linux · hints 2 applied, 0 omitted" in out
+    assert "systemd" not in out and "System D" not in out  # NEVER a store entry

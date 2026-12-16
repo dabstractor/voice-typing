@@ -75,14 +75,14 @@
               "type": "Task",
               "id": "P1.M1.T2",
               "title": "T11a store and CLI contract: coverage audit and gap closure",
-              "status": "Researching",
+              "status": "Complete",
               "description": "PRD §4.11 'Common workflow', 'Manage and undo', 'Use the right list', 'Save locally; apply on the next start' and T11a, for the vocabulary store and the voicectl vocab CLI. Map every sentence to an asserting test and add the missing ones.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M1.T2.S1",
                   "title": "Sentence-to-test matrix for the store and vocab CLI; close unpinned contracts",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T1.S1"
@@ -108,7 +108,7 @@
                   "type": "Subtask",
                   "id": "P1.M1.T3.S1",
                   "title": "Hints path: both lanes, budget, unavailable fallback, privacy",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T1.S1",

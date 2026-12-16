@@ -7,6 +7,17 @@ P1.M1.T4.S1, who should turn this file into sentence → test-name rows.
 
 Measured: the 9 vocabulary suites pass at HEAD — **185 passed in 2.98 s**.
 
+> **store/CLI half completed P1.M1.T2.S1 (2026-12)**: the four store/CLI tables below now
+> carry a named, body-verified asserting test per sentence (zero bare `?` in the L10-53 range
+> at that point). Tests ADDED: L24 row extension (append path), L39 row (new test), L47 row
+> (os.replace spy), L50 row (new test), e₂ row (new test). The other seven contract candidates
+> (a, c, d, f, g, h, i) were already pinned at HEAD and are CITED, not duplicated. New tests
+> were written first and observed: all three GREEN first-run (the behavior already existed —
+> missing TESTS, not missing code); before-state per row = "row was '?'; test absent".
+> No source defect was found; `vocabulary.py`/`ctl.py` untouched, T11b interfaces
+> (`correct`/`compile_rules`/`EffectiveVocabulary`) byte-identical. The T11b/T11a/T11c tables
+> below are UNTOUCHED (P1.M1.T3 / P1.M1.T4 / P1.M2 own them).
+
 ## Common workflow
 
 | PRD sentence | Code | State | Test suite |
@@ -15,16 +26,20 @@ Measured: the 9 vocabulary suites pass at HEAD — **185 passed in 2.98 s**.
 | `voicectl vocab list` (entries + selected profile) | vocabulary.py:374 `listing`, :370 `selection` | V | test_voicectl_vocab |
 | `voicectl vocab remove <term> --instead-of HEARD` | vocabulary.py:478 `remove` | V | test_voicectl_vocab |
 
+Defects (Common workflow): none — interfaces unchanged.
+
 ## Manage and undo
 
 | PRD sentence | Code | State | Test |
 |---|---|---|---|
-| `vocab --help` shows the common workflow | ctl.py:789 `_VOCAB_WORKFLOW` epilog | V | ? |
-| `add` accepts word or quoted phrase; safe to repeat | `add` returns `ChangeResult.changed` | V | ? |
-| another `--instead-of` extends the same entry | `add` :423 | V | ? |
+| `vocab --help` shows the common workflow | ctl.py:789 `_VOCAB_WORKFLOW` epilog | V | test_voicectl_vocab.py::test_vocab_help_exits_0_with_workflow + ::test_top_level_help_mentions_vocab (closed P1.M1.T2.S1; row was '?'; tests existed, uncited) |
+| `add` accepts word or quoted phrase; safe to repeat | `add` returns `ChangeResult.changed` | V | test_vocabulary_store.py::test_add_idempotent_bare + ::test_whitespace_collapsed_and_stripped + ::test_bad_term_raises_invalid_term (closed P1.M1.T2.S1; row was '?'; tests existed, uncited) |
+| another `--instead-of` extends the same entry | `add` :423 | V | test_vocabulary_store.py::test_add_idempotent_pair_and_casefold (closed P1.M1.T2.S1; row was '?'; EXTENDED: now asserts a second distinct heard appends with changed=True — the append path was previously unasserted) |
 | `remove` without `--instead-of` removes term + corrections | `remove` :478 | V | test_voicectl_vocab (test_remove_last_correction_keeps_bare_hint) |
-| `add`/`remove` confirm change + "applies on the next start" | ctl.py:856-861 | V | ? |
+| `add`/`remove` confirm change + "applies on the next start" | ctl.py:856-861 | V | test_voicectl_vocab.py::test_idempotent_ops_report_unchanged (exact "unchanged: …" strings) + ::test_t11a_workflow (closed P1.M1.T2.S1; row was '?'; tests existed, uncited) |
 | works without a daemon, never opens the mic | ctl.py:789-861 daemon-less group | V | test_voicectl_vocab |
+
+Defects (Manage and undo): none — interfaces unchanged.
 
 ## Use the right list
 
@@ -34,22 +49,26 @@ Measured: the 9 vocabulary suites pass at HEAD — **185 passed in 2.98 s**.
 | `use NAME` / `use default` / `use off` (off deletes nothing) | `use` :505, `effective(choice)` :396 | V | test_vocabulary_store |
 | named profile ADDS to default and OVERRIDES same heard spelling (incl. a default term's implicit self-rule) | `_merge_profile_entries` :240 → `(merged, retired)`, `compile_rules(retire_terms=)` :195; `add` validates the merged view before writing | V (round-004 BUG-003 fix) | test_vocabulary_store (+98 ln in 62ac79a) — ? per case |
 | `--vocab` on start/toggle + stream/block variants; `--vocab off` | ctl.py:714, :746 `_VOCAB_ARM_COMMANDS`; daemon.py:5077-5147 | V | test_voicectl_vocab, test_daemon_vocab |
-| Pi and Neovim expose optional `vocabulary_profile` | integrations/pi, integrations/neovim; daemon.py:4263, :4924, :5153 | daemon V / adapters D | test_native_vocab_profile; adapters ? |
+| Pi and Neovim expose optional `vocabulary_profile` | integrations/pi, integrations/neovim; daemon.py:4263, :4924, :5153 | daemon V / adapters D | test_native_vocab_profile; adapters ? → P1.M1.T4.S1 (adapter parity via shared vectors; out of scope here — mixed cell, not a bare '?') |
 | explicit session choice wins over saved | `_resolve_vocab` :3639 | V | test_daemon_vocab |
-| toggling an active generic session off still stops it | ctl.py toggle path | ? | ? |
+| toggling an active generic session off still stops it | ctl.py toggle path; daemon.py `_dispatch` toggle arm | V | test_voicectl.py::test_vocab_toggle_overrides_only_arming_and_still_stops_a_listening_session (closed P1.M1.T2.S1; row was '?', test ABSENT; LIVE ControlServer + LISTENING `_KwargStub`: wire cmd "toggle", override rides the wire, session flips OFF, stdout "listening: off") |
 | selection never changes routing / scans files / grants context | by construction | V (no such code path seen) | — |
+
+Defects (Use the right list): none — interfaces unchanged.
 
 ## Save locally; apply on the next start
 
 | PRD sentence | Code | State | Test |
 |---|---|---|---|
 | separate store under `$XDG_CONFIG_HOME/voice-typing/` (fallback `~/.config`) | `store_path` :123 | V | test_vocabulary_store |
-| atomic writes + safe concurrent updates | sidecar flock, lock-before-read :302-338; `_atomic_write` :519 | V (code) | concurrency race test ? |
+| atomic writes + safe concurrent updates | sidecar flock, lock-before-read :302-338; `_atomic_write` :519 | V | test_vocabulary_store.py::test_concurrent_adds_no_loss (spawn, 2 workers × 25 adds, exact term set) + ::test_write_is_newline_terminated_and_indent2 (closed P1.M1.T2.S1; os.replace swap now pinned via monkeypatch spy — previously unasserted) |
 | snapshot at arm; no restart / no model reload | `_VocabSession` :1320 built once per arm before the load | V | test_daemon_vocab |
 | `status`: active profile while armed / saved when idle / hints unavailable / did-not-fit | daemon.py:3816-3838 | V | test_daemon_vocab |
-| status does not print entries | counts/codes only (CRITICAL #6 comments) | V | ? |
+| status does not print entries | counts/codes only (CRITICAL #6 comments) | V | test_voicectl.py::test_status_renders_vocabulary_line_but_never_store_entries (closed P1.M1.T2.S1; row was '?', test ABSENT — test_daemon_vocab.py::test_status_armed_vs_idle only asserts the snapshot dict, never the RENDERED text; now pins the vocabulary line present + a stored term/heard absent) |
 | invalid CLI edits / unknown explicit profile → clear error | `_CODES` :70; exit 64 | V | test_voicectl_vocab |
-| broken store never silently overwritten; dictation proceeds vocabulary-off with warning | `broken_store` raised before mkstemp; daemon.py:3654-3669 | V (code) | ? |
+| broken store never silently overwritten; dictation proceeds vocabulary-off with warning | `broken_store` raised before mkstemp; daemon.py:3654-3669 | V | test_vocabulary_store.py::test_broken_store_raises_and_file_untouched + ::test_broken_store_add_refused_before_write + ::test_broken_store_error_never_embeds_file_content; test_voicectl_vocab.py::test_broken_store_exit_1_file_untouched; daemon half CITED (not re-tested here): test_daemon_vocab.py::test_broken_store_arms_with_one_code_warning (closed P1.M1.T2.S1; row was '?'; tests existed, uncited) |
+
+Defects (Save locally; apply on the next start): none — interfaces unchanged.
 
 ## Recognition and delivery contract
 
