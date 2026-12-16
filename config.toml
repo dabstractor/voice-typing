@@ -28,6 +28,12 @@
 #   context_prompt, on_backspace, hypr_notify, notify_on_final) REJECTS a quoted
 #   boolean at load with a field-qualified TypeError — never silently truthy.
 #
+# VOCABULARY
+#   Personal vocabulary has NO config key by design — it lives in its own CLI-managed
+#   store ($XDG_CONFIG_HOME/voice-typing/vocabulary.json; manage with `voicectl vocab`,
+#   pick per session with `voicectl start --vocab` or an adapter's `vocabulary_profile`).
+#   Unknown keys are rejected at load, so do not add one here.
+#
 # =============================================================================
 
 

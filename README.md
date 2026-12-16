@@ -48,8 +48,7 @@ The script is idempotent and re-runnable. It does, in order:
 6. Copies `config.toml` to `~/.config/voice-typing/config.toml` if absent (never
    overwrites an existing one).
 7. Prints CLI usage and troubleshooting commands — a short usage SUBSET
-   (`toggle|start|stop|status|cancel|session|recover|quit` plus session/recover notes);
-   this README documents the full thirteen-command list. It does not install keyboard
+   (`toggle|start|stop|status|cancel|session|recover|quit` plus session/recover notes); this README documents the full list — that subset plus `hotkey`, `vocab`, and the block/stream mode variants, fourteen commands in total (`voicectl --help` is the generated source of truth). It does not install keyboard
    bindings — keybindings are user-owned (bind the `voicectl` commands in your own
    compositor config; see
    [Dictation commands](#dictation-commands-and-optional-shortcuts)).
@@ -109,8 +108,19 @@ in your own configuration.
 - The rest of the surface: `voicectl start` / `start-block` / `start-stream` arm only
   (never disarm); `voicectl stop` disarms only; `voicectl status` prints the live state;
   `voicectl quit` shuts the daemon down. `install.sh` prints only a short usage subset —
-  this README is the full list (thirteen commands, the same set `voicectl --help`
+  this README is the full list (fourteen commands, the same set `voicectl --help`
   documents).
+- `voicectl vocab add|list|remove|use …` teaches dictation your names and corrects
+  recurring mishearings — daemon-less (works with the daemon stopped; see
+  [Personal vocabulary](#personal-vocabulary)). Every arm command — `start`,
+  `start-block`, `start-stream`, `toggle`, `toggle-block`, `toggle-stream` — also takes
+  `--vocab NAME|default|off` to use that profile for THIS session instead of the saved
+  selection (validated against the store before the daemon is contacted; unknown name →
+  exit 64).
+- **Exit codes** (every `voicectl` command): `0` success · `1` logical failure (daemon
+  answered `ok:false` / no completed session) · `2` daemon not running (this code is
+  reserved for that case alone) · `64` usage error — unknown command or flag, bad
+  arguments, argparse included.
 - `voicectl toggle-block` / `start-block` type only finalized text; `toggle-stream` /
   `start-stream` also type live partials. Both use system-wide keyboard injection by
   default: **block means final-only, not paste**. `voicectl status` reports the active mode
@@ -307,9 +317,9 @@ commands: `toggle`, `start`, `stop`, `status`, `cancel`, `quit` (Rev 4 later add
 [Session recovery](#session-recovery-voicectl-session) — and the native editor
 integration added `recover` plus the `start-context`/`--context-stdin` route, and the
 per-session mode commands `toggle-block`/`toggle-stream`/`start-block`/`start-stream`
-landed: thirteen commands in total (`toggle`, `hotkey`, `start`, `toggle-block`,
+landed: thirteen commands at that point (`toggle`, `hotkey`, `start`, `toggle-block`,
 `toggle-stream`, `start-block`, `start-stream`, `stop`, `status`, `quit`, `cancel`,
-`session`, `recover`), see [Dictation commands](#dictation-commands-and-optional-shortcuts)
+`session`, `recover`); personal vocabulary then added `vocab`, for fourteen in total, see [Dictation commands](#dictation-commands-and-optional-shortcuts)
 and [Editor dictation](#editor-dictation-integrationspi-integrationsneovim)). If you have
 custom shortcuts that predate the change:
 
@@ -387,13 +397,16 @@ Safety rails:
 ### Backspace-cancel (erase the in-flight fragment)
 
 While dictating — a tentative fragment on screen — a physical **Backspace** press cancels
-it: the fragment is erased (by subtraction: the rewind compensates `len(tail) − 1`,
-because the keystroke itself already deleted one character. This subtraction is the
-evdev gesture's: the socket `voicectl cancel` path issues no keystroke and rewinds the
-whole pending fragment.), the buffered audio of the
-in-flight utterance is dropped, and the mic stays hot — just say the sentence again;
-the re-said words type live again from their first words (the post-cancel pause lifts
-as soon as you speak).
+it: the fragment is erased, the buffered audio of the in-flight utterance is dropped,
+and the mic stays hot — just say the sentence again; the re-said words type live again
+from their first words (the post-cancel pause lifts as soon as you speak). Two rewind
+rules, one per route:
+
+- **evdev Backspace gesture:** the keystroke itself already deleted one character, so
+  the rewind compensates `len(tail) − 1`.
+- **socket / keybind `voicectl cancel`:** this route issues NO keystroke, so it rewinds
+  the whole pending fragment — `len(tail)` — the same cancellation with evdev
+  unavailable (PRD acceptance #12).
 
 - **Idempotent:** Backspace presses with no pending fragment are plain user edits and are
   never compensated; `voicectl cancel` with nothing in flight is a no-op.
@@ -409,8 +422,7 @@ as soon as you speak).
 - Fallback: `voicectl cancel` runs the identical cancel path regardless of evdev, and
   doubles as the automated-test seam. The project ships NO keybindings (PRD §4.10;
   `install.sh` installs none) — if you want cancel on a key, add your own compositor
-  bind that runs `voicectl cancel`. Because this path issues no keystroke, it rewinds
-  the whole pending fragment (no −1).
+  bind that runs `voicectl cancel`.
 
 ## Media ducking while listening
 
@@ -493,6 +505,57 @@ stdout is exactly the text. The recovery memory keeps the last nonempty arm→di
 (≤ 2 sessions × 1 MiB) and is cleared at daemon exit. For the editors' own unconfirmed
 native sessions, use `voicectl recover` instead — see
 [Editor dictation](#editor-dictation-integrationspi-integrationsneovim).
+
+## Personal vocabulary
+
+Dictation knows your names and jargon. The vocabulary is a personal, local store —
+no account, no network, no retraining — managed entirely from the CLI. Every
+`voicectl vocab` subcommand is daemon-less: it works with the daemon stopped and
+never opens the mic.
+
+```
+voicectl vocab add <term>                          teach a name/jargon term (hotword hint)
+voicectl vocab add <term> --instead-of HEARD       correct a word the recognizer keeps mishearing
+voicectl vocab list [--profile NAME]               own vs inherited entries + the selected profile
+voicectl vocab remove <term> [--instead-of HEARD] [--profile NAME]
+voicectl vocab use NAME|default|off                select the profile for future starts (off = none)
+```
+
+- **Profiles.** The store holds the `default` profile plus any named ones you create
+  with `--profile NAME`. A named profile ADDS to the default list and OVERRIDES its
+  rule for the same heard spelling. `use off` disables the vocabulary until you
+  re-select a profile (nothing is deleted). Changes apply on the NEXT start — the
+  effective list is snapshotted at arm, so edits never alter in-flight text, and no
+  daemon restart or model reload is needed.
+- **Per-session choice.** Any arm command — `start`, `start-block`, `start-stream`,
+  `toggle`, `toggle-block`, `toggle-stream` — takes `--vocab NAME|default|off`: that
+  session uses the named profile instead of the saved selection (`off` = none). The
+  name is validated against the store BEFORE the daemon is contacted (unknown →
+  exit 64).
+- **Precedence.** an explicit `--vocab` beats the adapter's `vocabulary_profile`
+  setting (see `integrations/neovim/README.md` and `integrations/pi/README.md`),
+  which beats the saved `voicectl vocab use` selection; `off` opts this session out.
+  Native editor sessions take `vocabulary_profile` instead — `--vocab` is not
+  accepted on them.
+- **Store.** `$XDG_CONFIG_HOME/voice-typing/vocabulary.json` (fallback
+  `~/.config/voice-typing/`), portable, atomic writes. There is NO config.toml key
+  for any of this — it is CLI/store-only by design.
+- **Hints and corrections.** Terms reach the recognizer as bounded hotword hints on
+  BOTH decode lanes (live partials and finals) — soft hints that coexist with editor
+  seeding and rolling context; when the prompt budget is tight the profile's own
+  terms are kept first, and `voicectl status` reports whether hints were unavailable
+  or some did not fit (counts/codes only — status never prints your entries). A
+  correction added with `--instead-of HEARD` is explicit, not a hint: a literal,
+  case-insensitive WHOLE-word/phrase match (never a substring) that preserves your
+  punctuation and emits the term's exact casing.
+- **Old daemons.** Adapters send `vocabulary_profile` as an OPTIONAL field; a daemon
+  from before this changeset refuses a start frame carrying it with `invalid_request`
+  (the wire schema is closed — unknown keys are invalid). Upgrade the daemon to apply
+  a profile; an unconfigured session's frames are byte-identical either way.
+- **Real-speech evidence (T11c).** The hotword A/B replay (hints off vs on,
+  corrections disabled) is driven by `tools/asr-lab/t11c_replay.py`; results are
+  recorded per run in `tools/asr-lab/README.md` (NOT RUN when the GPU is busy). No
+  numbers are quoted here.
 
 ## Feedback surfaces
 

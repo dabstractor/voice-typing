@@ -575,7 +575,9 @@ keeping the newest suffix — a long seed is trimmed, never rejected.
 - **Vocabulary profile (`vocabularyProfile` / `vocabulary_profile`, P1.M4.T5.S2).**
   A profile name from `voicectl vocab list`, `default`, or `off` — the same semantics
   as `voicectl start --vocab`; it BEATS the saved `voicectl vocab use` selection for
-  this extension's sessions, while an explicit `--vocab` still wins. Sent on
+  this extension's sessions, while an explicit `--vocab` still wins. (`--vocab`
+  applies to generic starts only — native editor sessions take this field
+  instead; the CLI flag is not accepted on them.) Sent on
   `editor-start` ONLY when set (an unconfigured session's first frame stays
   byte-identical). Mis-typed (non-string or empty) ⇒ ONE warning, ignored — dictation
   keeps working. DAEMON-VERSION NOTE: an unknown profile name — or a daemon older

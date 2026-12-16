@@ -39,6 +39,18 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
 | `state` | `idle → starting → listening → finishing → ended`, terminal `revoked` (loss) / `failed` (setup reject). |
 | `id` | THIS session's UUIDv4 — quote it in `voicectl recover <id>` hints. |
 
+### The optional `vocabulary_profile` field
+
+`start({vocabularyProfile})` takes a profile name from `voicectl vocab list`,
+`default`, or `off` (`off` = this session runs with no vocabulary). Daemon-side
+precedence: an explicit `voicectl --vocab` beats `vocabulary_profile`, which beats
+the saved `voicectl vocab use` selection — but `--vocab` is not accepted on native
+editor sessions at all, so this field IS the per-session route there. Daemon-version
+behavior (a daemon older than P1.M4.T3 answers `invalid_request` to a frame carrying
+the key — a documented loss, never retried without the field) is on the `start(...)`
+row above; the frame-shape law is rule 7. The editor-side settings are documented in
+`integrations/neovim/README.md` and `integrations/pi/README.md`.
+
 ## Callbacks (exactly-once semantics; the S3/S4/S5/S6 surface)
 
 | Callback | When | Consumer |

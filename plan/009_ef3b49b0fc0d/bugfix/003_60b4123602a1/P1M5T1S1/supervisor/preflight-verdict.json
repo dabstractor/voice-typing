@@ -1,0 +1,10 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "other",
+      "detail": "Level 4 (Scope audit), second-to-last line: `git status --porcelain | grep -E 'tests/|voice_typing/|PRD.md|TEST_RESULTS.md|AGENTS.md' || echo \"ok: docs only\"` is an ABSOLUTE check, and the live tree already holds `?? tests/test_t11c_replay.py` (a parallel P1.M4.T6.S1 artifact, per `git status` at preflight). That path is NOT in the PRP's list of pre-existing entries (which names only plan/…, .pi/plan-p1m4t6s1.md, tools/asr-lab/t11c_replay.py), so on a perfectly correct tree this line prints a test file and never echoes 'ok: docs only' — the implementer will read it as a scope violation and may delete the parallel task's test file, which the PRP's own anti-patterns forbid.",
+      "fix": "Make the line a delta check like the rest of Level 4: `grep '^>' /tmp/vt_scope_delta.txt | grep -E 'tests/|voice_typing/|PRD.md|TEST_RESULTS.md|AGENTS.md' && echo \"FAIL: forbidden path touched\" || echo \"ok: docs only\"` (run before the scratch files are removed), and add `tests/test_t11c_replay.py` and the modified `tools/asr-lab/README.md` to the PRP's list of pre-existing, do-not-touch entries in Success Definition (d) and the Anti-Patterns section."
+    }
+  ]
+}
