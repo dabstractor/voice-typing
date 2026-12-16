@@ -274,3 +274,69 @@ def test_min_chars_reject_is_not_rescued_by_vocabulary():
     assert d._backend.typed == [], d._backend.typed
     assert fb.finals == [], fb.finals
     assert rejected == [True], rejected
+
+
+# === P1.M1.T3.S2 (T11b): a rejected final that CONTAINS a term is never resurrected ==========
+# PRD §4.7 "without resurrecting a final rejected by these filters": clean() rejects on the HEARD
+# text BEFORE _apply_vocabulary runs, so a correction can neither rescue a blocklisted final nor be
+# suppressed by a blocklisted TERM. (The sibling reject test feeds 'you'/'hi' with a rule that never
+# appears in the text — these pin the boundary WITH a term present.)
+
+
+def test_rejected_final_containing_a_term_is_not_resurrected():
+    d, fb = _armed([Rule(heard="you", term="Hyprland")])  # the HEARD form is a blocklist word; the term is valid
+    d._cfg.output.streaming = False
+    d._cfg.filter.blocklist = ["you"]
+    rejected: list[bool] = []
+    d._session_recovery = SimpleNamespace(
+        note_rejected=lambda key=None: rejected.append(True),
+        note_final=lambda text, key=None: None,
+    )
+    d.on_final("you")
+    assert d._backend.typed == [], d._backend.typed        # the correction never typed "Hyprland"
+    assert fb.finals == [], fb.finals                       # nothing recorded
+    assert rejected == [True], rejected                     # decided as a REJECT on the heard text
+
+
+def test_min_chars_reject_with_a_longer_term_is_not_rescued():
+    # The min_chars half of the SAME ordering (item LOGIC: 'blocklist/min_chars'): the heard text is
+    # 3 chars (< min_chars=10) while the configured term is 11 — if the correction ran BEFORE the
+    # filter, the corrected 'Hyperland X' would clear the bar and be typed. It is not: reject happens
+    # on the heard text.
+    d, fb = _armed([Rule(heard="you", term="Hyperland X")])
+    d._cfg.output.streaming = False
+    d._cfg.filter.min_chars = 10
+    rejected: list[bool] = []
+    d._session_recovery = SimpleNamespace(
+        note_rejected=lambda key=None: rejected.append(True),
+        note_final=lambda text, key=None: None,
+    )
+    d.on_final("you")
+    assert d._backend.typed == [], d._backend.typed        # the 11-char term was never typed
+    assert fb.finals == [], fb.finals
+    assert rejected == [True], rejected
+
+
+def test_rejected_final_with_term_on_native_route_is_filtered_not_retained():
+    cfg = VoiceTypingConfig(filter=FilterConfig(blocklist=["you"]))
+    d, fb, rec, be, stream, recovery = _wire_native(cfg)
+    spy = _RetainSpy(d._native_recovery)
+    d._native_recovery = spy
+    host = native_listening(d)
+    d._vocab = _vocab([Rule(heard="you", term="Hyprland")])
+    host.relay_event = ev()
+    d.on_final("you")
+    assert d._native_rejects == {"filtered": 1}, d._native_rejects   # rejected, not offered
+    assert d._native_queue.pending_count == 0                          # no offer carried the term
+    assert spy.retained == [], spy.retained                            # nothing reached native recovery
+
+
+def test_reject_is_decided_on_heard_not_on_the_corrected_term():
+    # The INVERSE boundary: a clean heard form whose preferred TERM is on the blocklist still
+    # corrects — the filters never inspect the corrected output (reject happens before correction).
+    d, fb = _armed([Rule(heard="Hyperland", term="hyprland")])
+    d._cfg.output.streaming = False
+    d._cfg.filter.blocklist = ["hyprland"]
+    d.on_final("Hyperland")
+    assert d._backend.typed == ["hyprland "], d._backend.typed
+    assert fb.finals == ["hyprland"], fb.finals

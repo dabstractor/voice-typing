@@ -81,13 +81,13 @@ Defects (Save locally; apply on the next start): none — interfaces unchanged.
 | `--instead-of`: literal, case-insensitive WHOLE word/phrase, not substring | `correct` :562, `_is_word_char` :557 | V | test_vocabulary_correct |
 | preserve punctuation; exact configured spelling/casing | `correct` | V | test_vocabulary_correct |
 | term with a correction also normalizes case variants of itself | self-rule in `compile_rules` :195 | V | test_vocabulary_store |
-| longest match at a position; replace once; no chaining; reject conflicts in one list | `correct`, `conflict` code | V | test_vocabulary_correct — ? per case |
+| longest match at a position; replace once; no chaining; reject conflicts in one list | `correct`, `conflict` code | V | test_vocabulary_correct — per case D; daemon-level test_overlapping_phrases_longest_match_once_no_extra_revision (closed P1.M1.T3.S2) |
 | partial: only after the full match has a known right boundary | `right_closed=False` at daemon.py:2779 | V | test_daemon_vocab_partial |
 | final: utterance end is a boundary | `_apply_vocabulary` right_closed=True, daemon.py:3045 | V | test_daemon_vocab_final |
 | compare against the text actually displayed when revising a live tail | correct BEFORE the diff (daemon.py:2744-2752 docstring) | V | test_streaming_vocab_casing |
 | continuation casing guards do not undo preferred casing | textproc.py:85-119, `_sync_preferred_terms` daemon.py:3024 | V | test_streaming_vocab_casing |
-| same corrected final for stream, block, native offers, feedback, recovery | `_apply_vocabulary` at both acceptance points (daemon.py:2333, :4158) | V (code) | test_daemon_vocab_final, test_native_vocab_profile — block ? |
-| keep filter / minimal-edit / cancel / stop / pinned-target guarantees | `correct` never called on stop/drain/cancel | V (docstring) | ? |
+| same corrected final for stream, block, native offers, feedback, recovery | `_apply_vocabulary` at both acceptance points (daemon.py:2333, :4158) | V (code) | test_daemon_vocab_final, test_native_vocab_profile (block pinned: test_block_final_is_corrected_and_typed); no extra revisions beyond the pending tail: test_boundary_correction_is_one_minimal_edit_then_pure_extension + the overlapping test (closed P1.M1.T3.S2) |
+| keep filter / minimal-edit / cancel / stop / pinned-target guarantees | `correct` never called on stop/drain/cancel | V (docstring) | D (test_rejected_finals_are_never_corrected, test_cancelled_final_is_dropped_not_corrected, test_immediate_stop_never_rewrites_the_displayed_tail, test_min_chars_reject_is_not_rescued_by_vocabulary, test_min_chars_reject_with_a_longer_term_is_not_rescued, test_rejected_final_containing_a_term_is_not_resurrected, test_rejected_final_with_term_on_native_route_is_filtered_not_retained, test_reject_is_decided_on_heard_not_on_the_corrected_term (closed P1.M1.T3.S2)) |
 | vocabulary entries and editor seeds are not logged | counts/codes only | V (code) | test_hint_text_never_reaches_logs_or_result_repr; test_hint_and_seed_markers_never_reach_status_replies_or_logs (closed P1.M1.T3.S1) |
 
 Defect closed in P1.M1.T3.S1: `set_prompt` now reserves hint room (joint overflow on the rolling path).
@@ -99,9 +99,11 @@ Defect closed in P1.M1.T3.S1: `set_prompt` now reserves hint room (joint overflo
 | `Hyperland` → configured term | test_vocabulary_correct | D (passing suite) |
 | incomplete live phrase (`Hyperlan`) never rewritten | test_daemon_vocab_partial | D |
 | neighbor `Hyperlander` untouched (no substring) | test_vocabulary_correct | D |
-| overlapping + Unicode phrases | test_vocabulary_correct | ? |
-| rejected / cancelled finals | test_daemon_vocab_final | ? |
+| overlapping + Unicode phrases | test_vocabulary_correct, test_daemon_vocab_partial | D (daemon-level: test_overlapping_phrases_longest_match_once_no_extra_revision, test_unicode_accented_phrase_corrects_on_the_partial — closed P1.M1.T3.S2) |
+| rejected / cancelled finals | test_daemon_vocab_final | D (cancelled: test_cancelled_final_is_dropped_not_corrected; rejected-with-term: test_rejected_final_containing_a_term_is_not_resurrected, test_rejected_final_with_term_on_native_route_is_filtered_not_retained, test_reject_is_decided_on_heard_not_on_the_corrected_term — closed P1.M1.T3.S2) |
 | terms/seeds absent from logs and status metadata | test_daemon_vocab_hints.py::test_hint_and_seed_markers_never_reach_status_replies_or_logs | V (closed P1.M1.T3.S1) |
+
+Audit P1.M1.T3.S2 (HEAD fc0c71a): corrections path has NO source defect; 9/12 inputs were pinned, the remaining 3 (rejected-with-term, overlapping on a partial, Unicode on a partial) closed here.
 
 ## T11a "same choice from each adapter"
 

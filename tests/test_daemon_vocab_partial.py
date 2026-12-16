@@ -397,3 +397,48 @@ def test_arm_sync_hands_the_engine_the_rules_beside_the_terms():
     d2 = SimpleNamespace(_vocab=None, _stream=bare)
     daemon_mod.VoiceTypingDaemon._sync_preferred_terms(d2)
     assert bare.preferred_terms == () and not hasattr(bare, "correction_rules")
+
+
+# === P1.M1.T3.S2 (T11b): overlapping + Unicode phrases driven through the on_partial seam ==========
+# The engine units (tests/test_vocabulary_correct.py) pin longest-match / no-chaining / Unicode on
+# correct() alone; T11b asks for them "with a fake decoder" — i.e. through on_partial with the real
+# StreamingOutput diff (RecordingTypingBackend), asserting the revision count, not only the string.
+
+
+def test_overlapping_phrases_longest_match_once_no_extra_revision():
+    rules = [
+        Rule(heard="new york", term="New York"),          # KEYWORDS: Rule(term, heard) positional order is a trap (CRITICAL #1)
+        Rule(heard="new york city", term="New York City"),
+    ]
+    stream, be, _fb = _make_stream()
+    d = _host(stream, rules=rules)
+    # 'New York' (the SHORT heard) sits at text end: right_closed=False HOLDS it — typed raw, no bs.
+    _on_partial(d, "visit New York")
+    assert be.calls == [("type", "visit New York")] and stream.tail == "visit New York"
+    # The LONGER heard completes: longest-match wins ONCE. The displayed prefix is kept (ci diff vs
+    # the DISPLAYED tail — PRD "compare against the text actually displayed"), so the correction is
+    # a pure extend with ZERO backspaces: the term's ' city' in its stored casing.
+    _on_partial(d, "visit New York City")
+    assert be.calls == [("type", "visit New York"), ("type", " city")], be.calls
+    assert stream.tail == "visit New York city", stream.tail
+    # The right boundary is now known: still no rewrite — exactly one match, never a second pass
+    # over 'New York' inside 'New York City' (no chaining, no extra revision beyond the tail).
+    _on_partial(d, "visit New York City now")
+    assert be.calls == [
+        ("type", "visit New York"),
+        ("type", " city"),
+        ("type", " now"),
+    ]
+    assert stream.tail == "visit New York city now"
+    assert [c for c in be.calls if c[0] == "bs"] == []          # the WHOLE session: zero rewinds
+
+
+def test_unicode_accented_phrase_corrects_on_the_partial():
+    stream, be, _fb = _make_stream()
+    d = _host(stream, rules=[Rule(heard="café au lait", term="cafe au lait")])
+    _on_partial(d, "a Café Au Lait")                              # accented heard, text end: HELD raw
+    assert be.calls == [("type", "a Café Au Lait")] and stream.tail == "a Café Au Lait"
+    _on_partial(d, "a Café Au Lait, please")                       # the comma closes the boundary
+    assert [c for c in be.calls if c[0] == "bs"] == [("bs", 9)], be.calls   # ONE minimal edit
+    assert stream.tail == "a Cafe au lait, please", stream.tail   # displayed 'C' kept; heard accent gone
+    assert "café" not in stream.tail and "Café" not in stream.tail
