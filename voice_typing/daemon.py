@@ -275,8 +275,10 @@ _LOSS_REASONS = frozenset({"target_lost", "disconnected", "timeout"})
 # P1.M1.T4.S6 (PRD §4.8.1 C): recovery-hint vocabulary for the status `native` block and the
 # teardown state. Codes only — never dictated text.
 NATIVE_HINT_NONE = "none"
-NATIVE_HINT_RECOVER = "recover"                            # unconfirmed text is retained
-NATIVE_HINT_RECOVER_MAYBE_APPLIED = "recover_maybe_applied"  # … and an edit may have landed
+NATIVE_HINT_RECOVER = "recover"  # unconfirmed text is retained
+NATIVE_HINT_RECOVER_MAYBE_APPLIED = (
+    "recover_maybe_applied"  # … and an edit may have landed
+)
 
 # Desktop warning is attempted ONLY when the transport itself is gone (disconnected / a lease
 # or settle timeout): the editor UI may be gone, so the daemon warns on the desktop instead.
@@ -290,8 +292,15 @@ _NATIVE_WARN_TEXT = {
 }
 # Everything except stopped / idle: an abnormal end logs at WARNING (journal-worthy).
 _NATIVE_ABNORMAL = frozenset(
-    {"cancelled", "timeout", "target_lost", "disconnected", "delivery_failed",
-     "load_failed", "shutdown"}
+    {
+        "cancelled",
+        "timeout",
+        "target_lost",
+        "disconnected",
+        "delivery_failed",
+        "load_failed",
+        "shutdown",
+    }
 )
 
 
@@ -308,7 +317,9 @@ class NativeEndFacts:
     recoverable: bool
 
 
-def native_end_hint(reason: str, snapshot: "session_recovery.NativeRecoverySnapshot | None") -> tuple[bool, str]:
+def native_end_hint(
+    reason: str, snapshot: "session_recovery.NativeRecoverySnapshot | None"
+) -> tuple[bool, str]:
     """P1.M1.T4.S6 (pure): (recoverable, hint) from the recovery snapshot taken AFTER
     end_session (§4.8.1 C). None → nothing retained → not recoverable. A `cancelled`
     session is NEVER advertised as recoverable — the user asked to drop the words — unless
@@ -343,8 +354,12 @@ def native_end_hint(reason: str, snapshot: "session_recovery.NativeRecoverySnaps
 def build_ended_frame(session_id: str, reason: str, recoverable: bool) -> dict:
     """P1.M1.T4.S6 (pure): the §4.8.1 B `ended` frame — EXACTLY these four keys (the v1
     codec rejects a 5th). Built ONLY here; consumers send state.frame() verbatim."""
-    return {"event": "ended", "id": session_id, "reason": reason,
-            "recoverable": bool(recoverable)}
+    return {
+        "event": "ended",
+        "id": session_id,
+        "reason": reason,
+        "recoverable": bool(recoverable),
+    }
 
 
 @dataclass(frozen=True)
@@ -418,7 +433,9 @@ class NativeEndState:
 # (immutable snapshot -> reply dict); it never types, copies, replays, clears, or logs text.
 # ---------------------------------------------------------------------------
 
-MAX_RECOVERY_REPLY_BYTES: int = 7 << 20  # §4.8.1 C — escaped JSON line INCLUDING '\n' (code constant, NOT config)
+MAX_RECOVERY_REPLY_BYTES: int = (
+    7 << 20
+)  # §4.8.1 C — escaped JSON line INCLUDING '\n' (code constant, NOT config)
 
 # BUG-001 / P1.M2.T1.S2: the legacy `session` reply's OWN bound — the SECOND compatibility reply
 # (with editor-recover) that exceeds the 32 KiB live-frame cap. Same 7 MiB value (escaped JSON line
@@ -428,7 +445,9 @@ MAX_RECOVERY_REPLY_BYTES: int = 7 << 20  # §4.8.1 C — escaped JSON line INCLU
 # NOT config. P1.M2.T1.S3 binds ctl's session reader to THIS same limit.
 MAX_SESSION_REPLY_BYTES: int = MAX_RECOVERY_REPLY_BYTES
 
-_RECOVER_KEYS = frozenset({"cmd", "id"})  # the ONLY keys an editor-recover request may carry
+_RECOVER_KEYS = frozenset(
+    {"cmd", "id"}
+)  # the ONLY keys an editor-recover request may carry
 
 
 def _encode_reply_line(reply: dict) -> bytes:
@@ -444,7 +463,9 @@ def _encode_reply_line(reply: dict) -> bytes:
     return (json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def build_recovery_reply(snapshot, *, max_bytes: int = MAX_RECOVERY_REPLY_BYTES) -> dict:
+def build_recovery_reply(
+    snapshot, *, max_bytes: int = MAX_RECOVERY_REPLY_BYTES
+) -> dict:
     """P1.M1.T5.S1 (pure): the §4.8.1 C recovery reply from a NativeRecoverySnapshot —
     EXACTLY the five keys {ok, id, text, truncated, possibly_applied} (final_count /
     end_reason / ended_monotonic are diagnostics, never on the wire).
@@ -453,16 +474,22 @@ def build_recovery_reply(snapshot, *, max_bytes: int = MAX_RECOVERY_REPLY_BYTES)
     max_bytes: while it does not fit, clip ``text`` UTF-8-safely KEEPING ITS START
     (session_recovery._fit_text) and force truncated=True. Deterministic; terminates
     (each pass at least halves the text — 1 MiB reaches "" in ≤ 21 passes)."""
-    reply = {"ok": True, "id": snapshot.session_id, "text": snapshot.text,
-             "truncated": bool(snapshot.truncated),
-             "possibly_applied": bool(snapshot.possibly_applied)}
+    reply = {
+        "ok": True,
+        "id": snapshot.session_id,
+        "text": snapshot.text,
+        "truncated": bool(snapshot.truncated),
+        "possibly_applied": bool(snapshot.possibly_applied),
+    }
     for _ in range(64):
         if len(_encode_reply_line(reply)) <= max_bytes:
             return reply
         text = reply["text"]
         reply["text"] = session_recovery._fit_text(text, len(text.encode("utf-8")) // 2)
         reply["truncated"] = True
-    raise AssertionError("recovery reply did not converge")  # unreachable: halving ⇒ ≤ ~21 passes
+    raise AssertionError(
+        "recovery reply did not converge"
+    )  # unreachable: halving ⇒ ≤ ~21 passes
 
 
 def select_native_recovery(store, session_id):
@@ -502,6 +529,7 @@ class NativeStatus:
             "recoverable": self.recoverable,
             "hint": self.hint,
         }
+
 
 # Cancel-suppression window bound (the Backspace stuck-suppression bug). cancel() latches
 # _cancel_suppress_final, and ONLY the child's MARKED sentinel final (or a fresh _arm()) was
@@ -553,19 +581,21 @@ class _NativeSession:
     command handoff (append on the reader thread, drain in step()). NEVER a socket write
     outside OwnerPump.send_event (CRITICAL #2: one writer — the pump's)."""
 
-    sid: str                                    # the client's UUIDv4 == reservation id
-    token: int                                  # daemon owner token — THE fence on every call
-    pump: Any = None                            # editor_protocol.OwnerPump (single writer)
+    sid: str  # the client's UUIDv4 == reservation id
+    token: int  # daemon owner token — THE fence on every call
+    pump: Any = None  # editor_protocol.OwnerPump (single writer)
     inbox: "collections.deque" = field(default_factory=collections.deque)
     inbox_evt: threading.Event = field(default_factory=threading.Event)
-    started: bool = False                       # begin_native_start() returned True
-    listening_sent: bool = False                # `listening` emitted (on_committed, once)
-    finishing_sent: bool = False                # `finishing` emitted (once; tick OR hook backstop)
-    seed_empty: bool = True                     # handshake's normalized context was ""
-    context_prompt_enabled: bool = True         # cfg.asr.context_prompt at handshake
-    ended: Any = None                           # NativeEndState set by the S6 teardown hook
+    started: bool = False  # begin_native_start() returned True
+    listening_sent: bool = False  # `listening` emitted (on_committed, once)
+    finishing_sent: bool = False  # `finishing` emitted (once; tick OR hook backstop)
+    seed_empty: bool = True  # handshake's normalized context was ""
+    context_prompt_enabled: bool = True  # cfg.asr.context_prompt at handshake
+    ended: Any = None  # NativeEndState set by the S6 teardown hook
     done: threading.Event = field(default_factory=threading.Event)
-    lock: threading.Lock = field(default_factory=threading.Lock)  # guards the flags only
+    lock: threading.Lock = field(
+        default_factory=threading.Lock
+    )  # guards the flags only
 
     # --- the session tick (connection thread; also unit-testable directly) --------
 
@@ -588,16 +618,24 @@ class _NativeSession:
             attempt = None if (q is None or due_finish) else q.begin_offer(now)
             revoked = bool(q.revoked) if q is not None else False
             revocation_reason = q.revocation_reason if revoked else None
-            origin = q.revocation_origin if revoked else None  # BUG-002: "queue_fault" | "external"
+            origin = (
+                q.revocation_origin if revoked else None
+            )  # BUG-002: "queue_fault" | "external"
             outstanding = q.outstanding is not None if q is not None else False
             # 2026-11-30 native streaming: a partial frame goes out ONLY with nothing unsettled —
             # it previews the words that will land at the CURRENT caret, i.e. after every final
             # has been offered and ACKed (a partial queued behind a final would be misplaced).
             partial_idle = bool(
-                stage is Stage.LISTENING and attempt is None and not outstanding
-                and not due_finish and q is not None and q.pending_count == 0
+                stage is Stage.LISTENING
+                and attempt is None
+                and not outstanding
+                and not due_finish
+                and q is not None
+                and q.pending_count == 0
             )
-            slot = r.partial if live else None  # the reservation's slot (its own tiny lock)
+            slot = (
+                r.partial if live else None
+            )  # the reservation's slot (its own tiny lock)
         if due_finish:
             with self.lock:
                 first = not self.finishing_sent
@@ -631,8 +669,11 @@ class _NativeSession:
             # _native_mic_closed_locked (q.revoked) ends ONCE with the revocation reason and
             # recoverable per retained text. No ACK settlement, no offer on a revoked queue
             # (S1: post-revoke begin_offer → None / ack → IGNORED / check_deadline → False).
-            reason = (revocation_reason if revocation_reason in END_REASONS
-                      else "delivery_failed")
+            reason = (
+                revocation_reason
+                if revocation_reason in END_REASONS
+                else "delivery_failed"
+            )
             # native_lost() validates _LOSS_REASONS only — a queue revocation's reason
             # (delivery_failed/timeout) ends through the generic terminate funnel instead;
             # the queue already revoked itself (recovery retains whatever is unsettled).
@@ -669,16 +710,23 @@ class _NativeSession:
             first = not self.listening_sent
             self.listening_sent = True
         if first and self.ended is None:
-            self._send(_listening_frame(
-                self.sid, out, seed_empty=self.seed_empty,
-                context_prompt_enabled=self.context_prompt_enabled))
+            self._send(
+                _listening_frame(
+                    self.sid,
+                    out,
+                    seed_empty=self.seed_empty,
+                    context_prompt_enabled=self.context_prompt_enabled,
+                )
+            )
 
     def _send(self, obj: dict) -> None:
         """Queue ONE daemon→editor line through the pump (codec-validated first; loss is
         the pump's business — a closed pump swallows the event, on_loss already fired)."""
         try:
             validate_event(obj)
-        except ProtocolError as exc:  # a daemon-side bug must never emit an invalid frame
+        except (
+            ProtocolError
+        ) as exc:  # a daemon-side bug must never emit an invalid frame
             logger.debug("native frame dropped (%s)", exc.code)
             return
         try:
@@ -696,8 +744,9 @@ class _NativeSession:
         return True
 
 
-def _listening_frame(sid: str, out: "ArmOutcome", *, seed_empty: bool,
-                     context_prompt_enabled: bool) -> dict:
+def _listening_frame(
+    sid: str, out: "ArmOutcome", *, seed_empty: bool, context_prompt_enabled: bool
+) -> dict:
     """PRD §4.8.1 B `listening` — same reason derivation as VoiceTypingDaemon.start_context
     (daemon.py `_context_reply`): empty seed → 'empty'; prompting disabled → 'disabled';
     else 'unavailable'. `context_seeded` is True ONLY on a CONFIRMED seed
@@ -711,8 +760,12 @@ def _listening_frame(sid: str, out: "ArmOutcome", *, seed_empty: bool,
         reason = "disabled"
     else:
         reason = "unavailable"
-    return {"event": "listening", "id": sid, "context_seeded": False,
-            "context_reason": reason}
+    return {
+        "event": "listening",
+        "id": sid,
+        "context_seeded": False,
+        "context_reason": reason,
+    }
 
 
 @dataclass(frozen=True)
@@ -729,8 +782,8 @@ class ArmOutcome:
     ok: bool
     listening: bool
     reason: str  # "ok" | "seed-applied" | "seed-clear" | "seed-unconfirmed" |
-                 # "prompt-unconfirmed" | "seed-cleanup-unconfirmed" | "load-failed" |
-                 # "aborted" | "superseded"
+    # "prompt-unconfirmed" | "seed-cleanup-unconfirmed" | "load-failed" |
+    # "aborted" | "superseded"
     context_seeded: bool | None
     tokens: int | None
     arm_seq: int
@@ -742,6 +795,7 @@ class ArmOutcome:
     between the decision and the reply → mislabel). The generic-contention busy branch
     and the toggle-path busy leave it False. Text-free — the sanitized-outcome contract
     holds."""
+
 
 # D3.3 RE-LATCH CHAIN BOUND (P1.M1.T4.S1): max CONSECUTIVE dropped finals since the last
 # HEALTHY close (sentinel consume / timeout self-heal / this cap / fresh arm). Deliberately
@@ -934,7 +988,11 @@ def _construct(
     """
     resolved = dict(cuda_check.CPU_FALLBACK) if force_cpu else None
     kwargs = cfg_to_kwargs(cfg, resolved=resolved)
-    kwargs.update(_build_callbacks(feedback, latency, on_speech=on_speech, partial_source=partial_source))
+    kwargs.update(
+        _build_callbacks(
+            feedback, latency, on_speech=on_speech, partial_source=partial_source
+        )
+    )
     if extra_kwargs:
         # P1.M2.T5.S1: the recorder-host CHILD injects the context-prompt executors here (after
         # cfg_to_kwargs — cfg_to_kwargs stays executor-free; the executor objects are constructed
@@ -1243,7 +1301,9 @@ def _tmux_seed_probe() -> str | None:
     any failure is "no seed" (the plain unseeded arm), never a refused arm.
     """
     try:
-        from voice_typing import focus  # stdlib-only; lazy to keep the import graph flat
+        from voice_typing import (
+            focus,
+        )  # stdlib-only; lazy to keep the import graph flat
 
         front = focus.focused_tmux()
         return focus.tmux_text_before_caret(front) if front is not None else None
@@ -1267,13 +1327,13 @@ class _VocabSession:
     task does NOT apply them.
     """
 
-    profile: str = ""            # the ACTIVE choice for this arm ("" when nothing resolved)
-    state: str = "none"          # ok | unavailable | off | none
-    reason: str = ""             # fixed code when unavailable
-    hints_total: int = 0         # resolved hint COUNT (entries never ride this object)
-    applied: int = 0             # primer-confirmed hotword count (0 until primed)
-    omitted: int = 0             # primer-omitted hotword count (budget drops)
-    rules: list = field(default_factory=list)   # P1.M4.T4.S1/S2 consume this
+    profile: str = ""  # the ACTIVE choice for this arm ("" when nothing resolved)
+    state: str = "none"  # ok | unavailable | off | none
+    reason: str = ""  # fixed code when unavailable
+    hints_total: int = 0  # resolved hint COUNT (entries never ride this object)
+    applied: int = 0  # primer-confirmed hotword count (0 until primed)
+    omitted: int = 0  # primer-omitted hotword count (budget drops)
+    rules: list = field(default_factory=list)  # P1.M4.T4.S1/S2 consume this
 
 
 class VoiceTypingDaemon:
@@ -1475,7 +1535,9 @@ class VoiceTypingDaemon:
         # exactly once, on this session's FIRST ACCEPTED final (see _handoff_context_prompt).
         self._seed_handoff_pending = False  # a confirmed seed is resident AND not yet replaced (set ONLY by the fenced seam's hook)
         self._seed_handoff_done = False  # this armed session replaced its seed via the accumulator (per-session; reset in _arm)
-        self._session_accepted: list[str] = []  # THIS session's accepted finals only — never seed / tail / partial text (reset in _arm)
+        self._session_accepted: list[
+            str
+        ] = []  # THIS session's accepted finals only — never seed / tail / partial text (reset in _arm)
         self._loading = False
         self._load_error: str | None = None
         # Single-flight load wait (PRD §4.2bis "waits on the in-flight one"): a Condition over the SAME _lock so a
@@ -1510,12 +1572,14 @@ class VoiceTypingDaemon:
         # production uses editor_protocol's START_CAP_S + ThreadTimers (the client-facing 30 s reference).
         self._native: NativeReservation | None = None
         self._native_seq = 0
-        self._native_ids: collections.deque = collections.deque(maxlen=_NATIVE_ID_MEMORY)
-        self._native_timer = None                   # Start-cap watchdog handle (armed at reserve)
+        self._native_ids: collections.deque = collections.deque(
+            maxlen=_NATIVE_ID_MEMORY
+        )
+        self._native_timer = None  # Start-cap watchdog handle (armed at reserve)
         self._native_worker: threading.Thread | None = None
         self._native_clock = time.monotonic
         self._native_timers = ThreadTimers(time.monotonic)
-        self._native_end_cb = None                  # T4.S6/T4.S7: receives the EndRecord once, off-lock
+        self._native_end_cb = None  # T4.S6/T4.S7: receives the EndRecord once, off-lock
         self._native_end_delivered = False
         # P1.M1.T4.S5 — the wind-down policy state. _native_drain_boundary is the LOCK-FREE
         # "DRAINING" sentinel on the reader thread: a whole-value _CaptureBoundary snapshot
@@ -1526,9 +1590,13 @@ class VoiceTypingDaemon:
         # settlement window armed by _native_mic_closed_locked (same seam/handling as
         # _native_timer); _native_end_facts is the NativeEndFacts snapshot T4.S6 reads when
         # on_end fires.
-        self._native_drain_boundary = None      # whole-value _CaptureBoundary snapshot | None
+        self._native_drain_boundary = (
+            None  # whole-value _CaptureBoundary snapshot | None
+        )
         self._native_settle_deadline: float | None = None
-        self._native_settle_timer = None        # _native_timers handle (same as _native_timer)
+        self._native_settle_timer = (
+            None  # _native_timers handle (same as _native_timer)
+        )
         self._native_end_facts: NativeEndFacts | None = None
         # P1.M1.T4.S6 — end-state publication (§4.8.1 B/C). _native_last_end is the last
         # ended session's NativeEndState (read lock-free — ONE attribute reference);
@@ -1584,7 +1652,8 @@ class VoiceTypingDaemon:
         # keystrokes). Off by default — ordinary starts never read the pane (PRD §4.8.1 A).
         # None for every other backend/config; the `seed_probe` parameter injects (tests).
         self._seed_probe = (
-            seed_probe if seed_probe is not None
+            seed_probe
+            if seed_probe is not None
             else (
                 _tmux_seed_probe
                 if cfg.output.backend == "auto" and cfg.output.tmux_pane_seed
@@ -1617,7 +1686,9 @@ class VoiceTypingDaemon:
         # the toggle-* twins) override it for one armed session, so two keybinds can coexist
         # against one daemon. Every session-scoped decision reads _streaming_now(), never the
         # config directly.
-        self._session_streaming = None  # per-session override; None = the config is read live
+        self._session_streaming = (
+            None  # per-session override; None = the config is read live
+        )
         # P1.M2.T7.S2 (PRD §4.2quater): the passive evdev listener behind Backspace-cancel —
         # routes a physical Backspace press -> cancel() (S1) and any other keypress ->
         # note_user_keypress() (T6.S3 freeze, PRD §4.2quater rule 5) while armed. Constructed
@@ -1992,8 +2063,13 @@ class VoiceTypingDaemon:
         # P1.M1.T3.S4: the reservation is bound to the recorder host's lifetime. AFTER the lock block
         # (CRITICAL #10 — the terminator delivers off-lock and must not run under this lock).
         with self._lock:
-            starting = self._native_owner_live_locked() and self._native.stage is Stage.STARTING
-        self.terminate_native("load_failed" if starting else "disconnected", cause="host-died")
+            starting = (
+                self._native_owner_live_locked()
+                and self._native.stage is Stage.STARTING
+            )
+        self.terminate_native(
+            "load_failed" if starting else "disconnected", cause="host-died"
+        )
 
     def _configure_log_level(self) -> None:
         """Apply cfg.log.level to the `voice_typing` namespace logger (PRD §4.2 'DEBUG via config').
@@ -2084,7 +2160,8 @@ class VoiceTypingDaemon:
                     # defensive (same shape as the cancel-suppression window): absorb any
                     # stale generic tail so this drop can never rewind+retype it later
                     self._stream.freeze(
-                        "native ended (straggler final dropped)", session=True,
+                        "native ended (straggler final dropped)",
+                        session=True,
                     )
                     self._stream.reset_boundary()
                 self._native_reject_final("ended")
@@ -2135,7 +2212,9 @@ class VoiceTypingDaemon:
                             False  # sentinel seen; pipeline re-armed
                         )
                         self._cancel_suppress_since = None
-                        self._cancel_suppress_drops = 0  # healthy close: fresh drop budget
+                        self._cancel_suppress_drops = (
+                            0  # healthy close: fresh drop budget
+                        )
                         # BUG-007 / P1.M2.T7.S1: the cancelled utterance is bookended HERE — its
                         # audio was discarded, so no further final can ever come for it. Clear
                         # _final_pending so _request_stop takes the immediate path (a drain would
@@ -2247,7 +2326,12 @@ class VoiceTypingDaemon:
             self._utterance_finalized = (
                 True  # validation Issue 2: mark this text() invocation done
             )
-            self._handoff_context_prompt(cleaned)  # P1.M1.T2.S4: seed → rolling on the FIRST accepted final — BEFORE any typing/commit
+            cleaned = self._apply_vocabulary(
+                cleaned
+            )  # P1.M4.T4.S2 contract 5 — ONE corrected final for EVERY consumer below
+            self._handoff_context_prompt(
+                cleaned
+            )  # P1.M1.T2.S4: seed → rolling on the FIRST accepted final — BEFORE any typing/commit
             if self._streaming_now():
                 # P1.M2.T6.S2 streaming commit path (the correction pass): the engine
                 # corrects the on-screen tail in place (rewind+retype only when the
@@ -2354,7 +2438,9 @@ class VoiceTypingDaemon:
         Enhancement, NEVER a gate: any failure is one WARNING and the arm proceeds.
         """
         d = self._ducker
-        if d is None:  # duck_mode="off" ⇒ no-op: byte-identical behavior (shipped default is "mpris")
+        if (
+            d is None
+        ):  # duck_mode="off" ⇒ no-op: byte-identical behavior (shipped default is "mpris")
             return
         try:
             d.engage()  # AsyncDucker: non-blocking dispatch (S4); idempotent, coalesced
@@ -2441,7 +2527,10 @@ class VoiceTypingDaemon:
         # defaults (state "none"). Counts/codes only — the session never carries entries.
         self._vocab = getattr(self, "_vocab_pending", None) or _VocabSession()
         self._vocab_pending = None
-        self._native_ended_gate = False  # validation Issue 1: a fresh arm re-opens generic
+        self._sync_preferred_terms()  # P1.M4.T4.S2: engine guard exemption tracks THIS arm's terms
+        self._native_ended_gate = (
+            False  # validation Issue 1: a fresh arm re-opens generic
+        )
         # admission — the native-ended drop latch must never survive into THIS session.
         # P1.M1.T4.S4: generic-session setup ONLY — a native arm skips the engine output-mode
         # pin and the generic recovery draft (§4.8.1 B: no stream-engine session state, no
@@ -2465,7 +2554,9 @@ class VoiceTypingDaemon:
         self._cancel_suppress_final = (
             False  # P1.M2.T7.S1: a fresh arm re-arms the final pipeline
         )
-        self._cancel_suppress_since = None  # LOST-SENTINEL SELF-HEAL: fresh arm, fresh window
+        self._cancel_suppress_since = (
+            None  # LOST-SENTINEL SELF-HEAL: fresh arm, fresh window
+        )
         self._cancel_suppress_drops = 0  # D3.3: fresh arm, fresh (full) drop budget
         if not native:  # P1.M1.T4.S4: no stream-engine session state for native
             stream_reset = getattr(
@@ -2537,7 +2628,9 @@ class VoiceTypingDaemon:
         (bugfix validation NEW-2)
         """
         self._listening.clear()
-        self._stop_seq += 1  # P1.M1.T2.S3: a stop landed — aborts any in-flight fenced arm's commit
+        self._stop_seq += (
+            1  # P1.M1.T2.S3: a stop landed — aborts any in-flight fenced arm's commit
+        )
         self._final_pending = False  # Issue 2: disarm clears any stale stray-partial flag (defense in depth)
         self._utterance_finalized = (
             False  # validation Issue 2: session ends -> no final on record
@@ -2619,7 +2712,9 @@ class VoiceTypingDaemon:
         # BUG-002 / P1.M1.T2.S2: this is the ONE post-cancel lift point — the on_final
         # sentinel branch deliberately does NOT resume (a stray late final of the cancelled
         # utterance must not lift suppression; only new speech may).
-        if self._native_fence is None:  # P1.M1.T4.S4: native never touches the stream engine
+        if (
+            self._native_fence is None
+        ):  # P1.M1.T4.S4: native never touches the stream engine
             self._stream.resume()
         self._last_speech_monotonic = time.monotonic()
         if not self._utterance_finalized:
@@ -2666,7 +2761,9 @@ class VoiceTypingDaemon:
             return
         if self._native_fence is not None:  # P1.M1.T4.S4: lifecycle-only otherwise
             return  # (the paired 'speech' event drives _touch_speech; nothing generic runs)
-        if self._native_ended_gate:  # validation Issue 1: a straggler partial of an ENDED
+        if (
+            self._native_ended_gate
+        ):  # validation Issue 1: a straggler partial of an ENDED
             return  # native session (fence-cleared→_disarm window) must not mirror into
         #   the generic stream engine — same race window as on_final's gate above.
         # PRD §4.11 contract 5 (P1.M4.T4.S1): correct BEFORE the diff (see docstring).
@@ -2804,7 +2901,9 @@ class VoiceTypingDaemon:
         """
         if not self._listening.is_set():
             return
-        if self._native_fence is not None:  # P1.M1.T4.S4: native keypresses are expected input
+        if (
+            self._native_fence is not None
+        ):  # P1.M1.T4.S4: native keypresses are expected input
             return
         if self._cfg.cancel.keypress_action == "disarm":
             # HALT semantics (user decision 2026-10): any real keypress while armed stops
@@ -2819,7 +2918,9 @@ class VoiceTypingDaemon:
                 "voice-typing: user keypress while armed — halting dictation (disarm)"
             )
             with self._lock:
-                if self._listening.is_set():  # re-check under the lock (racing stop/toggle)
+                if (
+                    self._listening.is_set()
+                ):  # re-check under the lock (racing stop/toggle)
                     self._disarm()
             if self._host is not None:
                 self._safe_abort()
@@ -2916,6 +3017,29 @@ class VoiceTypingDaemon:
         if callable(freeze):
             freeze(reason, session=True)
 
+    def _sync_preferred_terms(self) -> None:
+        """P1.M4.T4.S2: hand the engine THIS arm's preferred TERMS (spellings only; never the heard
+        forms; never logged) so apply_streaming_guards never lowercases a term at a fragment start."""
+        sess = getattr(self, "_vocab", None)
+        terms = (
+            tuple(dict.fromkeys(r.term for r in sess.rules)) if sess is not None else ()
+        )
+        stream = getattr(self, "_stream", None)
+        if getattr(stream, "preferred_terms", None) != terms and hasattr(
+            stream, "preferred_terms"
+        ):
+            stream.preferred_terms = terms
+
+    def _apply_vocabulary(self, cleaned: str) -> str:
+        """P1.M4.T4.S2 (PRD §4.11 contract 5): the ONE final-acceptance correction. Runs right
+        after textproc.clean returned non-empty at BOTH acceptance points, BEFORE the seed→rolling
+        handoff, typing, the native offer, feedback and recovery — every consumer sees the same
+        corrected final. Utterance end is a right boundary. Pure; no I/O; never logs text."""
+        sess = getattr(self, "_vocab", None)
+        rules = sess.rules if sess is not None else []
+        self._sync_preferred_terms()
+        return correct(cleaned, rules, right_closed=True)
+
     def _handoff_context_prompt(self, accepted: str) -> None:
         """P1.M1.T2.S4 (§4.8.1 "confirmed seed before capture"): replace the seed exactly once.
 
@@ -2964,7 +3088,9 @@ class VoiceTypingDaemon:
                     len(text.split()),
                 )
             else:
-                logger.debug("context-prompt handoff skipped: host has no set_prompt seam")
+                logger.debug(
+                    "context-prompt handoff skipped: host has no set_prompt seam"
+                )
         except Exception:
             logger.debug("context-prompt handoff failed (ignored)", exc_info=True)
 
@@ -3014,7 +3140,9 @@ class VoiceTypingDaemon:
                 # would read a generic engine checkpoint that native sessions never feed
                 # (StreamingOutput.committed does not exist on the native path).
                 source = " ".join(self._session_accepted)
-            elif self._seed_handoff_done:  # P1.M1.T2.S4: accepted-only accumulator, BOTH modes
+            elif (
+                self._seed_handoff_done
+            ):  # P1.M1.T2.S4: accepted-only accumulator, BOTH modes
                 source = " ".join(self._session_accepted)
             elif self._streaming_now():
                 source = self._stream.committed
@@ -3065,15 +3193,23 @@ class VoiceTypingDaemon:
         (invalidate-then-abort, §4.8.1 B).
         """
         with self._lock:
-            if self._native_owner_live_locked():   # P1.M1.T3.S4: cancel is not an owner command
-                return {"ok": False, "listening": self._listening.is_set(), "busy": True,
-                        "error": "busy: a native editor session owns the mic"}
+            if (
+                self._native_owner_live_locked()
+            ):  # P1.M1.T3.S4: cancel is not an owner command
+                return {
+                    "ok": False,
+                    "listening": self._listening.is_set(),
+                    "busy": True,
+                    "error": "busy: a native editor session owns the mic",
+                }
         with self._lock:
             if not self._listening.is_set():
                 # Not armed: nothing pending — idempotent no-op (never touch backend/host).
                 return {"ok": True, **self.status_snapshot()}
             tail_len = self._pending_tail_len()
-            n = max(tail_len - (1 if keystroke_deleted_char else 0), 0)  # gesture: the keystroke deleted 1
+            n = max(
+                tail_len - (1 if keystroke_deleted_char else 0), 0
+            )  # gesture: the keystroke deleted 1
             if n > 0:  # backends no-op at n<=0 too; the guard is the contract
                 self._backend.press_backspace(n)
             if self._text_in_flight.is_set() and self._host is not None:
@@ -3204,7 +3340,9 @@ class VoiceTypingDaemon:
                 self._disarm()
                 disarmed = True
         if native_idle:
-            self.native_stop("idle")  # P1.M1.T4.S5: native routes through native finishing
+            self.native_stop(
+                "idle"
+            )  # P1.M1.T4.S5: native routes through native finishing
             return
         # abort() moved OUT of _lock (validation NEW-2; see _disarm docstring) + gated on
         # _text_in_flight (validation Issue 1; see _safe_abort). Auto-stop fires only after
@@ -3466,8 +3604,9 @@ class VoiceTypingDaemon:
         """
         return getattr(self, "_store", None)
 
-    def _resolve_vocab(self, vocab: object,
-                       vocabulary_profile: object) -> tuple[_VocabSession, list, str | None]:
+    def _resolve_vocab(
+        self, vocab: object, vocabulary_profile: object
+    ) -> tuple[_VocabSession, list, str | None]:
         """Resolve the arm's vocabulary BEFORE the load, OUTSIDE the lock; NEVER raises.
 
         Precedence (architecture contract 4): explicit `vocab` kwarg > adapter
@@ -3506,26 +3645,46 @@ class VoiceTypingDaemon:
                 # entries). A DANGLING SAVED selection is not explicit — it degrades like a
                 # broken store (arm proceeds, one codes-only warning, CRITICAL #2/#8).
                 return _VocabSession(), [], "vocab-unknown"
-            logger.warning("vocabulary: store unusable (%s); arming with vocabulary off", exc.code)
+            logger.warning(
+                "vocabulary: store unusable (%s); arming with vocabulary off", exc.code
+            )
             return _VocabSession(state="unavailable", reason=exc.code), [], None
         except OSError as exc:
-            logger.warning("vocabulary: store unreadable (%s); arming with vocabulary off",
-                           type(exc).__name__)
+            logger.warning(
+                "vocabulary: store unreadable (%s); arming with vocabulary off",
+                type(exc).__name__,
+            )
             return _VocabSession(state="unavailable", reason="io_error"), [], None
-        except Exception as exc:  # defensive: a misbehaving store — TYPE name only (no text)
-            logger.warning("vocabulary: store resolution raised (%s); arming with vocabulary off",
-                           type(exc).__name__)
+        except (
+            Exception
+        ) as exc:  # defensive: a misbehaving store — TYPE name only (no text)
+            logger.warning(
+                "vocabulary: store resolution raised (%s); arming with vocabulary off",
+                type(exc).__name__,
+            )
             return _VocabSession(state="unavailable", reason="unavailable"), [], None
-        return (_VocabSession(profile=eff.profile, state="ok",
-                              hints_total=len(eff.hints), rules=list(eff.rules)),
-                list(eff.hints), None)
+        return (
+            _VocabSession(
+                profile=eff.profile,
+                state="ok",
+                hints_total=len(eff.hints),
+                rules=list(eff.rules),
+            ),
+            list(eff.hints),
+            None,
+        )
 
-    def _start_fenced(self, seed: str | None, *, streaming: bool | None = None,
-                      timeout: float = _START_DEADLINE_S,
-                      reject_busy: bool = False,
-                      native_tok: int | None = None,
-                      vocab: str | None = None,
-                      vocabulary_profile: str | None = None) -> ArmOutcome:
+    def _start_fenced(
+        self,
+        seed: str | None,
+        *,
+        streaming: bool | None = None,
+        timeout: float = _START_DEADLINE_S,
+        reject_busy: bool = False,
+        native_tok: int | None = None,
+        vocab: str | None = None,
+        vocabulary_profile: str | None = None,
+    ) -> ArmOutcome:
         """Reserve → load → prime → atomic revalidate → arm (P1.M1.T2.S3; §4.8.1).
 
         P1.M1.T2.S5 (Mode A docs): with reject_busy=True (context-only starts) the reserve
@@ -3554,17 +3713,27 @@ class VoiceTypingDaemon:
         with self._lock:
             if native_tok is not None:
                 if not self._native_can_commit_locked(native_tok):
-                    return ArmOutcome(False, False, "superseded", None, None, self._arm_seq)
-            elif self._native_owner_live_locked():   # P1.M1.T3.S4: never supersede/join a native owner
+                    return ArmOutcome(
+                        False, False, "superseded", None, None, self._arm_seq
+                    )
+            elif (
+                self._native_owner_live_locked()
+            ):  # P1.M1.T3.S4: never supersede/join a native owner
                 # BUG-005 (P1.M2.T2.S1): carry WHY from THIS under-lock decision so
                 # _context_reply can emit the sibling native envelope without a racy
                 # owner re-read outside the lock (the owner can end in between).
-                return ArmOutcome(False, False, "busy", None, None, self._arm_seq, native_busy=True)
-            if reject_busy and (  # P1.M1.T2.S5: context starts REJECT instead of superseding
-                self._arming is not None  # an arm is in flight (a live reservation token)
-                or self._loading  # a recorder load is in flight
-                or self._listening.is_set()  # already armed (a live session)
-                or self._drain  # graceful drain in progress
+                return ArmOutcome(
+                    False, False, "busy", None, None, self._arm_seq, native_busy=True
+                )
+            if (
+                reject_busy
+                and (  # P1.M1.T2.S5: context starts REJECT instead of superseding
+                    self._arming
+                    is not None  # an arm is in flight (a live reservation token)
+                    or self._loading  # a recorder load is in flight
+                    or self._listening.is_set()  # already armed (a live session)
+                    or self._drain  # graceful drain in progress
+                )
             ):
                 # ATOMIC with the reservation (checked under _lock BEFORE the bump): no token is
                 # taken, no finally interaction — the in-flight arm / live session is unaffected.
@@ -3577,7 +3746,9 @@ class VoiceTypingDaemon:
             # --- P1.M4.T3.S2: vocabulary resolution BEFORE the load, OUTSIDE the lock, never
             # raises (CRITICAL #2/#3). An unknown/non-string explicit profile refuses the arm
             # here — no load, no prime; the reservation token is cleared by the finally block.
-            vocab_sess, vocab_hints, vocab_refusal = self._resolve_vocab(vocab, vocabulary_profile)
+            vocab_sess, vocab_hints, vocab_refusal = self._resolve_vocab(
+                vocab, vocabulary_profile
+            )
             if vocab_refusal is not None:
                 return self._abort_start(tok, None, vocab_refusal)
             # --- load OUTSIDE the lock (single-flight inside _load_host; it re-acquires the lock) ---
@@ -3602,7 +3773,9 @@ class VoiceTypingDaemon:
                     kw["hotwords"] = vocab_hints
                 try:
                     result = primer(seed if want_seed else None, **kw)
-                except Exception as exc:  # defensive: a misbehaving host — TYPE name only (no text)
+                except (
+                    Exception
+                ) as exc:  # defensive: a misbehaving host — TYPE name only (no text)
                     logger.warning(
                         "start: prime_prompt raised (%s) — treating as unconfirmed",
                         type(exc).__name__,
@@ -3613,29 +3786,45 @@ class VoiceTypingDaemon:
                 # getattr defaults keep that path working).
                 if "hotwords" in kw:
                     if result is None:
-                        vocab_sess.state, vocab_sess.reason = "unavailable", "unconfirmed"
+                        vocab_sess.state, vocab_sess.reason = (
+                            "unavailable",
+                            "unconfirmed",
+                        )
                     else:
                         hs = getattr(result, "hotwords_state", "unavailable")
-                        vocab_sess.applied = int(getattr(result, "hotwords_applied", 0) or 0)
-                        vocab_sess.omitted = int(getattr(result, "hotwords_omitted", 0) or 0)
-                        vocab_sess.state = ("ok" if hs == "applied"
-                                            else ("none" if hs == "none" else "unavailable"))
+                        vocab_sess.applied = int(
+                            getattr(result, "hotwords_applied", 0) or 0
+                        )
+                        vocab_sess.omitted = int(
+                            getattr(result, "hotwords_omitted", 0) or 0
+                        )
+                        vocab_sess.state = (
+                            "ok"
+                            if hs == "applied"
+                            else ("none" if hs == "none" else "unavailable")
+                        )
                         vocab_sess.reason = "" if vocab_sess.state == "ok" else str(hs)
                 state = getattr(result, "state", "unconfirmed")
                 if want_seed and state not in ("applied", "clear"):
                     # UNKNOWN prompt state and the user asked for a SEEDED session: fail closed —
                     # an unknown prompt is not a seeded session (no capture; host stays idle).
-                    return self._abort_start(tok, host, "seed-unconfirmed", installed=False)
+                    return self._abort_start(
+                        tok, host, "seed-unconfirmed", installed=False
+                    )
                 if need_clear and state != "clear":
                     # Unknown prompt in a resident child while the user asked for a PLAIN arm:
                     # isolate the host so the next arm cold-loads a prompt-None child (fail closed).
                     self._isolate_host("prompt-unconfirmed")
-                    return ArmOutcome(False, False, "prompt-unconfirmed", None, None, tok)
+                    return ArmOutcome(
+                        False, False, "prompt-unconfirmed", None, None, tok
+                    )
             elif want_hints:
                 # No confirmed prime channel (CRITICAL #7): vocabulary unavailable, arm proceeds.
                 vocab_sess.state, vocab_sess.reason = "unavailable", "no_primer"
             installed = bool(
-                want_seed and result is not None and getattr(result, "state", None) == "applied"
+                want_seed
+                and result is not None
+                and getattr(result, "state", None) == "applied"
             )
             # --- ATOMIC revalidate + commit UNDER the lock (last abortable step before capture) ---
             abort_reason = None
@@ -3657,8 +3846,10 @@ class VoiceTypingDaemon:
                     or self._host is not host
                     or not getattr(host, "is_alive", True)
                     or self._stop_seq != stop_seq0
-                    or (native_tok is not None
-                        and not self._native_can_commit_locked(native_tok))
+                    or (
+                        native_tok is not None
+                        and not self._native_can_commit_locked(native_tok)
+                    )
                 ):
                     abort_reason = "superseded" if stale else "aborted"
                 else:
@@ -3691,7 +3882,9 @@ class VoiceTypingDaemon:
                     return ArmOutcome(
                         True,
                         True,
-                        "seed-applied" if want_seed else ("seed-clear" if need_clear else "ok"),
+                        "seed-applied"
+                        if want_seed
+                        else ("seed-clear" if need_clear else "ok"),
                         True if want_seed else False,
                         getattr(result, "tokens", None) if want_seed else None,
                         tok,
@@ -3704,7 +3897,9 @@ class VoiceTypingDaemon:
                 if self._arming == tok:
                     self._arming = None
 
-    def _abort_start(self, tok: int, host, reason: str, *, installed: bool = False) -> ArmOutcome:
+    def _abort_start(
+        self, tok: int, host, reason: str, *, installed: bool = False
+    ) -> ArmOutcome:
         """Abort a fenced start; if a seed may be resident in the child (THIS arm installed one, or
         an earlier confirmed one is still active), CONFIRM its cleanup (prime(None) → clear) or
         ISOLATE the host — never leave a seed for the next arm (P1.M1.T2.S3 §4.2). Called OUTSIDE
@@ -3713,14 +3908,23 @@ class VoiceTypingDaemon:
         _load_host; its _load_error stands), seed-unconfirmed (no capture; host stays idle-resident;
         _load_error carries the sanitized reason for _arm_response's ok:false), aborted/superseded
         (commit lost a race; cleanup only when a seed may reside)."""
-        if reason in ("aborted", "superseded") and host is not None and (installed or self._seed_active):
+        if (
+            reason in ("aborted", "superseded")
+            and host is not None
+            and (installed or self._seed_active)
+        ):
             primer = getattr(host, "prime_prompt", None)
             cleared = False
             if callable(primer):
                 try:
-                    cleared = getattr(primer(None, timeout=_PRIME_BUDGET_S), "state", None) == "clear"
+                    cleared = (
+                        getattr(primer(None, timeout=_PRIME_BUDGET_S), "state", None)
+                        == "clear"
+                    )
                 except Exception as exc:
-                    logger.warning("start: abort cleanup prime raised (%s)", type(exc).__name__)
+                    logger.warning(
+                        "start: abort cleanup prime raised (%s)", type(exc).__name__
+                    )
             if cleared:
                 with self._lock:
                     self._seed_active = False
@@ -3749,7 +3953,9 @@ class VoiceTypingDaemon:
             try:
                 host.stop(timeout=5.0)
             except Exception:
-                logger.exception("start: isolating an unconfirmable host failed (ignored)")
+                logger.exception(
+                    "start: isolating an unconfirmable host failed (ignored)"
+                )
 
     # --- P1.M1.T3.S4: native owner reservation + startup fence (§4.8.1 B) ---
 
@@ -3760,7 +3966,12 @@ class VoiceTypingDaemon:
 
     def _native_blockers_locked(self) -> bool:
         """§4.8.1 B 'any other arm is loading, listening, or draining' — T2.S5's four flags, verbatim."""
-        return (self._arming is not None or self._loading or self._listening.is_set() or self._drain)
+        return (
+            self._arming is not None
+            or self._loading
+            or self._listening.is_set()
+            or self._drain
+        )
 
     # --- P1.M1.T4.S4: the native acceptance route (§4.8.1 B) ---------------------
 
@@ -3797,8 +4008,9 @@ class VoiceTypingDaemon:
         self._native_partial_slot = native.partial
         # CRITICAL #13: the queue's ACK deadlines run on the INJECTED clock (FakeClock in
         # tests) — the same clock the settle watchdog and the session tick read.
-        self._native_queue = OfferQueue(native.owner.id, self._native_recovery,
-                                        clock=self._native_clock)
+        self._native_queue = OfferQueue(
+            native.owner.id, self._native_recovery, clock=self._native_clock
+        )
         self._native_rejects = {}  # fresh per-session verdict counts (codes only)
         self._native_offer_evt.clear()
         self._publish_native_status_locked()  # P1.M1.T4.S6: "listening"
@@ -3849,10 +4061,15 @@ class VoiceTypingDaemon:
             return "missing"
         if (ev.host_generation, ev.arm_seq) != self._native_fence:
             return "fence"
-        if self._native_drain_boundary is not None:  # P1.M1.T4.S5: DRAINING — lock-free sentinel
+        if (
+            self._native_drain_boundary is not None
+        ):  # P1.M1.T4.S5: DRAINING — lock-free sentinel
             b = self._native_drain_boundary
             if b.utterance_id is None or (
-                ev.host_generation, ev.arm_seq, ev.session_gen, ev.utterance_id
+                ev.host_generation,
+                ev.arm_seq,
+                ev.session_gen,
+                ev.utterance_id,
             ) != tuple(b):
                 return "drain"  # only the utterance in flight at stop/loss may land
         return "ok"
@@ -3906,9 +4123,16 @@ class VoiceTypingDaemon:
         if not cleaned:  # rejected: blocklist hallucination / below min_chars
             self._native_reject_final("filtered")
             return
-        self._handoff_context_prompt(cleaned)  # T2.S4 acceptance point (seed → rolling, once)
+        cleaned = self._apply_vocabulary(
+            cleaned
+        )  # P1.M4.T4.S2 contract 5 — the offer, native recovery and rolling context share ONE corrected final
+        self._handoff_context_prompt(
+            cleaned
+        )  # T2.S4 acceptance point (seed → rolling, once)
         self._refresh_context_prompt()  # native source branch (below) — accepted finals only
-        with self._lock:  # pure in-memory; NO I/O under the lock (CRITICAL: the OfferQueue
+        with (
+            self._lock
+        ):  # pure in-memory; NO I/O under the lock (CRITICAL: the OfferQueue
             # is not thread-safe by design — EVERY mutation happens under _lock, and the
             # reader thread must never hold it across anything but this enqueue)
             q = self._native_queue
@@ -3918,14 +4142,20 @@ class VoiceTypingDaemon:
                 pending = 0
             else:
                 ended = False
-                outcome = q.enqueue(cleaned)  # retain-before-offer (T4.S2: overflow/invalid
+                outcome = q.enqueue(
+                    cleaned
+                )  # retain-before-offer (T4.S2: overflow/invalid
                 # text REVOKES sticky but the final is STILL retained — recovery-only)
                 pending = q.pending_count
         if ended:
             self._native_reject_final("ended")
             return
-        self._final_pending = False  # the in-flight utterance is finalized; a pending drain can finish
-        self._utterance_finalized = True  # validation Issue 2: this text() invocation is done
+        self._final_pending = (
+            False  # the in-flight utterance is finalized; a pending drain can finish
+        )
+        self._utterance_finalized = (
+            True  # validation Issue 2: this text() invocation is done
+        )
         if outcome is EnqueueOutcome.QUEUED:
             self._native_offer_evt.set()  # WAKEUP for the T4.S7 pump (REVOKED = recovery-only)
         logger.info(
@@ -3939,7 +4169,9 @@ class VoiceTypingDaemon:
         recovery store."""
         return session_id in self._native_ids
 
-    def reserve_native(self, conn, session_id: str, *, on_end=None) -> NativeReserveResult:
+    def reserve_native(
+        self, conn, session_id: str, *, on_end=None
+    ) -> NativeReserveResult:
         """INTERNAL (T4.S7 wires `editor-start` to it). ATOMIC check-and-reserve under _lock, in this
         order: shutdown → busy; id active/retained → duplicate_id; native owner live → busy; any
         generic arm loading/listening/draining → busy. On acceptance mints the owner token, installs the
@@ -3965,9 +4197,13 @@ class VoiceTypingDaemon:
             self._publish_native_status_locked()  # P1.M1.T4.S6: "starting"
         # outside the lock: arm the watchdog; a fire is re-checked against the clock under the lock
         self._native_timer = self._native_timers.arm(
-            owner.deadline, lambda tok=owner.token: self._native_start_expired(tok))
-        logger.info("voice-typing native: reserved owner token=%d stage=starting cap=%.0fs",
-                    owner.token, START_CAP_S)
+            owner.deadline, lambda tok=owner.token: self._native_start_expired(tok)
+        )
+        logger.info(
+            "voice-typing native: reserved owner token=%d stage=starting cap=%.0fs",
+            owner.token,
+            START_CAP_S,
+        )
         return NativeReserveResult(True, owner, None)
 
     def _native_start_expired(self, token: int) -> None:
@@ -3975,15 +4211,24 @@ class VoiceTypingDaemon:
         STARTING owner AND the injected clock says the cap has passed (a late/early fire is ignored)."""
         with self._lock:
             r = self._native
-            if (r is None or r.owner.token != token or r.stage is not Stage.STARTING
-                    or self._native_clock() < r.owner.deadline):
+            if (
+                r is None
+                or r.owner.token != token
+                or r.stage is not Stage.STARTING
+                or self._native_clock() < r.owner.deadline
+            ):
                 return
             self._end_native_locked("timeout", "start-cap")
         self._flush_native_end()
 
-    def begin_native_start(self, token: int, *, seed: str | None = None,
-                           streaming: bool | None = None,
-                           on_committed: "Callable[[ArmOutcome], None] | None" = None) -> bool:
+    def begin_native_start(
+        self,
+        token: int,
+        *,
+        seed: str | None = None,
+        streaming: bool | None = None,
+        on_committed: "Callable[[ArmOutcome], None] | None" = None,
+    ) -> bool:
         """INTERNAL (T4.S7): spawn the session's lifecycle thread for a reserved token. False if the
         token is no longer the current STARTING owner inside its cap (tombstoned/replaced/expired — an
         expired one is ended here as 'timeout') or a worker already exists. Idempotent per token.
@@ -3992,14 +4237,23 @@ class VoiceTypingDaemon:
         owner pump sends `listening` from the committed outcome with zero tick delay (CRITICAL #4:
         before any final can exist — capture opens only after LISTENING). Never the seed text."""
         with self._lock:
-            if not self._native_can_commit_locked(token) or self._native_worker is not None:
+            if (
+                not self._native_can_commit_locked(token)
+                or self._native_worker is not None
+            ):
                 spawn = False
             else:
                 self._native_worker = threading.Thread(
-                    target=self._native_start_worker, args=(token,),
-                    kwargs={"seed": seed, "streaming": streaming,
-                            "on_committed": on_committed},
-                    name=f"native-start-{token}", daemon=True)
+                    target=self._native_start_worker,
+                    args=(token,),
+                    kwargs={
+                        "seed": seed,
+                        "streaming": streaming,
+                        "on_committed": on_committed,
+                    },
+                    name=f"native-start-{token}",
+                    daemon=True,
+                )
                 spawn = True
         self._flush_native_end()
         if not spawn:
@@ -4021,8 +4275,9 @@ class VoiceTypingDaemon:
             return False
         return True
 
-    def _end_native_locked(self, reason: str, cause: str | None,
-                           *, now: float | None = None) -> EndRecord | None:
+    def _end_native_locked(
+        self, reason: str, cause: str | None, *, now: float | None = None
+    ) -> EndRecord | None:
         """THE terminal action (P1.M1.T4.S5): transition the live reservation to ENDED under
         _lock — every native end cause (stop/loss/cancel/drain/settle/shutdown/host death)
         funnels HERE and nowhere else. Stashes NativeEndFacts BEFORE T4.S4's hook drops the
@@ -4035,7 +4290,9 @@ class VoiceTypingDaemon:
         r = self._native
         if r is None or not r.live:
             return None
-        rec = r.terminate(reason, cause, now=self._native_clock() if now is None else now)
+        rec = r.terminate(
+            reason, cause, now=self._native_clock() if now is None else now
+        )
         # P1.M1.T4.S5: stash the transcript-free facts BEFORE T4.S4's hook drops the queue,
         # and retire the ACK-settlement watchdog + the DRAINING reader sentinel.
         q = self._native_queue
@@ -4066,12 +4323,18 @@ class VoiceTypingDaemon:
         if handle is not None:
             self._native_timers.cancel(handle)
         r.end_evt.set()
-        logger.info("voice-typing native: ended owner token=%d from=%s reason=%s cause=%s",
-                    r.owner.token, rec.stage.value, rec.reason, rec.cause)
+        logger.info(
+            "voice-typing native: ended owner token=%d from=%s reason=%s cause=%s",
+            r.owner.token,
+            rec.stage.value,
+            rec.reason,
+            rec.cause,
+        )
         return rec
 
-    def _native_finish_locked(self, rec: EndRecord,
-                              facts: NativeEndFacts) -> NativeEndState:
+    def _native_finish_locked(
+        self, rec: EndRecord, facts: NativeEndFacts
+    ) -> NativeEndState:
         """P1.M1.T4.S6 — finalise the recovery store + publish the end state (caller holds
         _lock; called ONCE from the terminal action). Leaf-store calls only in this hold:
         NativeRecovery.end_session/recover keep their own lock, touch no callbacks and never
@@ -4082,15 +4345,19 @@ class VoiceTypingDaemon:
         NativeEndState, remembers it for native_last_end()/status, publishes the `native`
         status block."""
         sid = rec.owner.id
-        self._native_recovery.end_session(sid, rec.reason)  # T4.S1: retains ONLY unconfirmed
-        snapshot = self._native_recovery.recover(sid)       # None ⇒ nothing to recover
+        self._native_recovery.end_session(
+            sid, rec.reason
+        )  # T4.S1: retains ONLY unconfirmed
+        snapshot = self._native_recovery.recover(sid)  # None ⇒ nothing to recover
         recoverable, hint = native_end_hint(rec.reason, snapshot)
         state = NativeEndState(
             session_id=sid,
             reason=rec.reason,
             cause=rec.cause,
             recoverable=recoverable,
-            possibly_applied=bool(snapshot.possibly_applied) if snapshot is not None else False,
+            possibly_applied=bool(snapshot.possibly_applied)
+            if snapshot is not None
+            else False,
             hint=hint,
         )
         self._native_last_end = state
@@ -4151,7 +4418,9 @@ class VoiceTypingDaemon:
         #    never write _seed_active / _seed_handoff_pending from here).
         self._clear_context_prompt()
         # 2) the PRD §4.8.1 C diagnostic — codes/ids only, never text.
-        line = ("voice-typing native: ended id=%s reason=%s cause=%s recoverable=%s hint=%s")
+        line = (
+            "voice-typing native: ended id=%s reason=%s cause=%s recoverable=%s hint=%s"
+        )
         args = (
             rec.owner.id,
             rec.reason,
@@ -4172,14 +4441,20 @@ class VoiceTypingDaemon:
         if cb is not None:
             try:
                 cb(rec)
-            except Exception as exc:  # defensive: a misbehaving listener — TYPE name only
+            except (
+                Exception
+            ) as exc:  # defensive: a misbehaving listener — TYPE name only
                 logger.warning("native end callback raised (%s)", type(exc).__name__)
         tcb = self._native_teardown_cb
         if tcb is not None and state is not None:
             try:
                 tcb(state)
-            except Exception as exc:  # defensive: a misbehaving listener — TYPE name only
-                logger.warning("native teardown callback raised (%s)", type(exc).__name__)
+            except (
+                Exception
+            ) as exc:  # defensive: a misbehaving listener — TYPE name only
+                logger.warning(
+                    "native teardown callback raised (%s)", type(exc).__name__
+                )
 
     def set_native_teardown(self, cb: Callable[[NativeEndState], None] | None) -> None:
         """Register the ONE daemon-level per-end teardown hook (P1.M1.T4.S7 wires the owner
@@ -4238,8 +4513,9 @@ class VoiceTypingDaemon:
         stays recoverable until exit."""
         self._native_recovery.clear()
 
-    def terminate_native(self, reason: str, *, cause: str | None = None,
-                         token: int | None = None) -> EndRecord | None:
+    def terminate_native(
+        self, reason: str, *, cause: str | None = None, token: int | None = None
+    ) -> EndRecord | None:
         """INTERNAL hook (T4.S5/S6/S7): end the live reservation with an §4.8.1 B reason; `token`
         restricts the call to that owner (None = any). Must be called WITHOUT _lock held. Delivers
         on_end — plus the S6 cleanup (seed clear, diagnostic log, desktop warning) and the T4.S7
@@ -4267,7 +4543,9 @@ class VoiceTypingDaemon:
             if self._listening.is_set():
                 self._disarm()  # VT-001: mic off in the SAME hold (its native tail is now a no-op)
         self._flush_native_end()
-        host = self._host  # off-lock: discard any in-flight utterance's audio + unblock text()
+        host = (
+            self._host
+        )  # off-lock: discard any in-flight utterance's audio + unblock text()
         if host is not None and self._text_in_flight.is_set():
             try:
                 host.cancel()
@@ -4291,7 +4569,10 @@ class VoiceTypingDaemon:
         'stop-during-start'), delivered off-lock; the worker's late commit finds a tombstoned token.
         False when there is nothing to stop (capture never opens from a stopped start)."""
         with self._lock:
-            if not (self._native_owner_live_locked() and self._native.stage is Stage.STARTING):
+            if not (
+                self._native_owner_live_locked()
+                and self._native.stage is Stage.STARTING
+            ):
                 return False
             self._end_native_locked("stopped", "stop-during-start")
         self._flush_native_end()
@@ -4303,8 +4584,9 @@ class VoiceTypingDaemon:
     # abort/cancel under _lock, no settlement thread; the terminal action is idempotent
     # when stop / loss / exit / EOF race (first reason wins).
 
-    def native_stop(self, reason: str = "stopped",
-                    *, token: int | None = None) -> EndRecord | None:
+    def native_stop(
+        self, reason: str = "stopped", *, token: int | None = None
+    ) -> EndRecord | None:
         """THE graceful funnel (§4.8.1 B): owner `stop` / `voicectl stop` / idle auto-stop.
 
         Behaviour:
@@ -4338,7 +4620,11 @@ class VoiceTypingDaemon:
         rec = None
         with self._lock:
             r = self._native
-            if r is None or not r.live or (token is not None and r.owner.token != token):
+            if (
+                r is None
+                or not r.live
+                or (token is not None and r.owner.token != token)
+            ):
                 return None
             if r.stage is Stage.STARTING:
                 rec = self._end_native_locked(reason, "stop-during-start")
@@ -4348,15 +4634,29 @@ class VoiceTypingDaemon:
                 self._publish_native_status_locked()  # P1.M1.T4.S6: "draining"
                 self._native_offer_evt.set()  # wake the pump: `finishing` before any offer
                 host = self._host
-                b = getattr(host, "capture_boundary", None) if host is not None else None
-                self._native_drain_boundary = b  # reader sentinel + THE utterance that may land
-                if self._text_in_flight.is_set() and b is not None and b.utterance_id is not None:
-                    timer_due = self._begin_drain_locked()  # bounded ASR drain; Timer off-lock
+                b = (
+                    getattr(host, "capture_boundary", None)
+                    if host is not None
+                    else None
+                )
+                self._native_drain_boundary = (
+                    b  # reader sentinel + THE utterance that may land
+                )
+                if (
+                    self._text_in_flight.is_set()
+                    and b is not None
+                    and b.utterance_id is not None
+                ):
+                    timer_due = (
+                        self._begin_drain_locked()
+                    )  # bounded ASR drain; Timer off-lock
                 else:
                     self._disarm()  # nothing in flight: mic off NOW; its tail ends/settles
                     abort = True
                     rec = r.end  # the terminal action ran in the _disarm tail
-                    flush = True  # deliver off-lock HERE (the parked worker's claim no-ops)
+                    flush = (
+                        True  # deliver off-lock HERE (the parked worker's claim no-ops)
+                    )
             else:
                 return None  # DRAINING: already winding down — first reason wins
         if timer_due:
@@ -4392,9 +4692,15 @@ class VoiceTypingDaemon:
         self._native_settle_deadline = now + NATIVE_SETTLE_TIMEOUT_S
         tok = r.owner.token
         self._native_settle_timer = self._native_timers.arm(
-            self._native_settle_deadline, lambda tok=tok: self.native_settle_kick(token=tok))
-        logger.info("voice-typing native: settling offers token=%d budget=%.0fs pending=%d",
-                    tok, NATIVE_SETTLE_TIMEOUT_S, q.pending_count)
+            self._native_settle_deadline,
+            lambda tok=tok: self.native_settle_kick(token=tok),
+        )
+        logger.info(
+            "voice-typing native: settling offers token=%d budget=%.0fs pending=%d",
+            tok,
+            NATIVE_SETTLE_TIMEOUT_S,
+            q.pending_count,
+        )
 
     def _native_settle_step_locked(self, now: float) -> EndRecord | None:
         """One settlement decision (caller holds _lock). Ends the session iff delivery is
@@ -4402,7 +4708,11 @@ class VoiceTypingDaemon:
         budget is spent with work unsettled ('timeout' / 'settle-timeout' — the queue is
         revoked and the text stays recoverable). None = still settling."""
         r = self._native
-        if r is None or r.stage is not Stage.DRAINING or self._native_settle_deadline is None:
+        if (
+            r is None
+            or r.stage is not Stage.DRAINING
+            or self._native_settle_deadline is None
+        ):
             return None
         q = self._native_queue
         if q is not None and q.revoked:
@@ -4446,7 +4756,11 @@ class VoiceTypingDaemon:
         rec = None
         with self._lock:
             r = self._native
-            if r is None or not r.live or (token is not None and r.owner.token != token):
+            if (
+                r is None
+                or not r.live
+                or (token is not None and r.owner.token != token)
+            ):
                 return None
             q = self._native_queue
             if q is not None:
@@ -4464,8 +4778,9 @@ class VoiceTypingDaemon:
                 logger.exception("host.cancel() raised (best-effort; ignored)")
         return rec
 
-    def native_lost(self, reason: str, cause: str | None = None,
-                    *, token: int | None = None) -> EndRecord | None:
+    def native_lost(
+        self, reason: str, cause: str | None = None, *, token: int | None = None
+    ) -> EndRecord | None:
         """§4.8.1 B: loss/disconnect — revoke delivery FIRST, then drain for recovery only.
 
         Loss lifecycle (BUG-002 / P1.M1.T2.S2 — the bounded recovery-only loss vs the
@@ -4496,11 +4811,17 @@ class VoiceTypingDaemon:
         rec = None
         with self._lock:
             r = self._native
-            if r is None or not r.live or (token is not None and r.owner.token != token):
+            if (
+                r is None
+                or not r.live
+                or (token is not None and r.owner.token != token)
+            ):
                 return None
             q = self._native_queue
             if q is not None:
-                q.revoke(reason)  # revoke delivery FIRST (sticky: a duplicate is a no-op)
+                q.revoke(
+                    reason
+                )  # revoke delivery FIRST (sticky: a duplicate is a no-op)
                 q.clear_pending()
             if r.stage is Stage.STARTING:
                 rec = self._end_native_locked(reason, cause)
@@ -4513,25 +4834,43 @@ class VoiceTypingDaemon:
                 # drain completes and _native_mic_closed_locked ends once with the queue's
                 # (sticky-first) revocation reason. Duplicate lost/EOF lands here inertly.
                 host = self._host
-                b = getattr(host, "capture_boundary", None) if host is not None else None
+                b = (
+                    getattr(host, "capture_boundary", None)
+                    if host is not None
+                    else None
+                )
                 if b is not None and b.utterance_id is not None:
                     self._native_drain_boundary = b
             elif r.stage is Stage.DRAINING:
-                rec = self._end_native_locked(reason, cause)  # ACK-only settlement: nothing to drain
+                rec = self._end_native_locked(
+                    reason, cause
+                )  # ACK-only settlement: nothing to drain
                 flush = True
             else:
-                r.begin_drain(reason)  # LISTENING: recovery-only drain of the in-flight utterance
+                r.begin_drain(
+                    reason
+                )  # LISTENING: recovery-only drain of the in-flight utterance
                 self._publish_native_status_locked()  # P1.M1.T4.S6: "draining"
                 host = self._host
-                b = getattr(host, "capture_boundary", None) if host is not None else None
+                b = (
+                    getattr(host, "capture_boundary", None)
+                    if host is not None
+                    else None
+                )
                 self._native_drain_boundary = b
-                if self._text_in_flight.is_set() and b is not None and b.utterance_id is not None:
+                if (
+                    self._text_in_flight.is_set()
+                    and b is not None
+                    and b.utterance_id is not None
+                ):
                     timer_due = self._begin_drain_locked()
                 else:
                     self._disarm()
                     abort = True
                     rec = r.end  # the terminal action ran in the _disarm tail
-                    flush = True  # deliver off-lock HERE (the parked worker's claim no-ops)
+                    flush = (
+                        True  # deliver off-lock HERE (the parked worker's claim no-ops)
+                    )
         if timer_due:
             self._arm_drain_watchdog()
         if flush:
@@ -4540,8 +4879,14 @@ class VoiceTypingDaemon:
             self._safe_abort()
         return rec
 
-    def _native_start_worker(self, token: int, *, seed: str | None, streaming: bool | None,
-                             on_committed: "Callable[[ArmOutcome], None] | None" = None) -> None:
+    def _native_start_worker(
+        self,
+        token: int,
+        *,
+        seed: str | None,
+        streaming: bool | None,
+        on_committed: "Callable[[ArmOutcome], None] | None" = None,
+    ) -> None:
         """The native session's lifecycle thread. (1) runs the fenced start carrying its owner token
         (heavy waits inside _start_fenced run OUTSIDE _lock; stop/status stay responsive); (2) on
         failure ends the reservation with the mapped reason; (3) on success parks on its reservation's
@@ -4552,30 +4897,45 @@ class VoiceTypingDaemon:
             r = self._native
             if r is None or r.owner.token != token:
                 return
-        out = self._start_fenced(seed, streaming=streaming,
-                                 timeout=max(0.0, remaining(r.owner.deadline, self._native_clock())),
-                                 reject_busy=True, native_tok=token,
-                                 vocabulary_profile=None)  # P1.M4.T3.S2: adapter profiles arrive in T5
+        out = self._start_fenced(
+            seed,
+            streaming=streaming,
+            timeout=max(0.0, remaining(r.owner.deadline, self._native_clock())),
+            reject_busy=True,
+            native_tok=token,
+            vocabulary_profile=None,
+        )  # P1.M4.T3.S2: adapter profiles arrive in T5
         with self._lock:
             mine = self._native is r and r.live
             if not out.ok and mine:
                 reason = _NATIVE_START_FAILURE.get(out.reason)
-                if reason is not None:          # superseded/aborted/busy/start-timeout → someone ended us already
+                if (
+                    reason is not None
+                ):  # superseded/aborted/busy/start-timeout → someone ended us already
                     self._end_native_locked(reason, None)
             committed = out.ok and self._native is r and r.stage is Stage.LISTENING
         self._flush_native_end()
         if not committed:
             return
-        if on_committed is not None:  # T4.S7: `listening` NOW, off-lock, before the park
+        if (
+            on_committed is not None
+        ):  # T4.S7: `listening` NOW, off-lock, before the park
             try:
                 on_committed(out)
-            except Exception as exc:  # defensive: a misbehaving listener — TYPE name only
+            except (
+                Exception
+            ) as exc:  # defensive: a misbehaving listener — TYPE name only
                 logger.warning("native on_committed raised (%s)", type(exc).__name__)
-        r.end_evt.wait()                         # woken by _end_native_locked (per-reservation Event)
+        r.end_evt.wait()  # woken by _end_native_locked (per-reservation Event)
         self._flush_native_end()
 
-    def start_with_seed(self, seed: str | None, *, streaming: bool | None = None,
-                        timeout: float = _START_DEADLINE_S) -> ArmOutcome:
+    def start_with_seed(
+        self,
+        seed: str | None,
+        *,
+        streaming: bool | None = None,
+        timeout: float = _START_DEADLINE_S,
+    ) -> ArmOutcome:
         """Fenced start with a §4.8.1 initial-prompt seed (P1.M1.T2.S3). Returns a sanitized
         ArmOutcome; the mic opens only on a CONFIRMED applied seed (or a known-clear when seed is
         None). Callers (S5 focus-based starts, T3.S4 native owner) surface context_seeded/reason
@@ -4610,13 +4970,23 @@ class VoiceTypingDaemon:
             elif not self._cfg.asr.context_prompt:
                 seed, unseeded_reason = None, "disabled"
             out = self._start_fenced(
-                seed, streaming=streaming, timeout=timeout, reject_busy=True, vocab=vocab
+                seed,
+                streaming=streaming,
+                timeout=timeout,
+                reject_busy=True,
+                vocab=vocab,
             )
             return self._context_reply(out, unseeded_reason=unseeded_reason)
         except Exception:
-            logger.exception("start-context failed (not armed)")  # no request data in the message
-            return {"ok": False, "listening": False, "context_seeded": False,
-                    "error": "start-context failed: internal error"}
+            logger.exception(
+                "start-context failed (not armed)"
+            )  # no request data in the message
+            return {
+                "ok": False,
+                "listening": False,
+                "context_seeded": False,
+                "error": "start-context failed: internal error",
+            }
 
     def _context_reply(self, out: ArmOutcome, *, unseeded_reason: str | None) -> dict:
         """Sanitized reply for start-context. Fixed error text per ArmOutcome.reason; no request data."""
@@ -4626,9 +4996,13 @@ class VoiceTypingDaemon:
                 # envelope (== start/toggle) plus the start-context contract field, so a
                 # caller branching on `busy` sees "an editor session owns the mic". The
                 # discriminator was decided under _lock in _start_fenced (no re-read).
-                return {"ok": False, "listening": False, "busy": True,
-                        "context_seeded": False,
-                        "error": "busy: a native editor session owns the mic"}
+                return {
+                    "ok": False,
+                    "listening": False,
+                    "busy": True,
+                    "context_seeded": False,
+                    "error": "busy: a native editor session owns the mic",
+                }
             errors = {
                 "busy": "start-context rejected: busy (arming, listening or draining)",
                 "seed-unconfirmed": "start-context failed: context seed unconfirmed (not armed)",
@@ -4642,7 +5016,12 @@ class VoiceTypingDaemon:
                 "vocab-unknown": "start-context rejected: unknown vocabulary profile",
             }
             error = errors.get(out.reason, f"start-context failed: {out.reason}")
-            return {"ok": False, "listening": False, "context_seeded": False, "error": error}
+            return {
+                "ok": False,
+                "listening": False,
+                "context_seeded": False,
+                "error": error,
+            }
         confirmed = out.context_seeded is True and callable(
             getattr(self._host, "prime_prompt", None)
         )
@@ -4651,11 +5030,16 @@ class VoiceTypingDaemon:
             if out.tokens is not None:
                 reply["context_tokens"] = out.tokens  # opaque count, never text
             return {**reply, **self.status_snapshot()}
-        return {"ok": True, "context_seeded": False,
-                "context_reason": unseeded_reason or "unavailable", **self.status_snapshot()}
+        return {
+            "ok": True,
+            "context_seeded": False,
+            "context_reason": unseeded_reason or "unavailable",
+            **self.status_snapshot(),
+        }
 
-    def start(self, streaming: bool | None = None, *,
-              vocab: str | None = None) -> "ArmOutcome | None":
+    def start(
+        self, streaming: bool | None = None, *, vocab: str | None = None
+    ) -> "ArmOutcome | None":
         """Arm the mic (lazy-loading the recorder-host child on the first arm) — via the fenced
         start seam (P1.M1.T2.S3).
 
@@ -4686,8 +5070,9 @@ class VoiceTypingDaemon:
             return
         self._request_stop()
 
-    def toggle(self, streaming: bool | None = None, *,
-               vocab: str | None = None) -> "ArmOutcome | None":
+    def toggle(
+        self, streaming: bool | None = None, *, vocab: str | None = None
+    ) -> "ArmOutcome | None":
         """Single-path toggle (Rev 2 §4.2quater): disarm iff listening, arm otherwise.
         `streaming` only matters on the arm side (None = config default; see _arm).
 
@@ -4725,9 +5110,13 @@ class VoiceTypingDaemon:
             return
         return self._start_probed(streaming=streaming, vocab=vocab)
 
-    def _start_probed(self, *, streaming: bool | None = None,
-                      vocab: str | None = None,
-                      vocabulary_profile: str | None = None) -> "ArmOutcome | None":
+    def _start_probed(
+        self,
+        *,
+        streaming: bool | None = None,
+        vocab: str | None = None,
+        vocabulary_profile: str | None = None,
+    ) -> "ArmOutcome | None":
         """Plain start/toggle with the (opt-in) focus seed probe. With backend "auto" AND
         output.tmux_pane_seed=true (P1.M1.T1.S2), the focused tmux pane's text up to the caret
         seeds the FIRST decode — best-effort: a probe that is absent, fails, or returns "" arms
@@ -4929,7 +5318,9 @@ class VoiceTypingDaemon:
             return {"ok": False, "error": "no completed session yet"}
         logger.info(
             "session recovery: session served copy=%d chars=%d truncated=%d",
-            int(bool(copy)), len(snap.get("text", "")), int(bool(snap.get("truncated"))),
+            int(bool(copy)),
+            len(snap.get("text", "")),
+            int(bool(snap.get("truncated"))),
         )
         return {"ok": True, "session": snap}
 
@@ -4969,7 +5360,9 @@ class VoiceTypingDaemon:
         return {
             "listening": self.is_listening(),
             "mode": "lite",  # Rev 2 constant (§4.6 schema stable)
-            "output_mode": "stream" if self._streaming_now() else "block",  # this session
+            "output_mode": "stream"
+            if self._streaming_now()
+            else "block",  # this session
             "phase": snap.get(
                 "phase", "unloaded"
             ),  # P1.M2.T2.S1: lifecycle phase (§4.2bis)
@@ -5024,29 +5417,49 @@ class VoiceTypingDaemon:
             return {"vocabulary_profile": v.profile, "vocabulary_hints": hints}
         store = self._vocabulary_store()
         if store is None:
-            return {"vocabulary_profile": "",
-                    "vocabulary_hints": {"state": "none", "applied": 0, "omitted": 0}}
+            return {
+                "vocabulary_profile": "",
+                "vocabulary_hints": {"state": "none", "applied": 0, "omitted": 0},
+            }
         saved = ""
         try:
             saved = store.selection()
             if saved == "off":
-                return {"vocabulary_profile": "off",
-                        "vocabulary_hints": {"state": "off", "applied": 0, "omitted": 0}}
+                return {
+                    "vocabulary_profile": "off",
+                    "vocabulary_hints": {"state": "off", "applied": 0, "omitted": 0},
+                }
             eff = store.effective(saved)
         except VocabularyError as exc:
             # Dangling saved name / broken store: report the raw selection + the CODE (CRITICAL #8).
-            return {"vocabulary_profile": saved,
-                    "vocabulary_hints": {"state": "unavailable", "applied": 0, "omitted": 0,
-                                         "reason": exc.code}}
+            return {
+                "vocabulary_profile": saved,
+                "vocabulary_hints": {
+                    "state": "unavailable",
+                    "applied": 0,
+                    "omitted": 0,
+                    "reason": exc.code,
+                },
+            }
         except OSError:
-            return {"vocabulary_profile": saved,
-                    "vocabulary_hints": {"state": "unavailable", "applied": 0, "omitted": 0,
-                                         "reason": "io_error"}}
+            return {
+                "vocabulary_profile": saved,
+                "vocabulary_hints": {
+                    "state": "unavailable",
+                    "applied": 0,
+                    "omitted": 0,
+                    "reason": "io_error",
+                },
+            }
         except Exception:  # defensive: status NEVER raises (socket thread)
-            return {"vocabulary_profile": "",
-                    "vocabulary_hints": {"state": "none", "applied": 0, "omitted": 0}}
-        return {"vocabulary_profile": eff.profile,
-                "vocabulary_hints": {"state": "ok", "applied": 0, "omitted": 0}}
+            return {
+                "vocabulary_profile": "",
+                "vocabulary_hints": {"state": "none", "applied": 0, "omitted": 0},
+            }
+        return {
+            "vocabulary_profile": eff.profile,
+            "vocabulary_hints": {"state": "ok", "applied": 0, "omitted": 0},
+        }
 
     def _resolved_device(self) -> dict[str, str]:
         """Resolved {device,compute_type,model}, cached.
@@ -5255,7 +5668,9 @@ class VoiceTypingDaemon:
 # empirical proof.
 
 
-_CONTEXT_MAX_BYTES: int = 4096  # §4.8.1 A: newest <= 4 KiB of pre-caret text (code-point boundary)
+_CONTEXT_MAX_BYTES: int = (
+    4096  # §4.8.1 A: newest <= 4 KiB of pre-caret text (code-point boundary)
+)
 
 
 def _normalize_context(text: object) -> str:
@@ -5269,7 +5684,9 @@ def _normalize_context(text: object) -> str:
     if len(raw) > _CONTEXT_MAX_BYTES:
         raw = raw[-_CONTEXT_MAX_BYTES:]
         i = 0
-        while i < 3 and i < len(raw) and 0x80 <= raw[i] <= 0xBF:  # drop a cut continuation byte
+        while (
+            i < 3 and i < len(raw) and 0x80 <= raw[i] <= 0xBF
+        ):  # drop a cut continuation byte
             i += 1
         raw = raw[i:]
     return raw.decode("utf-8", errors="replace").strip()
@@ -5291,8 +5708,16 @@ def _cmd_streaming(cmd: object) -> "bool | None":
 # The six socket arm commands + the 'toggle-lite' migration alias + start-context (the
 # --context-stdin wire route, whose refusal reply adds "context_seeded": False).
 _VOCAB_ARM_CMDS: frozenset[str] = frozenset(
-    ("toggle", "toggle-lite", "toggle-stream", "toggle-block",
-     "start", "start-stream", "start-block", "start-context")
+    (
+        "toggle",
+        "toggle-lite",
+        "toggle-stream",
+        "toggle-block",
+        "start",
+        "start-stream",
+        "start-block",
+        "start-context",
+    )
 )
 
 
@@ -5468,7 +5893,9 @@ class ControlServer:
                 pass
         if thread is not None:
             thread.join(timeout=2.0)
-        self._retire_sessions(3.0)  # P1.M1.T4.S7: live owners end as 'shutdown', bounded
+        self._retire_sessions(
+            3.0
+        )  # P1.M1.T4.S7: live owners end as 'shutdown', bounded
         try:
             os.unlink(self._socket_path)
         except (FileNotFoundError, OSError):
@@ -5537,10 +5964,14 @@ class ControlServer:
         consumes; no read deadline exists here by design (clients bound themselves with
         VOICECTL_TIMEOUT; T3.S3 adds owner-pump timers around, not inside, the reader).
         """
-        reader = FrameReader(conn.recv)  # byte-bounded (32 KiB incl. newline); preserves unread for handoff
+        reader = FrameReader(
+            conn.recv
+        )  # byte-bounded (32 KiB incl. newline); preserves unread for handoff
         wfile = None
         try:
-            wfile = conn.makefile("wb")  # binary: encode_line() emits BYTES (one JSON line each)
+            wfile = conn.makefile(
+                "wb"
+            )  # binary: encode_line() emits BYTES (one JSON line each)
             first_frame = True  # BUG-006: route eligibility — consumed by the FIRST PHYSICAL frame
             while True:
                 try:
@@ -5548,31 +5979,45 @@ class ControlServer:
                 except FrameError as fe:
                     if fe.reason == "eof":
                         if fe.detail == "partial":  # bytes without a newline, then EOF
-                            wfile.write(encode_line({"ok": False, "error": "partial frame at EOF"}))
+                            wfile.write(
+                                encode_line(
+                                    {"ok": False, "error": "partial frame at EOF"}
+                                )
+                            )
                             wfile.flush()
                         break  # clean EOF: client closed — done
                     if fe.reason == "frame-too-large":
-                        first_frame = False  # the runaway frame is a CONSUMED physical frame:
+                        first_frame = (
+                            False  # the runaway frame is a CONSUMED physical frame:
+                        )
                         # eligibility is spent on it too (a client cannot burn oversized frames
                         # to keep a later editor-start eligible — same route-lock rule).
                         text = f"frame too large (max {MAX_FRAME_BYTES} bytes)"
                     else:  # "io": recv failed — nothing more to read
                         break
-                    wfile.write(encode_line({"ok": False, "error": text}))  # no raw echo
+                    wfile.write(
+                        encode_line({"ok": False, "error": text})
+                    )  # no raw echo
                     wfile.flush()
                     continue  # lockstep: one reply per bad frame, then resynced
                 try:
                     line = raw.decode("utf-8")  # strict; never errors="replace"
                 except UnicodeDecodeError:
-                    first_frame = False  # undecodable bytes still consume eligibility (BUG-006)
-                    wfile.write(encode_line({"ok": False, "error": "invalid UTF-8 frame"}))
+                    first_frame = (
+                        False  # undecodable bytes still consume eligibility (BUG-006)
+                    )
+                    wfile.write(
+                        encode_line({"ok": False, "error": "invalid UTF-8 frame"})
+                    )
                     wfile.flush()
                     continue
                 # No empty-line special case (BUG-005): "" falls through to _dispatch,
                 # where json.loads("") raises ValueError -> the standard malformed-JSON
                 # error reply. One response line per request line, no exceptions.
                 is_first = first_frame  # THIS iteration's route eligibility...
-                first_frame = False  # ...consumed by this physical frame (blank/malformed
+                first_frame = (
+                    False  # ...consumed by this physical frame (blank/malformed
+                )
                 # included — BUG-006: eligibility is spent on the first PHYSICAL frame, not
                 # the first valid JSON). ONLY a first-frame editor-start routes to the owner
                 # path; any LATER editor-start falls to _dispatch below and gets the ONE
@@ -5592,16 +6037,24 @@ class ControlServer:
                     peek = json.loads(stripped)
                 except ValueError:
                     peek = None
-                if (is_first and isinstance(peek, dict) and peek.get("cmd") == "editor-start"
-                        and callable(getattr(self._daemon, "reserve_native", None))):
-                    if wfile is not None:  # release the makefile dup BEFORE the pump dups conn
+                if (
+                    is_first
+                    and isinstance(peek, dict)
+                    and peek.get("cmd") == "editor-start"
+                    and callable(getattr(self._daemon, "reserve_native", None))
+                ):
+                    if (
+                        wfile is not None
+                    ):  # release the makefile dup BEFORE the pump dups conn
                         try:
                             wfile.close()
                         except OSError:
                             pass
                         wfile = None
                     sess = self._native_handshake(conn, reader, peek)
-                    if sess is not None:  # a refusal already wrote {ok:false,error} + EOF
+                    if (
+                        sess is not None
+                    ):  # a refusal already wrote {ok:false,error} + EOF
                         self._run_native_session(sess)
                     return  # the generic loop NEVER runs on an owner connection again
                 response = self._dispatch(stripped)
@@ -5620,7 +6073,9 @@ class ControlServer:
                     except OSError:
                         sent = False
                     if not sent:
-                        logger.debug("native recover: write capped or failed bytes=%d", len(line))
+                        logger.debug(
+                            "native recover: write capped or failed bytes=%d", len(line)
+                        )
                     continue  # one reply per request (BUG-005 contract preserved)
                 # BUG-001 / P1.M2.T1.S2: the legacy `session` reply is the SECOND response with its
                 # own bound (MAX_SESSION_REPLY_BYTES — 7 MiB incl. newline, NOT the 32 KiB live-frame
@@ -5632,8 +6087,14 @@ class ControlServer:
                 # continuation of a malformed frame. A successful reply keeps the generic lockstep.
                 if isinstance(peek, dict) and peek.get("cmd") == "session":
                     line = _encode_reply_line(response)
-                    if len(line) > MAX_SESSION_REPLY_BYTES:  # ACTUAL encoded bytes incl. LF; impossible for a legitimate snapshot
-                        wfile.write(encode_line({"ok": False, "error": "session reply too large"}))
+                    if (
+                        len(line) > MAX_SESSION_REPLY_BYTES
+                    ):  # ACTUAL encoded bytes incl. LF; impossible for a legitimate snapshot
+                        wfile.write(
+                            encode_line(
+                                {"ok": False, "error": "session reply too large"}
+                            )
+                        )
                         wfile.flush()
                         continue  # a normal small error; the connection stays generic
                     try:
@@ -5641,7 +6102,9 @@ class ControlServer:
                     except OSError:
                         sent = False
                     if not sent:
-                        logger.debug("session reply: write capped or failed bytes=%d", len(line))  # codes/counts only
+                        logger.debug(
+                            "session reply: write capped or failed bytes=%d", len(line)
+                        )  # codes/counts only
                         break  # CLOSE: never stack a later reply behind partial bytes
                     continue  # success ⇒ the connection stays generic (one reply per request)
                 wfile.write(encode_line(response))
@@ -5705,13 +6168,18 @@ class ControlServer:
         reply = build_recovery_reply(snap)
         logger.info(
             "native recover: ok id=%s bytes=%d truncated=%s possibly_applied=%s",
-            snap.session_id, len(_encode_reply_line(reply)),
-            reply["truncated"], reply["possibly_applied"],
+            snap.session_id,
+            len(_encode_reply_line(reply)),
+            reply["truncated"],
+            reply["possibly_applied"],
         )
         return reply
 
-    _VOCAB_REJECT = {"ok": False, "listening": False,
-                     "error": "start rejected: unknown vocabulary profile"}
+    _VOCAB_REJECT = {
+        "ok": False,
+        "listening": False,
+        "error": "start rejected: unknown vocabulary profile",
+    }
 
     def _vocab_rejection(self, vocab: object) -> dict | None:
         """Validate the request field "vocab" -> a fixed-words {ok:false} reply, or None (P1.M4.T2.S2).
@@ -5725,17 +6193,25 @@ class ControlServer:
         never a status read.
         """
         if not isinstance(vocab, str):
-            return {"ok": False, "listening": False,
-                    "error": "start rejected: 'vocab' must be a string"}
+            return {
+                "ok": False,
+                "listening": False,
+                "error": "start rejected: 'vocab' must be a string",
+            }
         try:
             default_store().effective(vocab)
         except VocabularyError as exc:
             if exc.code == "unknown_profile":
                 return dict(self._VOCAB_REJECT)
-            logger.warning("vocab request: store unusable (%s); arming with vocabulary off", exc.code)
+            logger.warning(
+                "vocab request: store unusable (%s); arming with vocabulary off",
+                exc.code,
+            )
         except OSError as exc:
-            logger.warning("vocab request: store unreadable (%s); arming with vocabulary off",
-                           type(exc).__name__)
+            logger.warning(
+                "vocab request: store unreadable (%s); arming with vocabulary off",
+                type(exc).__name__,
+            )
         return None
 
     def _arm_kwargs(self, msg: dict, mode: bool | None) -> dict:
@@ -5773,11 +6249,15 @@ class ControlServer:
         if cmd == "editor-recover":
             return self._recover_reply(msg)
         mode = _cmd_streaming(cmd)  # None for the plain commands (config default)
-        if msg.get("vocab") is not None and cmd in _VOCAB_ARM_CMDS and cmd != "start-context":
+        if (
+            msg.get("vocab") is not None
+            and cmd in _VOCAB_ARM_CMDS
+            and cmd != "start-context"
+        ):
             # P1.M4.T2.S2: re-validate the request field HERE (contract 6) — refused BEFORE any
             # state change, so a `toggle` with an unknown name can never disarm an armed daemon.
             # start-context handles its own (context_seeded-aware) refusal inside its branch.
-            bad = self._vocab_rejection(msg["vocab"])   # refused BEFORE any state change
+            bad = self._vocab_rejection(msg["vocab"])  # refused BEFORE any state change
             if bad is not None:
                 return bad
         if cmd in ("toggle", "toggle-lite", "toggle-stream", "toggle-block"):
@@ -5789,9 +6269,15 @@ class ControlServer:
             # P1.M4.T2.S2: kwarg ONLY when the request carries it — {} == the no-arg contract
             # (duck-typed daemons with `def toggle(self)` keep working; the wire is unchanged).
             out = self._daemon.toggle(**self._arm_kwargs(msg, mode))
-            if getattr(out, "reason", None) == "busy":   # P1.M1.T3.S4: duck-typed daemons return None
-                return {"ok": False, "listening": False, "busy": True,
-                        "error": "busy: a native editor session owns the mic"}
+            if (
+                getattr(out, "reason", None) == "busy"
+            ):  # P1.M1.T3.S4: duck-typed daemons return None
+                return {
+                    "ok": False,
+                    "listening": False,
+                    "busy": True,
+                    "error": "busy: a native editor session owns the mic",
+                }
             # A toggle arms (from idle) or disarms (when armed) — Rev 2 single path, no cross-mode
             # switch. On every arm path a load may have failed: route through _arm_response whenever
             # an arm was ATTEMPTED so voicectl surfaces _load_error honestly (validation Issue
@@ -5800,10 +6286,18 @@ class ControlServer:
                 return self._arm_response()
             return {"ok": True, **self._daemon.status_snapshot()}
         if cmd in ("start", "start-stream", "start-block"):
-            out = self._daemon.start(**self._arm_kwargs(msg, mode))  # P1.M4.T2.S2: {} == no-arg
-            if getattr(out, "reason", None) == "busy":   # P1.M1.T3.S4: duck-typed daemons return None
-                return {"ok": False, "listening": False, "busy": True,
-                        "error": "busy: a native editor session owns the mic"}
+            out = self._daemon.start(
+                **self._arm_kwargs(msg, mode)
+            )  # P1.M4.T2.S2: {} == no-arg
+            if (
+                getattr(out, "reason", None) == "busy"
+            ):  # P1.M1.T3.S4: duck-typed daemons return None
+                return {
+                    "ok": False,
+                    "listening": False,
+                    "busy": True,
+                    "error": "busy: a native editor session owns the mic",
+                }
             return (
                 self._arm_response()
             )  # ok:false+error if the first arm's model load failed (§4.2bis)
@@ -5811,14 +6305,26 @@ class ControlServer:
             mode_name = msg.get("mode")
             if mode_name is not None and mode_name not in ("block", "stream"):
                 # Fixed message: the bad value is NEVER echoed back.
-                return {"ok": False, "listening": False, "context_seeded": False,
-                        "error": "start-context rejected: mode must be 'block' or 'stream'"}
-            if "context" not in msg or not isinstance(msg.get("context"), (str, type(None))):
+                return {
+                    "ok": False,
+                    "listening": False,
+                    "context_seeded": False,
+                    "error": "start-context rejected: mode must be 'block' or 'stream'",
+                }
+            if "context" not in msg or not isinstance(
+                msg.get("context"), (str, type(None))
+            ):
                 # No str()-coercion (a dict/number context must not become prompt text).
-                return {"ok": False, "listening": False, "context_seeded": False,
-                        "error": "start-context rejected: 'context' must be a string"}
+                return {
+                    "ok": False,
+                    "listening": False,
+                    "context_seeded": False,
+                    "error": "start-context rejected: 'context' must be a string",
+                }
             streaming = None if mode_name is None else (mode_name == "stream")
-            kw = self._arm_kwargs(msg, streaming)  # P1.M4.T2.S2: {} when neither field is carried
+            kw = self._arm_kwargs(
+                msg, streaming
+            )  # P1.M4.T2.S2: {} when neither field is carried
             if "vocab" in kw:
                 # Refusal reply adds the start-context key: {**bad, "context_seeded": False}.
                 bad = self._vocab_rejection(kw["vocab"])
@@ -5843,13 +6349,17 @@ class ControlServer:
                 except Exception:
                     logger.exception("on_quit callback failed")
             return {"ok": True, "shutting_down": True}
-        if cmd == "session":  # P1.M6.T2.S3 (§4.2sexies R.6): most recent COMPLETED session
+        if (
+            cmd == "session"
+        ):  # P1.M6.T2.S3 (§4.2sexies R.6): most recent COMPLETED session
             return self._daemon.session_reply(copy=bool(msg.get("copy", False)))
         return {"ok": False, "error": f"unknown command: {cmd!r}"}
 
     # --- P1.M1.T4.S7: the native v1 owner route (§4.8.1 B) -----------------------
 
-    def _native_handshake(self, conn: Any, reader: FrameReader, peek: dict) -> "_NativeSession | None":
+    def _native_handshake(
+        self, conn: Any, reader: FrameReader, peek: dict
+    ) -> "_NativeSession | None":
         """Turn an `editor-start` FIRST frame into a reserved owner session — or refuse it.
 
         Order is the T3.S4 prescription: validate_request → write_reject(refusal) | reserve →
@@ -5871,8 +6381,11 @@ class ControlServer:
         res = d.reserve_native(conn, obj["id"], on_end=None)
         if not res.accepted:  # busy | duplicate_id | invalid_request (state-dependent)
             write_reject(conn, res.error)
-            logger.info("voice-typing native: refused reservation (%s) id=%s",
-                        res.error, obj["id"])
+            logger.info(
+                "voice-typing native: refused reservation (%s) id=%s",
+                res.error,
+                obj["id"],
+            )
             return None
         sess = _NativeSession(sid=obj["id"], token=res.owner.token)
         cfg = getattr(d, "_cfg", None)
@@ -5884,7 +6397,8 @@ class ControlServer:
         if seed is not None and not sess.context_prompt_enabled:
             seed = None  # prompting disabled: plain arm — the frame says 'disabled'
         pump = OwnerPump(
-            conn, sess.sid,
+            conn,
+            sess.sid,
             on_command=lambda o: self._native_on_command(sess, o),
             on_loss=lambda cause: self._native_on_loss(sess, cause),
             reader=reader,  # CRITICAL #10: SAME reader — coalesced bytes preserved
@@ -5898,9 +6412,11 @@ class ControlServer:
             pump.send_event({"event": "starting", "id": sess.sid})  # CRITICAL #7 shape
         except PumpClosed as exc:
             cause = getattr(exc, "cause", None)
-            d.terminate_native("disconnected",
-                               cause=str(getattr(cause, "value", "write")),
-                               token=sess.token)
+            d.terminate_native(
+                "disconnected",
+                cause=str(getattr(cause, "value", "write")),
+                token=sess.token,
+            )
             self._drop(sess)
             return None
         except FrameError:
@@ -5908,10 +6424,14 @@ class ControlServer:
             self._drop(sess)
             return None
         pump.start()
-        sess.started = d.begin_native_start(sess.token, seed=seed,
-                                             on_committed=sess.on_committed)
-        logger.info("voice-typing native: owner session live id=%s token=%d",
-                    sess.sid, sess.token)
+        sess.started = d.begin_native_start(
+            sess.token, seed=seed, on_committed=sess.on_committed
+        )
+        logger.info(
+            "voice-typing native: owner session live id=%s token=%d",
+            sess.sid,
+            sess.token,
+        )
         return sess
 
     def _run_native_session(self, sess: "_NativeSession") -> None:
@@ -5933,7 +6453,9 @@ class ControlServer:
                     with d._lock:
                         live = d._native_owner_live_locked()
                     if not live and not sess.done.wait(0.05):
-                        logger.debug("native session end missed the pump id=%s", sess.sid)
+                        logger.debug(
+                            "native session end missed the pump id=%s", sess.sid
+                        )
                         try:
                             sess.pump.shutdown(None)
                         except Exception:
@@ -5960,10 +6482,12 @@ class ControlServer:
         with self._sessions_lock:
             sess = self._sessions.get(state.session_id)
         if sess is None:
-            logger.debug("native teardown: no live owner session id=%s", state.session_id)
+            logger.debug(
+                "native teardown: no live owner session id=%s", state.session_id
+            )
             return
         sess.ended = state
-        if (state.reason in _STOP_REASONS and sess.listening_sent):
+        if state.reason in _STOP_REASONS and sess.listening_sent:
             with sess.lock:
                 first = not sess.finishing_sent
                 sess.finishing_sent = True

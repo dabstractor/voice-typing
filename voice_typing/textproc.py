@@ -29,13 +29,16 @@ CONSUMED BY: daemon.on_final (P1.M4.T1.S2) as:
 
 NO SIDE EFFECTS, NO I/O. Deterministic and pure.
 """
+
 from __future__ import annotations
 
 from voice_typing.config import FilterConfig
 
 # Trailing punctuation stripped when building the blocklist comparison key
 # (PRD §4.7 step 3). Pinned verbatim; do not add/remove characters.
-_TRAILING_PUNCT = ".!?," + ";"  # written split to avoid an editor auto-trim of trailing punctuation
+_TRAILING_PUNCT = (
+    ".!?," + ";"
+)  # written split to avoid an editor auto-trim of trailing punctuation
 
 
 def clean(text: str, cfg: FilterConfig) -> str | None:
@@ -79,7 +82,23 @@ def clean(text: str, cfg: FilterConfig) -> str | None:
 _SENTENCE_TERMINALS = ".!?"
 
 
-def apply_streaming_guards(committed: str, fragment: str) -> str:
+def _begins_preferred_term(fragment: str, i: int, terms: "tuple[str, ...]") -> bool:
+    """True when fragment[i:] starts with a preferred term (verbatim) that ends at a
+    word boundary (end of text or a non-(alnum|'_') char)."""
+    return any(
+        fragment.startswith(t, i)
+        and (
+            len(fragment) == i + len(t)
+            or not (fragment[i + len(t)].isalnum() or fragment[i + len(t)] == "_")
+        )
+        for t in terms
+        if t
+    )
+
+
+def apply_streaming_guards(
+    committed: str, fragment: str, *, preferred_terms: "tuple[str, ...]" = ()
+) -> str:
     """Deterministic casing + period guards for a streaming fragment (PRD §4.2quater R1).
 
     Applied by StreamingOutput (P1.M2.T6.S1) to every piece of text it is about to
@@ -117,6 +136,12 @@ def apply_streaming_guards(committed: str, fragment: str) -> str:
     fragment has no cased character to lowercase (e.g. a lone "." delta becomes
     "" and nothing is typed). Rule (a) without a cased character is a no-op.
 
+    P1.M4.T4.S2 (PRD §4.11 contract 5): when `preferred_terms` is non-empty, rule
+    (a)'s lowercasing is SKIPPED when the fragment's first cased character begins
+    one of those terms (verbatim, at a word boundary) — a continuation guard never
+    undoes a preferred term's casing. Rule (b) is untouched. Default () keeps every
+    existing call byte-identical.
+
     Args:
         committed: the finalized text preceding this fragment (the casing
             context). Trailing whitespace is ignored; empty/whitespace-only
@@ -138,7 +163,8 @@ def apply_streaming_guards(committed: str, fragment: str) -> str:
     # themselves, so an already-lowercase fragment is unchanged.
     for i, ch in enumerate(fragment):
         if ch.isalpha() and ch.lower() != ch.upper():
-            fragment = fragment[:i] + ch.lower() + fragment[i + 1 :]
+            if not _begins_preferred_term(fragment, i, preferred_terms):
+                fragment = fragment[:i] + ch.lower() + fragment[i + 1 :]
             break
     # Rule (b): strip exactly ONE mid-sentence trailing '.' ("Stop..." -> "stop..").
     stripped = fragment.rstrip()

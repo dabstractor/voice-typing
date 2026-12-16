@@ -252,6 +252,9 @@ class StreamingOutput:
         self._lock = threading.Lock()
         self._committed: str = ""
         self._tail: str = ""
+        # P1.M4.T4.S2: this arm's preferred vocabulary TERMS (spellings only; the daemon
+        # sets this at arm). () = default OFF — every guard call is byte-identical to today.
+        self.preferred_terms: tuple[str, ...] = ()
         self._frozen: bool = False
         self._frozen_session: bool = (
             False  # True = survives reset_boundary() (P1.M2.T6.S3)
@@ -354,7 +357,9 @@ class StreamingOutput:
             # user editing — the screen state is the user's business, not ours.)
             if self._append_space and had_tail:
                 self._pending_leading_space = True
-            self._diverged_since = None  # the cancelled fragment's divergence dies with it
+            self._diverged_since = (
+                None  # the cancelled fragment's divergence dies with it
+            )
             self._diverged_text = ""
 
     def reset_boundary(self) -> None:
@@ -447,7 +452,9 @@ class StreamingOutput:
             self._frozen = False
             self._frozen_session = False
             self._echo_guard = None  # a fresh arm clears the rejected-final guard too
-            self._frozen_backend_failure = False  # we just unfroze; the origin tag must not outlive it
+            self._frozen_backend_failure = (
+                False  # we just unfroze; the origin tag must not outlive it
+            )
             self._diverged_since = None  # fresh session: revision window closed
             self._diverged_text = ""
             if not self._pending_leading_space:
@@ -661,9 +668,7 @@ class StreamingOutput:
                 if not delta:
                     self._feedback.update_partial(self._tail)
                     return
-                guarded = textproc.apply_streaming_guards(
-                    self._guard_context_delta(), delta
-                )
+                guarded = self._guard(self._guard_context_delta(), delta)
                 if guarded:
                     # Never debounced: additive, flicker-free by construction.
                     if not self._safe_type(guarded):
@@ -694,9 +699,7 @@ class StreamingOutput:
                         self._feedback.update_partial(self._tail)
                         return
                     fresh = fresh[: cut + 1]
-                guarded = textproc.apply_streaming_guards(
-                    self._guard_context(""), fresh
-                )
+                guarded = self._guard(self._guard_context(""), fresh)
                 piece = guarded
                 if piece and self._pending_leading_space and self._append_space:
                     # CONTINUATION SEPARATOR: the screen ends with stranded text and
@@ -734,9 +737,7 @@ class StreamingOutput:
             vtail = self._tail[1:] if self._lead_sep else self._tail
             k = _ci_common_prefix_len(vtail, text)
             keep_n = k + (1 if self._lead_sep else 0)
-            guarded = textproc.apply_streaming_guards(
-                self._guard_context(self._tail[:keep_n]), text[k:]
-            )
+            guarded = self._guard(self._guard_context(self._tail[:keep_n]), text[k:])
             # Count against the actual typed tail, including the separator in keep_n.
             if not self._safe_backspace(len(self._tail) - keep_n):
                 self._feedback.update_partial(self._tail)
@@ -771,7 +772,9 @@ class StreamingOutput:
         """
         prev = context_after_last_boundary(self._committed)
         if not prev:
-            prev = self._committed  # no terminator yet: the whole committed text is "the last sentence"
+            prev = (
+                self._committed
+            )  # no terminator yet: the whole committed text is "the last sentence"
         n_prev = _echo_norm(prev)
         if len(n_prev) < 8:
             return False
@@ -893,7 +896,7 @@ class StreamingOutput:
             vtail = self._tail[_lead:]
             prepended = text.startswith(" ")
             bare = text[1:] if prepended else text
-            target = textproc.apply_streaming_guards(self._committed, bare)
+            target = self._guard(self._committed, bare)
             if prepended:
                 target = " " + target
             if self._tail and vtail == target[: len(vtail)]:
@@ -936,7 +939,9 @@ class StreamingOutput:
                 if suffix:
                     # Space GLUED into the retype payload (never a lone spawn).
                     if not self._safe_type(suffix + space):
-                        self._tail = self._tail[:keep_n]  # screen truth after the landed rewind
+                        self._tail = self._tail[
+                            :keep_n
+                        ]  # screen truth after the landed rewind
                         return  # frozen mid-retype: the rewind landed, the retype did not
                 elif space:
                     # Nothing to retype after the rewind — carry the separator lazily.
@@ -955,6 +960,13 @@ class StreamingOutput:
             self._feedback.update_partial(self._committed)
 
     # --- internals ---
+
+    def _guard(self, context: str, piece: str) -> str:
+        """The ONE casing-guard choke point (P1.M4.T4.S2): the arm's preferred vocabulary
+        terms keep their casing at a fragment start; no terms ⇒ identical to today."""
+        return textproc.apply_streaming_guards(
+            context, piece, preferred_terms=self.preferred_terms
+        )
 
     def _guard_context(self, tail: str) -> str:
         """Casing context for a fragment continuing `tail`: committed + " " + tail.
@@ -1002,7 +1014,9 @@ class StreamingOutput:
             )
             n = len(self._tail)
         if n > 0:
-            logger.info("streaming rewind: %d char(s) (tail was %d)", n, len(self._tail))
+            logger.info(
+                "streaming rewind: %d char(s) (tail was %d)", n, len(self._tail)
+            )
         if n <= 0:
             return True
         try:
