@@ -5,6 +5,9 @@
 // NO socket, NO daemon, NO desktop, NO real timers.
 // Run: cd integrations/pi && timeout 180 npm test -- test/client.test.ts
 import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import test from "node:test";
 
 import {
@@ -14,6 +17,21 @@ import {
 	NativeSessionClient,
 } from "../native-client.ts";
 import type { SocketLike } from "../native-client.ts";
+import {
+	currentVoiceClient,
+	releaseVoiceClient,
+	runVoiceAction,
+	setNotifySink,
+	setTargetGuardFactory,
+	setVoiceIoForTest,
+	setVocabularyProfile,
+} from "../session.ts";
+import { TargetGuard } from "../src/guard.ts";
+import { resetSessionStateForTest, sessionUiDetail } from "../src/ui/session-state.ts";
+import { createVoiceTypingExtension, resetStateForTest } from "../index.ts";
+import type { EditorComponent } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { MockEditor } from "./mock-editor.ts";
 
 const enc = new TextEncoder();
 
@@ -724,4 +742,244 @@ test("double start is ignored with a warning (one session per client lifetime)",
 	// state typing sanity:
 	const s: ClientState = rig.client.state;
 	assert.equal(s, "listening");
+});
+
+// --- vocabulary_profile emission (P1.M4.T5.S2): present ONLY when configured ---
+
+test("default start frame is BYTE-IDENTICAL to the pre-§4.11 wire form", async () => {
+	const rig = makeClient();
+	await rig.client.start({ context: "x" });
+	await tick();
+	// STRING equality, not deepEqual: the default frame must not gain a key, a
+	// reorder, or a space anywhere (contract 6 — adapters emit only when configured).
+	assert.equal(
+		rig.server.writes[0],
+		`{"cmd":"editor-start","version":1,"id":"${rig.client.id}","context":"x"}\n`,
+	);
+});
+
+test("vocabularyProfile rides the frame LAST, verbatim, when set", async () => {
+	const rig = makeClient();
+	await rig.client.start({ context: "x", vocabularyProfile: "linux" });
+	await tick();
+	const parsed = JSON.parse(rig.server.writes[0]!);
+	assert.equal(parsed.vocabulary_profile, "linux");
+	assert.deepEqual(
+		Object.keys(parsed),
+		["cmd", "version", "id", "context", "vocabulary_profile"],
+		"key order: cmd, version, id, context, vocabulary_profile",
+	);
+});
+
+test("empty/undefined vocabularyProfile keeps the key ABSENT (Neovim parity)", async () => {
+	for (const opts of [{ context: "x", vocabularyProfile: "" }, { context: "x" }]) {
+		const rig = makeClient();
+		await rig.client.start(opts);
+		await tick();
+		const parsed = JSON.parse(rig.server.writes[0]!);
+		assert.ok(
+			!("vocabulary_profile" in parsed),
+			`the key must be absent for ${JSON.stringify(opts)}`,
+		);
+	}
+});
+
+test("old daemon rejecting the field is a documented LOSS (no retry, no fallback)", async () => {
+	const rig = makeClient();
+	await rig.client.start({ context: "x", vocabularyProfile: "linux" });
+	await tick();
+	// A daemon older than P1.M4.T3 answers invalid_request to a frame carrying the
+	// field; the client must record it as a reject-loss exactly like any other
+	// non-ok reply — never coerce, never retry without the field (Failure Law).
+	rig.server.pushJson({ ok: false, error: 'invalid_request: unknown field "vocabulary_profile"' });
+	await tick();
+	assert.equal(rig.rec.losses.length, 1, "exactly one loss");
+	assert.ok(
+		rig.rec.losses[0]!.startsWith("reject:invalid_request"),
+		`loss reason must name the reject, got ${rig.rec.losses[0]}`,
+	);
+	assert.deepEqual(rig.rec.rejected, [], "a start-REPLY reject is a loss, not onRejected");
+});
+
+// --- setting threading + UI state (P1.M4.T5.S2): the profile reaches the frame
+// and sessionUiDetail through the REAL session.ts wiring (fake IO, hermetic). ---
+
+/** Isolated XDG dir + recorded notify sink + FakeClock/FakeServerTransport behind
+ * setVoiceIoForTest + a MockEditor pinned by OUR guard factory (the loss-notice
+ * rig pattern, minimized). cleanup() restores EVERY module singleton. */
+function vocabRig(): { server: FakeServerTransport; cleanup: () => void } {
+	const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "vtclient-vocab-xdg-"));
+	process.env.XDG_RUNTIME_DIR = xdg;
+	setNotifySink(() => {});
+	const clock = new FakeClock();
+	const server = new FakeServerTransport();
+	setVoiceIoForTest({ clock, transport: () => server });
+	const editor = new MockEditor([""]);
+	setTargetGuardFactory(() => {
+		return new TargetGuard({
+			mount: { instance: () => editor, checkMounted: () => true, valid: () => true },
+			editor: editor as unknown as EditorComponent,
+			client: () => currentVoiceClient(),
+		});
+	});
+	return {
+		server,
+		cleanup: () => {
+			releaseVoiceClient();
+			setVoiceIoForTest(null);
+			setTargetGuardFactory(null);
+			setNotifySink(() => {});
+			setVocabularyProfile(undefined);
+			resetSessionStateForTest();
+			fs.rmSync(xdg, { recursive: true, force: true });
+		},
+	};
+}
+
+/** Poll (microtask drains) for the editor-start frame on the fake transport. */
+async function startFrame(server: FakeServerTransport): Promise<string> {
+	for (let i = 0; i < 200; i += 1) {
+		const w = server.writes.find((x) => x.includes('"editor-start"'));
+		if (w !== undefined) return w;
+		await tick();
+	}
+	throw new Error("editor-start frame never written");
+}
+
+test("configured profile reaches the editor-start frame AND sessionUiDetail", async () => {
+	const rig = vocabRig();
+	try {
+		setVocabularyProfile("linux");
+		const started = runVoiceAction("start");
+		assert.equal(started.sent, true);
+		const frame = await startFrame(rig.server);
+		const parsed = JSON.parse(frame);
+		assert.equal(parsed.vocabulary_profile, "linux", "the pin rides the frame");
+		assert.deepEqual(
+			Object.keys(parsed),
+			["cmd", "version", "id", "context", "vocabulary_profile"],
+			"key order: cmd, version, id, context, vocabulary_profile",
+		);
+		assert.equal(
+			sessionUiDetail().vocabularyProfile,
+			"linux",
+			"the starting detail carries the profile",
+		);
+		// the handshake must not drop the detail: listening keeps it too.
+		rig.server.pushJson({ event: "starting", id: parsed.id });
+		rig.server.pushJson({ event: "listening", id: parsed.id, context_seeded: true });
+		for (let i = 0; i < 200 && currentVoiceClient()?.state !== "listening"; i += 1) {
+			await tick();
+		}
+		assert.equal(currentVoiceClient()?.state, "listening");
+		assert.equal(
+			sessionUiDetail().vocabularyProfile,
+			"linux",
+			"the listening detail carries the profile",
+		);
+	} finally {
+		rig.cleanup();
+	}
+
+	// A DEFAULT session (nothing configured) stays byte-identical AND leaves the
+	// UI detail undefined — the no-default policy end to end.
+	const rig2 = vocabRig();
+	try {
+		const started = runVoiceAction("start");
+		assert.equal(started.sent, true);
+		const frame = await startFrame(rig2.server);
+		assert.ok(
+			!("vocabulary_profile" in JSON.parse(frame)),
+			"a default frame carries NO vocabulary_profile key",
+		);
+		assert.equal(sessionUiDetail().vocabularyProfile, undefined);
+	} finally {
+		rig2.cleanup();
+	}
+
+	// "" normalises to unset at the setter (Neovim parity: only non-empty strings).
+	const rig3 = vocabRig();
+	try {
+		setVocabularyProfile("");
+		const started = runVoiceAction("start");
+		assert.equal(started.sent, true);
+		const frame = await startFrame(rig3.server);
+		assert.ok(!("vocabulary_profile" in JSON.parse(frame)), '"" ⇒ key absent');
+		assert.equal(sessionUiDetail().vocabularyProfile, undefined);
+	} finally {
+		rig3.cleanup();
+	}
+});
+
+test("index.ts: the alias pins the profile; a mis-typed option warns ONCE, ignored", async () => {
+	const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "vtclient-vocabidx-xdg-"));
+	process.env.XDG_RUNTIME_DIR = xdg;
+	resetStateForTest();
+	const clock = new FakeClock();
+	const server = new FakeServerTransport();
+	setVoiceIoForTest({ clock, transport: () => server });
+	const editor = new MockEditor([""]);
+	setTargetGuardFactory(() => {
+		return new TargetGuard({
+			mount: { instance: () => editor, checkMounted: () => true, valid: () => true },
+			editor: editor as unknown as EditorComponent,
+			client: () => currentVoiceClient(),
+		});
+	});
+	const notes: Array<[string, string]> = [];
+	let installed: unknown;
+	const handlers: Record<string, Array<(event: unknown, ctx: unknown) => void>> = {};
+	const pi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
+			(handlers[event] ??= []).push(handler);
+		},
+		registerCommand: () => {},
+		registerShortcut: () => {},
+	} as unknown as ExtensionAPI;
+	const ctx = {
+		mode: "tui",
+		ui: {
+			getEditorComponent: () => installed,
+			setEditorComponent: (f: unknown) => {
+				installed = f;
+			},
+			notify: (msg: string, level: string) => {
+				notes.push([msg, level]);
+			},
+			setWidget: () => {},
+		},
+	} as unknown as ExtensionContext;
+	try {
+		// Wave 1: a NON-STRING option warns once and is ignored — dictation keeps working.
+		createVoiceTypingExtension(pi, { vocabularyProfile: 42 as unknown as string });
+		handlers["session_start"]![0]!({}, ctx);
+		const warns = () => notes.filter(([msg, level]) => level === "warning" && /vocabularyProfile ignored/.test(msg));
+		assert.equal(warns().length, 1, "exactly ONE misuse warning");
+		// A repeated wave stays silent (the warn-once flag + the idempotent re-mount).
+		handlers["session_start"]![0]!({}, ctx);
+		assert.equal(warns().length, 1, "the warning does not repeat across waves");
+
+		// Wave 2: the `vocabulary_profile` ALIAS pins the profile — no warning, and
+		// the next Start carries it on the wire.
+		resetStateForTest();
+		installed = undefined;
+		notes.length = 0;
+		createVoiceTypingExtension(pi, { vocabulary_profile: "linux" });
+		// the LATEST registered handler is THIS extension instance (the earlier
+		// instance's handler stays registered in-process; /reload re-imports fresh).
+		handlers["session_start"]!.at(-1)!({}, ctx);
+		assert.equal(warns().length, 0, "a valid alias never warns");
+		const started = runVoiceAction("start");
+		assert.equal(started.sent, true);
+		const frame = await startFrame(server);
+		assert.equal(JSON.parse(frame).vocabulary_profile, "linux", "the alias reaches the frame");
+	} finally {
+		resetStateForTest();
+		releaseVoiceClient();
+		setVoiceIoForTest(null);
+		setTargetGuardFactory(null);
+		setNotifySink(() => {});
+		setVocabularyProfile(undefined);
+		fs.rmSync(xdg, { recursive: true, force: true });
+	}
 });

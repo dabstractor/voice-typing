@@ -354,7 +354,7 @@
           "type": "Milestone",
           "id": "P1.M4",
           "title": "Personal vocabulary (PRD §4.11, BUG-005)",
-          "status": "Planned",
+          "status": "Researching",
           "description": "Implement §4.11 end to end: a portable atomic local store with profiles, `voicectl vocab` and `--vocab`, bounded hotword hints on both decode lanes through the confirmed prompt seam, deterministic --instead-of corrections on partials/finals/native offers/recovery, status fields, the adapters' vocabulary_profile setting, T11a/b tests and a T11c evidence harness. Design: architecture/personal_vocabulary.md.",
           "tasks": [
             {
@@ -536,7 +536,7 @@
               "type": "Task",
               "id": "P1.M4.T5",
               "title": "Adapters expose vocabulary_profile (native wire field + Neovim and Pi settings)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "editor-start gains an optional vocabulary_profile in the three closed codecs and the shared vector fixture; Neovim setup() and the Pi extension forward it only when configured.",
               "subtasks": [
                 {
@@ -560,7 +560,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T5.S2",
                   "title": "Pi extension: vocabulary_profile setting and TS codec field (default frames stay byte-identical)",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M4.T5.S1"
@@ -579,14 +579,14 @@
               "type": "Task",
               "id": "P1.M4.T6",
               "title": "T11c real-speech replay evidence",
-              "status": "Planned",
+              "status": "Researching",
               "description": "GPU-gated evidence harness comparing hints off vs on (corrections disabled) on domain terms; an honest results record, never a fabricated benefit.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T6.S1",
                   "title": "T11c replay harness and results record (hints off vs on; NOT RUN recorded when the GPU is busy)",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T3.S2",

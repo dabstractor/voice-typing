@@ -156,8 +156,10 @@ export class NativeSessionClient {
 	 * be rejected duplicate_id), write the v1 editor-start, arm ping/lease/start-cap.
 	 * NEVER throws/rejects: every failure flows through onLoss/onRejected + state (fail
 	 * closed); the promise resolves once the start sequence completes or terminates.
-	 * The context is clamped to MAX_CONTEXT_BYTES code-point-safely (the §4.8.1 A seed rule). */
-	async start(opts: { context: string }): Promise<void> {
+	 * The context is clamped to MAX_CONTEXT_BYTES code-point-safely (the §4.8.1 A seed rule).
+	 * `vocabulary_profile` rides the frame ONLY when the caller set it (a non-empty string —
+	 * P1.M4.T5.S2); a default (unset/empty) frame stays byte-identical to pre-§4.11. */
+	async start(opts: { context: string; vocabularyProfile?: string }): Promise<void> {
 		if (this._terminal || this._state !== "idle") {
 			this.cbs.onWarn(
 				`voice-typing: start ignored (state=${this._state}) — one session per client lifetime`,
@@ -182,14 +184,19 @@ export class NativeSessionClient {
 		if (this._terminal) return; // the connect raced a stop/close — already terminal
 		let line: string;
 		try {
-			line = encodeLine(
-				validateRequest({
-					cmd: "editor-start",
-					version: PROTOCOL_VERSION,
-					id: this._id,
-					context: truncateUtf8(opts.context, MAX_CONTEXT_BYTES),
-				}),
-			);
+			const req: Record<string, unknown> = {
+				cmd: "editor-start",
+				version: PROTOCOL_VERSION,
+				id: this._id,
+				context: truncateUtf8(opts.context, MAX_CONTEXT_BYTES),
+			};
+			// Neovim parity (integrations/neovim/lua/voice_typing/client.lua): emit ONLY a
+			// non-empty string, appended LAST so the default frame's bytes are unchanged.
+			const profile = opts.vocabularyProfile;
+			if (typeof profile === "string" && profile !== "") {
+				req["vocabulary_profile"] = profile;
+			}
+			line = encodeLine(validateRequest(req));
 		} catch (err) {
 			this._revoke(`encode:${(err as Error)?.message ?? "invalid"}`);
 			return;

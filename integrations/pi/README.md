@@ -424,7 +424,9 @@ One newline-framed JSON line per message, each ≤ 32 KiB UTF-8 **including the 
 
 - **First frame** (client→daemon): `{"cmd":"editor-start","version":1,"id":"<UUIDv4>","context":"…"}` —
   the id is generated BEFORE connecting (a retained/active id ⇒ `duplicate_id`); context is
-  clamped to 4 KiB UTF-8, code-point aligned.
+  clamped to 4 KiB UTF-8, code-point aligned. Optionally `,"vocabulary_profile":"<name>"` —
+  present ONLY when the extension option is set (default frames are byte-identical to before
+  §4.11; P1.M4.T5.S2).
 - **Daemon→editor events**: `starting` → `listening` (with `context_seeded`[/`context_reason`]) →
   `final {seq,text}` (ONE outstanding at a time, text ≤ 4 KiB) → `pong` → `finishing` →
   `ended {reason,recoverable}` (LAST; the daemon then EOFs).
@@ -570,6 +572,15 @@ keeping the newest suffix — a long seed is trimmed, never rejected.
   reports `context_seeded:false`). The seed is never logged and never includes
   selection, after-caret text, history, or terminal output; nothing is mutated
   to gather it.
+- **Vocabulary profile (`vocabularyProfile` / `vocabulary_profile`, P1.M4.T5.S2).**
+  A profile name from `voicectl vocab list`, `default`, or `off` — the same semantics
+  as `voicectl start --vocab`; it BEATS the saved `voicectl vocab use` selection for
+  this extension's sessions, while an explicit `--vocab` still wins. Sent on
+  `editor-start` ONLY when set (an unconfigured session's first frame stays
+  byte-identical). Mis-typed (non-string or empty) ⇒ ONE warning, ignored — dictation
+  keeps working. DAEMON-VERSION NOTE: an unknown profile name — or a daemon older
+  than P1.M4.T3 — refuses the start with `invalid_request` (shown as a session loss;
+  never retried without the field); update the daemon or unset the option.
 - **Target-loss triggers (revoke BEFORE delegation/mutation, sticky).** Every
   one of these marks the checkpoint invalid FIRST (`client.lost()` — local
   delivery dead synchronously), then the user's input/action proceeds byte-

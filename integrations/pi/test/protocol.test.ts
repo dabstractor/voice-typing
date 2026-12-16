@@ -2,13 +2,14 @@
 //
 // Loads tests/fixtures/editor_v1.json (READ-ONLY — the cross-language arbiter named by the
 // fixture's own docstring) and asserts EVERY applicable case against protocol.ts:
-//   request 34 + event 31 + truncate 8 + frame 5 = 78 cases (the 18 `pad` cases are
+//   request 39 + event 31 + truncate 8 + frame 5 = 83 cases (the 18 `pad` cases are
 //   P1.M2.T1.S4's splice_padding — skipped here with a note). Frame cases replay the
 //   bytes-only splitter exactly like tests/test_editor_protocol_vectors.py replays
 //   FrameReader: frames collected from push(), the terminal "eof" from close().
 // NO socket, NO daemon, NO desktop (R.7).
 // Run: cd integrations/pi && timeout 180 npm test -- test/protocol.test.ts
 import * as assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,7 +60,7 @@ test("fixture constants match protocol.ts (version, limits, codes)", () => {
 	assert.deepEqual([...VECTORS.codes.context_reason].sort(), [...CONTEXT_REASONS].sort());
 });
 
-test("all 69 applicable vector kinds are present (pad noted for S4)", async (t) => {
+test("all 83 applicable vector kinds are present (pad noted for S4)", async (t) => {
 	const kinds = new Set(CASES.map((c) => c.kind));
 	assert.deepEqual(
 		[...kinds].sort(),
@@ -71,8 +72,8 @@ test("all 69 applicable vector kinds are present (pad noted for S4)", async (t) 
 		byKind("truncate").length +
 		byKind("frame").length;
 	assert.ok(
-	applicable === 78,
-		`expected exactly 78 applicable cases (request+event+truncate+frame), got ${applicable}`,
+		applicable === 83,
+		`expected exactly 83 applicable cases (request+event+truncate+frame), got ${applicable}`,
 	);
 	await t.test(
 		"the 18 pad cases are S4's splice_padding (skipped in S2)",
@@ -83,7 +84,7 @@ test("all 69 applicable vector kinds are present (pad noted for S4)", async (t) 
 	);
 });
 
-// --- request vectors (34) ---
+// --- request vectors (39) ---
 
 test("request vectors", async (t) => {
 	for (const c of byKind("request")) {
@@ -101,6 +102,16 @@ test("request vectors", async (t) => {
 			}
 		});
 	}
+});
+
+// --- closed-schema law (P1.M4.T5.S2): vocabulary_profile is editor-start-ONLY ---
+
+test("vocabulary_profile on another cmd is invalid_request (closed schema)", () => {
+	assert.throws(
+		() => validateRequest({ cmd: "stop", id: randomUUID(), vocabulary_profile: "x" }),
+		(err: unknown) => err instanceof ProtocolError && err.code === "invalid_request",
+		"expected invalid_request for vocabulary_profile outside editor-start",
+	);
 });
 
 // --- event vectors (22) — accepted events must also encode within the frame bound ---

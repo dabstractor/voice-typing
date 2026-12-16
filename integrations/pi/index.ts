@@ -29,6 +29,7 @@ import {
 	setNotifySink,
 	setSpliceRender,
 	setTargetGuardFactory,
+	setVocabularyProfile,
 	wireVoiceActions,
 } from "./session.ts";
 import { TargetGuard } from "./src/guard.ts";
@@ -58,6 +59,9 @@ const state = {
 	unsupported: false,
 	factory: null as EditorFactory | null,
 	notifiedMounted: false,
+	// P1.M4.T5.S2: the vocabularyProfile misuse warning fires ONCE per process (a
+	// later wave stays silent; resetStateForTest clears it for hermetic tests).
+	vocabProfileWarned: false,
 	// P1.M2.T1.S6: ONE indicator + state subscription per mount wave (disposed in
 	// session_shutdown; the module-level state survives the wave swap).
 	indicator: null as ReturnType<typeof createIndicator> | null,
@@ -148,6 +152,7 @@ export function resetStateForTest(): void {
 	state.unsupported = false;
 	state.factory = null;
 	state.notifiedMounted = false;
+	state.vocabProfileWarned = false;
 	releaseVoiceClient(); // P1.M2.T1.S2: the module-level client must not leak across tests
 	// P1.M2.T1.S6: the indicator + state registry must not leak across tests either.
 	state.indicator?.dispose();
@@ -251,6 +256,16 @@ export interface VoiceTypingExtensionOptions {
 	 * ordinary input (fail shut). Start shortcuts work only from idle (no live guard
 	 * exists mid-session, so a Start chord during dictation revokes as ordinary input). */
 	mappings?: Mapping[];
+	/** P1.M4.T5.S2 (PRD §4.11): the vocabulary profile pinned for THIS extension's
+	 * sessions — a name from `voicectl vocab list`, "default", or "off". Alias:
+	 * `vocabulary_profile` (camelCase wins when both are set). Sent on editor-start
+	 * ONLY when set (a default frame stays byte-identical); `voicectl start --vocab`
+	 * still beats it, and it beats the saved `voicectl vocab use` selection. Mis-typed
+	 * (non-string or empty) ⇒ ONE warning, ignored — dictation keeps working. No env
+	 * var, no daemon setting, no default (the no-default policy). */
+	vocabularyProfile?: string;
+	/** Alias of `vocabularyProfile` (the wire field's own spelling). */
+	vocabulary_profile?: string;
 }
 
 /** Named factory — the opt-in route (P1.M3.T3.S2): a tiny wrapper extension imports
@@ -307,6 +322,24 @@ export function createVoiceTypingExtension(
 			// THIS session's ui, and create the (module-level) client — it does NOT connect
 			// here (lazy connect on the first start; one session per lifetime).
 			setNotifySink((msg, level) => ctx.ui.notify(msg, level));
+			// P1.M4.T5.S2: resolve the vocabulary-profile pin per wave (next to the
+			// notify wiring so it refreshes on each session_start). camelCase wins over
+			// the `vocabulary_profile` alias; a mis-typed value warns ONCE and is
+			// ignored (dictation keeps working — Neovim parity, README:455). No env var,
+			// no default: unset ⇒ the key never rides the frame (byte-identical default).
+			const profile = options.vocabularyProfile ?? options.vocabulary_profile;
+			if (profile !== undefined && (typeof profile !== "string" || profile === "")) {
+				if (!state.vocabProfileWarned) {
+					state.vocabProfileWarned = true;
+					ctx.ui.notify(
+						"voice-typing: vocabularyProfile ignored — expected a non-empty profile name",
+						"warning",
+					);
+				}
+				setVocabularyProfile(undefined);
+			} else {
+				setVocabularyProfile(profile);
+			}
 			ensureVoiceClient();
 			// P1.M2.T1.S5: the editor-local callables + the status widget — the
 			// non-shortcut invocation route (PRD §4.8.1 D). Bound to the LANDED session

@@ -48,6 +48,16 @@ export function setNotifySink(fn: (msg: string, level: NotifyLevel) => void): vo
 	notifySink = fn;
 }
 
+/** The vocabulary profile pinned for this extension's sessions (P1.M4.T5.S2; index.ts
+ * resolves it from VoiceTypingExtensionOptions on each session_start wave — the
+ * setNotifySink pattern). Only a NON-EMPTY string is kept: undefined/null/"" all
+ * normalise to unset, so a default session never sends the key (byte-identical frame). */
+let activeVocabularyProfile: string | undefined;
+
+export function setVocabularyProfile(profile: string | undefined): void {
+	activeVocabularyProfile = typeof profile === "string" && profile !== "" ? profile : undefined;
+}
+
 function notifyUser(msg: string, level: NotifyLevel = "info"): void {
 	if (notifySink !== null) {
 		try {
@@ -223,7 +233,10 @@ export function ensureVoiceClient(): NativeSessionClient | null {
 		onListening: (info) => {
 			facts.listening = true; // BUG-009: "listening reached" is assertable
 			// P1.M2.T1.S6: the arm committed — the indicator turns red (listening).
-			setSessionState("listening", { reason: info.contextReason });
+			setSessionState("listening", {
+				reason: info.contextReason,
+				...(activeVocabularyProfile ? { vocabularyProfile: activeVocabularyProfile } : {}),
+			});
 			notifyUser(
 				info.contextSeeded
 					? "voice-typing: listening — context seeded from the editor"
@@ -357,9 +370,15 @@ export function runVoiceAction(
 			return { notify: line, sent: false };
 		}
 		currentTarget = guard; // adopted ONLY once actually pinned (loss routes hit the live target)
-		void c.start({ context: pinned.context }); // failures surface via onLoss/onRejected
+		void c.start({
+			context: pinned.context,
+			...(activeVocabularyProfile ? { vocabularyProfile: activeVocabularyProfile } : {}),
+		}); // failures surface via onLoss/onRejected
 		// P1.M2.T1.S6: the border shows Starting… until the daemon commits (listening).
-		setSessionState("starting");
+		setSessionState(
+			"starting",
+			activeVocabularyProfile ? { vocabularyProfile: activeVocabularyProfile } : {},
+		);
 		return { notify: "voice-typing: starting dictation…", sent: true };
 	}
 	if (c.state === "idle") {

@@ -30,7 +30,7 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
 
 | Member | Contract |
 |---|---|
-| `start({context}) : Promise<void>` | Reserve the session: connect (UUIDv4 id generated FIRST), write the v1 `editor-start`, arm ping/lease/start-cap. NEVER rejects — failures surface via `onLoss`/`onRejected`. Context is clamped to 4 KiB UTF-8 code-point-safely. Valid from `idle` only; otherwise an `onWarn` and no-op. |
+| `start({context, vocabularyProfile?}) : Promise<void>` | Reserve the session: connect (UUIDv4 id generated FIRST), write the v1 `editor-start`, arm ping/lease/start-cap. NEVER rejects — failures surface via `onLoss`/`onRejected`. Context is clamped to 4 KiB UTF-8 code-point-safely. `vocabularyProfile` (a non-empty string) rides the frame's `vocabulary_profile` key ONLY when set — a default frame stays byte-identical (P1.M4.T5.S2); an old daemon (pre-P1.M4.T3) answers `invalid_request` to a frame carrying it, which is a documented LOSS (no retry without the field). Valid from `idle` only; otherwise an `onWarn` and no-op. |
 | `stop()` | Graceful stop (§4.8.1 "stop drains, retaining the editor as sink"): writes `stop` and enters `finishing` WITHOUT disabling local delivery — the outstanding offer keeps its ACK window and valid next-seq drain offers (incl. server-initiated `finishing`) keep surfacing while the target stays valid (the DAEMON admits them; the client never counts). Ends with `ended{reason:"stopped"}` after the verified splice ACKs. Idempotent while finishing; no-op when idle/terminal. |
 | `cancel()` | Invalidates local delivery FIRST — synchronously clearing the outstanding offer (a racing `ack()` returns false) — then writes `cancel`. Also while finishing (i.e. after a Stop): invalidation precedes the wire and writes AT MOST ONE terminal frame per session; delivery never reopens. The pending utterance is discarded; late finals drop. |
 | `lost()` | Same shape with `lost` — call when the live target is invalidated (S3); also valid while finishing (after a Stop) with the same one-shot escalation law. Loss is loss, never permission to send text anywhere else. |
@@ -65,3 +65,8 @@ client is never reused: the next `voice-start` builds a fresh lifetime.
    text; 2 s pings; 6 s lease; 30 s start cap; 5 s ACK; 2 s writes.
 6. **Bytes-only framing; strict decode in the client.** The splitter never decodes
    (`frame.invalid-utf8` passes `fffe7b` through verbatim); a fatal-decode failure is a loss.
+7. **The default frame is byte-identical; `vocabulary_profile` only when set.** An
+   unconfigured `start({context})` writes EXACTLY
+   `{"cmd":"editor-start","version":1,"id":"<id>","context":"<ctx>"}\n` (string-
+   equality-pinned); the optional key appears ONLY for a non-empty string, appended
+   LAST (contract 6 — adapters never widen the default wire).

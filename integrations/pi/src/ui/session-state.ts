@@ -22,6 +22,9 @@ export interface SessionUiDetail {
 	recoverable?: boolean;
 	/** True when the transition was driven locally (stop/cancel buttons). */
 	local?: boolean;
+	/** The vocabulary profile in effect for THIS session (adapter setting;
+	 * P1.M4.T5.S2). Absent ⇒ the daemon's default/saved selection applies. */
+	vocabularyProfile?: string;
 }
 
 export type SessionUiListener = (state: SessionUiState, detail: SessionUiDetail) => void;

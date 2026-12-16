@@ -1,7 +1,7 @@
 // integrations/pi/protocol.ts — the PURE native v1 protocol module (PRD §4.8.1 B; P1.M2.T1.S2).
 //
 // Peer: voice_typing/editor_protocol.py — the TypeScript side MUST match its validators
-// exactly; tests/fixtures/editor_v1.json (87 cases; 69 applicable here) is the arbiter, so a
+// exactly; tests/fixtures/editor_v1.json (101 cases; 83 applicable here) is the arbiter, so a
 // cross-language divergence is a NAMED failing case, not a debugging session.
 //
 // Layering (deliberate, mirrors the Python module):
@@ -143,6 +143,14 @@ const REQUEST_FIELDS: Record<string, ReadonlySet<string>> = {
 };
 const REQUEST_CMDS = new Set(Object.keys(REQUEST_FIELDS));
 
+/** Optional request fields: allowed by validateRequest, never required, never size-capped
+ * (type-only, exactly like editor_protocol.py's _REQUEST_OPTIONAL). Only editor-start carries
+ * one: `vocabulary_profile` (PRD §4.11 / P1.M4.T5.S2) — the adapter pins a personal-vocabulary
+ * profile for this session; the key on ANY other cmd stays a closed-schema violation. */
+const REQUEST_OPTIONAL_FIELDS: Record<string, ReadonlySet<string>> = {
+	"editor-start": new Set(["vocabulary_profile"]),
+};
+
 const EVENT_FIELDS: Record<string, ReadonlySet<string>> = {
 	starting: new Set(["event", "id"]),
 	listening: new Set(["event", "id", "context_seeded", "context_reason"]),
@@ -237,7 +245,7 @@ export function validateRequest(o: unknown): Record<string, unknown> {
 	}
 	if (cmd === "editor-start") {
 		const allowed = REQUEST_FIELDS[cmd];
-		rejectUnknown(obj, allowed);
+		rejectUnknown(obj, new Set([...allowed, ...(REQUEST_OPTIONAL_FIELDS[cmd] ?? [])]));
 		if (!("version" in obj)) {
 			throw new ProtocolError("invalid_request", "missing field 'version'");
 		}
@@ -246,6 +254,10 @@ export function validateRequest(o: unknown): Record<string, unknown> {
 		}
 		requireId(obj);
 		requireStr(obj, "context");
+		// Type-only like the Python peer (editor_protocol.py `_REQUEST_OPTIONAL`): any string,
+		// "" included, no size cap; an UNKNOWN profile NAME is the daemon handshake's refusal,
+		// never the codec's.
+		if ("vocabulary_profile" in obj) requireStr(obj, "vocabulary_profile");
 		if (obj["version"] !== PROTOCOL_VERSION) {
 			throw new ProtocolError(
 				"unsupported_version",
