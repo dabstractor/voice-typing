@@ -177,6 +177,53 @@ def test_reader_oversize_without_newline_then_eof():
     assert ei.value.detail == ""
 
 
+def test_reader_runaway_drain_does_not_accumulate():
+    """BUG-007: a ~3 MiB newline-less runaway is discarded chunk-by-chunk (O(chunk) memory)."""
+    max_bytes, chunk = 1024, 64  # small cap keeps it fast; same code path as MAX_FRAME_BYTES
+    payloads = [b"z" * chunk for _ in range(48)]  # 3 KiB = 3x the cap, no newline
+    payloads += [b"z" * chunk, b"\n", b'{"cmd":"ok"}\n']
+    r = FrameReader(FakeSock(*payloads).recv, max_bytes=max_bytes, chunk_size=chunk)
+    with pytest.raises(FrameError) as ei:
+        r.read_frame_bytes()
+    assert ei.value.reason == "frame-too-large"
+    assert r.read_frame_bytes() == b'{"cmd":"ok"}'   # no phantom empty frame
+    assert r.unread == b""
+
+
+def test_reader_runaway_drain_growth_guard():
+    """BUG-007 memory proof: the drain's transient buffer is LOCAL, so observe ALLOCATION peak.
+
+    tracemalloc sees the old `buf += chunk` accumulation (measured 4154 KiB) and the bounded drain
+    (≈5 KiB). An `_unread`-peak check is vacuous: `_unread` is b"" during every recv in both versions.
+    """
+    import tracemalloc
+    max_bytes = chunk = 4096
+
+    class BlockSock:
+        def __init__(self) -> None:
+            self.blk = b"q" * chunk   # pre-allocated: the stub itself allocates nothing per recv
+            self.left = 1024              # 1024 x 4 KiB = 4 MiB of newline-less runaway
+
+        def recv(self, n: int) -> bytes:
+            if self.left:
+                self.left -= 1
+                return self.blk
+            return b"\n" + b'{"cmd":"ok"}\n'
+
+    r = FrameReader(BlockSock().recv, max_bytes=max_bytes, chunk_size=chunk)
+    tracemalloc.start()
+    try:
+        with pytest.raises(FrameError) as ei:
+            r.read_frame_bytes()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert ei.value.reason == "frame-too-large"
+    assert r.read_frame_bytes() == b'{"cmd":"ok"}'   # resynced: no phantom empty frame
+    assert r.unread == b""
+    assert peak < 1024 * 1024, f"drain buffered {peak // 1024} KiB (OLD code ≈4154 KiB; NEW ≈5 KiB)"
+
+
 # --- reader: EOF + io ----------------------------------------------------------------------
 
 

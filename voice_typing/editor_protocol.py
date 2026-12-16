@@ -4,7 +4,8 @@ MAX_FRAME_BYTES is the wire limit PER FRAME INCLUDING the terminating newline (3
 enforces it WHILE READING raw bytes (before any unbounded buffering) over an injectable recv(), keeps
 bytes past a frame's newline in `unread` so a later protocol (the native owner pump) can take the
 connection over without losing coalesced frames, and RESYNCS after an oversized frame by consuming
-through its newline (one error per bad request — the one-reply-per-line lockstep). Strict UTF-8
+through its newline (one error per bad request — the one-reply-per-line lockstep); the oversized-frame
+drain consumes through the offending newline WITHOUT buffering it. Strict UTF-8
 decoding is the HANDLER's job (daemon.ControlServer._handle): this module is bytes-only so a decode
 failure never corrupts the handoff buffer. encode_line() is the live/event encoder with the same bound.
 Errors are replyable (FrameError carries a stable reason) — never a crash, never a raw-request echo.
@@ -91,7 +92,8 @@ class FrameError(Exception):
 
 
 class FrameReader:
-    """Bytes-only JSONL frame reader: byte-bounded while reading; preserves post-newline bytes."""
+    """Bytes-only JSONL frame reader: byte-bounded while reading (including the runaway DRAIN,
+    which discards chunks instead of buffering them); preserves post-newline bytes."""
 
     def __init__(
         self,
@@ -135,14 +137,17 @@ class FrameReader:
     def _drain_runaway(self, buf: bytearray) -> None:
         """Consume an oversized frame through its newline so the next read starts at a real boundary.
 
-        Without this, the runaway frame's tail + newline stay unread and the next read returns a
-        PHANTOM EMPTY frame -> a second, spurious reply (two replies for one bad request).
+        WITHOUT buffering the runaway: the caller's `buf` is scanned ONCE (it already holds the
+        bytes that tripped the cap); every further chunk is searched on its own and then discarded
+        (O(chunk_size) memory — never the stream size, BUG-007 / PRD §4.8.1 B). Bytes after the
+        resync newline are preserved in `_unread` (the protocol-handoff seam). Without this drain
+        the tail + newline stay unread and the next read returns a PHANTOM EMPTY frame.
         """
+        i = buf.find(b"\n")
+        if i != -1:
+            self._unread = bytes(buf[i + 1 :])
+            return
         while True:
-            i = buf.find(b"\n")
-            if i != -1:
-                self._unread = bytes(buf[i + 1 :])
-                return
             try:
                 chunk = self._recv(self._chunk)
             except OSError:
@@ -151,7 +156,11 @@ class FrameReader:
             if not chunk:  # EOF mid-runaway: nothing to resync to
                 self._unread = b""
                 return
-            buf += chunk
+            i = chunk.find(b"\n")
+            if i != -1:
+                self._unread = chunk[i + 1 :]  # bytes slice = copy, never alias the transient chunk
+                return
+            # no newline in this chunk: drop it and keep consuming — never accumulate
 
 
 def encode_line(obj: dict) -> bytes:
