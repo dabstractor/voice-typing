@@ -269,6 +269,14 @@ class KeyListener:
         # every reader-thread exit (and by stop(), so the supervisor wakes promptly); the
         # supervisor's refresh is what actually reopens dead devices.
         self._resupervise_evt = threading.Event()
+        # Paths whose reader thread has EXITED — flagged by the dying thread under
+        # _lifecycle BEFORE it sets _resupervise_evt. _refresh_devices prunes on the flag
+        # OR a dead thread: the flag makes the event-driven reopen deterministic even in
+        # the GIL-preemption window where the exiting thread's is_alive() still reads True
+        # for a few instructions after its finally ran (without it, a wake consumed in that
+        # window would miss the reopen and fall back to the next poll — the very gap Issue 2
+        # removes). Guarded by _lifecycle (same lock as _opened/_threads/_watched).
+        self._dead_reader_paths: set[str] = set()
         self._started = False
         self._watched: list[str] = []
         self._opened: list["evdev.InputDevice"] = []
@@ -304,6 +312,7 @@ class KeyListener:
             if self._started:
                 return list(self._watched)
             self._started = True
+            self._dead_reader_paths.clear()  # a fresh start owns every path again
         try:
             paths = self._enumerate_fn(self._devices)
         except Exception:  # pylint: disable=broad-except — a broken enumerate_fn is a skip
@@ -365,9 +374,15 @@ class KeyListener:
                 return
             live: list[tuple["evdev.InputDevice", threading.Thread, str]] = []
             for dev, thr, path in zip(self._opened, self._threads, self._watched):
-                if thr.is_alive():
+                if thr.is_alive() and path not in self._dead_reader_paths:
                     live.append((dev, thr, path))
                 else:
+                    # validation Issue 2 hardening: the dead-reader FLAG (set by the dying
+                    # thread under this same lock BEFORE it wakes the supervisor) makes the
+                    # prune deterministic — is_alive() alone can still read True for a few
+                    # instructions after the thread's finally ran, and a wake consumed in
+                    # that window would miss the reopen until the next poll.
+                    self._dead_reader_paths.discard(path)
                     logger.warning("key-listener: reader for %s died — reopening", path)
                     try:
                         dev.close()
@@ -392,6 +407,7 @@ class KeyListener:
                     name=f"voice-typing-key-listener-{path}",
                     daemon=True,
                 )
+                self._dead_reader_paths.discard(path)  # a FRESH thread owns this path now
                 self._opened.append(dev)
                 self._threads.append(thread)
                 self._watched.append(path)
@@ -464,4 +480,9 @@ class KeyListener:
             # validation Issue 2: ANY reader exit (device death or shutdown) wakes the
             # supervisor NOW — protection is restored in milliseconds, not at the next
             # _RESUPERVISE_S poll. The refresh itself no-ops once stop() has run.
+            with self._lifecycle:
+                # Flag the death FIRST, under the lock _refresh_devices holds — a wake
+                # consumed by a refresh can never miss this death, however briefly the
+                # exiting thread's is_alive() still reads True (GIL preemption window).
+                self._dead_reader_paths.add(path)
             self._resupervise_evt.set()

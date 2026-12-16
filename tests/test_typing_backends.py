@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import time
 
 import pytest
 
 from voice_typing import focus
+from voice_typing import typing_backends as tb_mod
 from voice_typing.config import OutputConfig, VoiceTypingConfig
 from voice_typing.typing_backends import (
     NullBackend,
@@ -29,6 +31,7 @@ from voice_typing.typing_backends import (
     WtypeBackend,
     YdotoolBackend,
     _WtypeWithFallback,
+    _inject_timeout,
     make_backend,
 )
 
@@ -339,6 +342,86 @@ def test_fallback_logs_warning(recorder, caplog):
         r.levelno == logging.WARNING and "ydotool" in r.getMessage()
         for r in caplog.records
     )
+
+
+# ---------------------------------------------------------------------------
+# Bounded injector spawns (validation Issue 4, 2026-11-29).
+#
+# Unbounded, a hung wtype/ydotool (compositor not flushing, wedged ydotoold) blocked the
+# recorder reader thread FOREVER while holding _SPAWN_LOCK — stalling all typing AND
+# cancel(). Every spawn must therefore carry a timeout that scales with the payload.
+# ---------------------------------------------------------------------------
+
+
+def test_every_paced_spawn_passes_a_bounded_timeout(recorder):
+    """Each backend call records a `timeout` kwarg equal to _inject_timeout(payload size)
+    — the bound is always present and scales with the text/burst length."""
+    be = make_backend(OutputConfig(backend="wtype"))  # wtype -> ydotool wrapper
+    be.type_text("hello")  # 1 call: wtype success (recorder default) -> no fallback
+    be.press_backspace(3)  # 1 call: batched wtype backspaces
+    yd = YdotoolBackend()  # no client injected -> pure CLI path
+    yd.type_text("hi")
+    yd.press_backspace(2)
+    expected = [
+        _inject_timeout(5),  # wtype type "hello"
+        _inject_timeout(3),  # wtype 3x Backspace
+        _inject_timeout(2),  # ydotool type "hi"
+        _inject_timeout(2),  # ydotool 2x backspace burst
+    ]
+    assert len(recorder.calls) == 4
+    for (argv, kwargs), want in zip(recorder.calls, expected):
+        got = kwargs.get("timeout")
+        assert got is not None, f"{argv[0]} spawn carried NO timeout — unbounded injector"
+        assert got == want, f"{argv[0]} timeout {got} != payload-scaled budget {want}"
+        assert got > 0
+
+
+def test_inject_timeout_floor_and_scaling():
+    """The budget is a positive floor plus a per-char term; never negative."""
+    floor = tb_mod._INJECT_TIMEOUT_FLOOR_S
+    per_char = tb_mod._INJECT_TIMEOUT_PER_CHAR_S
+    assert floor > 0 and per_char > 0
+    assert _inject_timeout(0) == floor
+    assert _inject_timeout(100) == pytest.approx(floor + 100 * per_char)
+    assert _inject_timeout(-5) == floor  # defensive: never a negative timeout
+
+
+def test_wtype_timeout_falls_back_to_ydotool(recorder):
+    """A hung wtype (TimeoutExpired — the child already killed by subprocess.run) is a
+    failed wtype: the fallback wrapper retries once via ydotool, exactly like any other
+    wtype failure (validation Issue 4)."""
+    recorder.raise_on("wtype", subprocess.TimeoutExpired(cmd="wtype", timeout=5.0))
+    make_backend(OutputConfig(backend="wtype")).type_text("hi")
+    assert recorder.argvs[0][0] == "wtype"
+    assert recorder.argvs[1][0] == "ydotool"
+
+
+def test_wtype_backspace_timeout_falls_back_to_ydotool(recorder):
+    recorder.raise_on("wtype", subprocess.TimeoutExpired(cmd="wtype", timeout=5.0))
+    make_backend(OutputConfig(backend="wtype")).press_backspace(4)
+    assert recorder.argvs[0][0] == "wtype"
+    assert recorder.argvs[1] == (
+        "ydotool", "key", "-d", "6", "14:1", "14:0", "14:1", "14:0",
+        "14:1", "14:0", "14:1", "14:0",
+    )
+
+
+def test_hung_injector_times_out_and_frees_the_spawn_lock(monkeypatch):
+    """The REAL bound (the one real child process in this file — `sleep`, never a typing
+    binary): a wedged injector is killed and TimeoutExpired unwinds OUTSIDE _SPAWN_LOCK,
+    so the next spawn proceeds immediately. The pre-fix unbounded code parked here
+    forever (holding the lock and the reader thread; `voicectl cancel` only returned at
+    VOICECTL_TIMEOUT as "daemon wedged")."""
+    # Shrink the budget so the bound is observable without a multi-second test.
+    monkeypatch.setattr(tb_mod, "_INJECT_TIMEOUT_FLOOR_S", 0.05)
+    monkeypatch.setattr(tb_mod, "_INJECT_TIMEOUT_PER_CHAR_S", 0.0)
+    t0 = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        tb_mod._paced_run(["sleep", "30"], length=0)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5.0, f"the bound did not fire (elapsed {elapsed:.1f}s)"
+    # The lock was released on the way out: the next spawn proceeds at once.
+    tb_mod._paced_run(["true"], length=0)
 
 
 # ---------------------------------------------------------------------------

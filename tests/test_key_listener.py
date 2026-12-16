@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 import pytest
 from evdev import ecodes
@@ -632,3 +633,195 @@ def test_sustained_backspace_hold_fires_one_cancel_and_never_restamps():
     )
     assert d._cancel_suppress_since == stamp, "autorepeats must never re-stamp the window"
     assert d._host.cancel_calls == 1 and be.calls == [("bs", 7)]
+
+
+# ---------------------------------------------------------------------------
+# Supervisor wake-on-reader-death (validation Issue 2 / Issue 3, 2026-11-29).
+#
+# The stock _install_fake_evdev fake returns an EMPTY iterator — its reader exits
+# instantly, which cannot exercise the wake-on-death path (a real reader PARKS in
+# read() until the device dies). _BlockingFakeInputDevice below parks like a real
+# device and can be killed (ENODEV) or closed under it, so the supervisor's
+# event-driven reopen and the one-line death WARNING are testable hermetically.
+# ---------------------------------------------------------------------------
+
+
+class _BlockingFakeInputDevice:
+    """evdev.InputDevice double whose read_loop BLOCKS like a real device.
+
+    kill()  -> the device died: read_loop raises OSError(ENODEV) (the documented
+               re-enumeration incident: split keyboards vanishing together).
+    close() -> the fd was closed under us (stop()): the reader exits QUIETLY, like
+               a real fd close unblocking read().
+    raise_exc -> read_loop raises it instead of blocking (unexpected-error branch).
+    All waits are time-bounded so no test can ever wedge on this fake.
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        self.name = "AT keyboard"
+        self.keys = _KB_KEYS
+        self.closed = False
+        self.entered = threading.Event()  # the reader has parked in read_loop()
+        self._exit = threading.Event()
+        self.died = False
+        self.raise_exc: BaseException | None = None
+
+    def capabilities(self, verbose: bool = False):
+        return {ecodes.EV_KEY: list(self.keys)}
+
+    def kill(self):
+        self.died = True
+        self._exit.set()
+
+    def close(self):
+        self.closed = True
+        self._exit.set()
+
+    def read_loop(self):
+        self.entered.set()
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        self._exit.wait(timeout=10.0)  # bounded: a test can never wedge here
+        if self.died:
+            raise OSError(19, "No such device")
+        # closed underneath us: a real fd close unblocks read() -> quiet iterator end
+        return
+        yield  # pragma: no cover — makes read_loop a GENERATOR, like the real evdev API
+
+
+def _install_blocking_fake_evdev(monkeypatch, path: str = "/dev/input/event0"):
+    def _factory(p: str):
+        assert p == path
+        return _BlockingFakeInputDevice(p)
+
+    monkeypatch.setattr(key_listener.evdev, "list_devices", lambda: [path])
+    monkeypatch.setattr(key_listener.evdev, "InputDevice", _factory)
+
+
+def _supervisor_threads() -> set:
+    return {
+        t
+        for t in threading.enumerate()
+        if t.name == "voice-typing-key-supervisor" and t.is_alive()
+    }
+
+
+def test_reader_death_reopens_immediately_not_at_next_poll(monkeypatch, caplog):
+    """validation Issue 2: a reader's death WAKES the supervisor and the keyboard is
+    reopened in milliseconds — NOT at the next periodic poll. The poll period is stretched
+    to 30 s here, so a poll-only recovery (the pre-fix behavior: up to one full period of
+    lost HALT/Backspace protection; 11.2 s measured on the live daemon) cannot pass.
+    Issue 3 rides along: the ENODEV death is logged as ONE line with NO traceback."""
+    monkeypatch.setattr(key_listener, "_RESUPERVISE_S", 30.0)
+    _install_blocking_fake_evdev(monkeypatch)
+    kl = _make_listener()
+    with caplog.at_level(logging.INFO, logger="voice_typing.key_listener"):
+        kl.start()
+        try:
+            dev = kl._opened[0]
+            assert dev.entered.wait(timeout=5.0), "reader never parked in read_loop()"
+            reader = kl._threads[0]
+
+            t0 = time.monotonic()
+            dev.kill()  # the device dies (ENODEV): the reader raises, wakes the supervisor
+            reader.join(timeout=5.0)
+            assert not reader.is_alive()
+
+            # the supervisor must reopen WITHOUT waiting for the 30 s poll
+            deadline = time.monotonic() + 5.0
+            while (
+                time.monotonic() < deadline
+                and (
+                    not kl._opened
+                    or kl._opened[0] is dev
+                    or not kl._threads
+                    or not kl._threads[0].is_alive()
+                )
+            ):
+                time.sleep(0.005)
+            elapsed = time.monotonic() - t0
+            assert kl._opened and kl._opened[0] is not dev, (
+                "supervisor never reopened the dead keyboard (poll-only recovery?)"
+            )
+            assert elapsed < 5.0, f"reopen took {elapsed:.1f}s — not event-driven"
+            assert kl._threads[0].is_alive(), "the reopened reader must be watching"
+
+            # Issue 3: ENODEV is the DOCUMENTED recovery route — one line, NO traceback
+            warns = [
+                r
+                for r in caplog.records
+                if "keypress protection LOST" in r.getMessage()
+            ]
+            assert len(warns) == 1
+            assert warns[0].exc_info is None, "expected device loss must not dump a stack"
+            assert dev.path in warns[0].getMessage()
+        finally:
+            kl.stop()
+
+
+def test_reader_exit_sets_wake_event_and_logs_one_line_without_traceback(caplog):
+    """Deterministic mechanism pin (no threads): ANY reader exit sets _resupervise_evt —
+    the supervisor's wake — and an OSError (ENODEV/EIO/EBADF) death is logged as ONE line
+    with exc_info=None (validation Issue 3). Driven by calling the REAL thread body
+    synchronously."""
+    kl = _make_listener()
+    dev = _BlockingFakeInputDevice("/dev/input/event0")
+    dev.kill()  # died before the pump even starts: read_loop raises ENODEV immediately
+    with caplog.at_level(logging.WARNING, logger="voice_typing.key_listener"):
+        kl._run_device(dev)  # the real reader-thread body, run synchronously
+    assert kl._resupervise_evt.is_set(), "reader exit must wake the supervisor (Issue 2)"
+    warns = [
+        r
+        for r in caplog.records
+        if "keypress protection LOST" in r.getMessage()
+    ]
+    assert len(warns) == 1
+    assert warns[0].exc_info is None
+    assert "/dev/input/event0" in warns[0].getMessage()
+
+
+def test_unexpected_reader_exception_keeps_full_traceback(caplog):
+    """Issue 3's other half: an UNEXPECTED exception still logs the full stack — the
+    one-line treatment is reserved for the documented device-loss OSError family."""
+    kl = _make_listener()
+    dev = _BlockingFakeInputDevice("/dev/input/event0")
+    dev.raise_exc = RuntimeError("usb stack exploded")
+    with caplog.at_level(logging.WARNING, logger="voice_typing.key_listener"):
+        kl._run_device(dev)
+    assert kl._resupervise_evt.is_set(), "even an unexpected exit must wake the supervisor"
+    warns = [
+        r
+        for r in caplog.records
+        if "keypress protection LOST" in r.getMessage()
+    ]
+    assert len(warns) == 1
+    assert warns[0].exc_info is not None, "unexpected errors keep the full traceback"
+
+
+def test_stop_wakes_a_parked_supervisor_promptly(monkeypatch):
+    """stop() sets the wake event itself, so a supervisor parked on a long poll period
+    exits promptly instead of lingering until its next tick."""
+    monkeypatch.setattr(key_listener, "_RESUPERVISE_S", 30.0)
+    _install_blocking_fake_evdev(monkeypatch)
+    kl = _make_listener()
+    # Identify OUR supervisor by DIFFING the live supervisor set around start(): other
+    # tests in this file may leave parked supervisors behind (daemon threads), and a
+    # name-only lookup could grab one of those instead.
+    before = _supervisor_threads()
+    kl.start()
+    try:
+        dev = kl._opened[0]
+        assert dev.entered.wait(timeout=5.0)
+        mine = _supervisor_threads() - before
+        assert len(mine) == 1, "start() must spawn exactly one supervisor thread"
+        sup = mine.pop()
+        t0 = time.monotonic()
+        kl.stop()
+        sup.join(timeout=5.0)
+        assert not sup.is_alive(), (
+            "stop() must wake the parked supervisor (it polls every 30 s here)"
+        )
+        assert time.monotonic() - t0 < 5.0
+    finally:
+        kl.stop()

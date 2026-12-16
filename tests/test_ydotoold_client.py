@@ -33,6 +33,7 @@ from voice_typing.ydotoold_client import (
     _CHAR_GAP_S,
     _CONTACT_GAP_S,
     _MSG,
+    _SOCK_TIMEOUT_S,
     YdotoolClient,
 )
 from voice_typing.typing_backends import YdotoolBackend
@@ -196,6 +197,20 @@ def test_socket_is_datagram(client, fake_daemon):
     fake_daemon.wait_for(4)
     assert client._sock is not None
     assert client._sock.type & socket.SOCK_DGRAM
+
+
+def test_persistent_socket_ops_are_bounded(client, fake_daemon):
+    """validation Issue 4 (2026-11-29): the persistent socket carries a timeout, so a
+    wedged ydotoold/compositor can never park the recorder reader thread forever in
+    connect()/sendall() (holding the daemon's typing path). socket.timeout is an
+    OSError -> _key closes and re-raises -> the backend falls back to the paced CLI
+    path, which has its own spawn timeout (pinned in test_typing_backends.py)."""
+    client.press_backspace(1)
+    fake_daemon.wait_for(4)
+    assert client._sock is not None
+    assert client._sock.gettimeout() == _SOCK_TIMEOUT_S, (
+        "the ydotoold socket must bound connect AND sendall"
+    )
 
 
 # ---------------------------------------------------------------------------
