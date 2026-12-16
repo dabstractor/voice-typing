@@ -1,0 +1,15 @@
+{
+  "result": "defects",
+  "defects": [
+    {
+      "kind": "requirement_unaddressed",
+      "detail": "Success Definition (b) / contract OUTPUT ('VoiceTypingConfig.load(<file with the PRD §4.5 sample>) succeeds with that single warning'), the Goal ('Keep the PRD §4.5 sample config loading') and the L3 heading ('The PRD sample file end-to-end') are unachievable: the FULL PRD §4.5 sample (PRD.md:364-~402) still fails after this task, for an unrelated reason. Verified live: with graceful_stop already moved to [asr], from_toml on the real sample raises `ValueError: [asr] unknown key(s) final_model, realtime_model (known: lite_model, language, ...)` — S1's gate rejects two other PRD-side keys (pre-S1 they failed with a raw TypeError via section_cls(**section), so this is not a regression). No task covers it, and the PRP's own checks (test_output_graceful_stop_alias_via_prd_sample_file, L3) only use a 4-line `[output] graceful_stop` stand-in, so the implementer would pass every gate and report 'the PRD sample loads' when it does not.",
+      "fix": "Reword (b), the Goal sentence and the L3 heading to the truthful scope: 'a config carrying the PRD §4.5 sample's `[output] graceful_stop = false` placement (with otherwise-valid keys) loads with ONE warning' — which is what the 4-line test and L3 actually prove. Add a mandatory subtask-report line: 'PRD.md §4.5 sample also places `final_model` / `realtime_model` under [asr]; those remain rejected by the S1 gate (PRD-side, human-owned) — out of scope here.' Do not expand the alias to cover them."
+    },
+    {
+      "kind": "other",
+      "detail": "Minor — Task 4's guard `grep -n 'graceful_stop = false\\|\"graceful_stop\": False' tests/test_config.py must show ONLY the alias tests` is a false alarm: the pre-existing, legitimate `[asr]` test at tests/test_config.py:263 (`\"[asr]\\ngraceful_stop = false\\n\"`) matches `graceful_stop = false` and will always be listed. An implementer trusting the 'ONLY' wording could try to 'fix' a correct test.",
+      "fix": "Either tighten the pattern to `grep -n '\\[output\\]\\ngraceful_stop = false\\|\"output\": {\"graceful_stop\": False' tests/test_config.py` (must be empty after conversion), or reword to 'must show only the alias tests plus the existing [asr] tests (:242-292)'."
+    }
+  ]
+}

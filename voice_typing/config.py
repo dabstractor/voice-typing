@@ -38,6 +38,7 @@ from __future__ import annotations
 import os
 import tomllib
 import math
+import warnings
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
@@ -641,6 +642,37 @@ class LogConfig:
 _KNOWN_TABLES = frozenset({"asr", "output", "cancel", "audio", "feedback", "filter", "log"})
 
 
+def _absorb_deprecated_output_graceful_stop(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a normalized copy of `data` with a deprecated ``[output].graceful_stop`` moved to ``[asr]``.
+
+    PRD §4.5's sample config places ``graceful_stop`` under ``[output]`` while the real key is
+    ``[asr].graceful_stop`` (validation Issue 3; the PRD is human-owned). The unknown-key gate in
+    ``from_toml._overlay`` would otherwise reject the documented sample. This runs BEFORE that gate:
+    the ``[output]`` copy is always dropped; when ``[asr]`` did not also set ``graceful_stop`` the
+    value is applied onto the ``[asr]`` table (so it is type-validated exactly like any
+    ``asr.graceful_stop`` by ``AsrConfig.__post_init__``). Exactly ONE ``DeprecationWarning`` is
+    emitted whenever the ``[output]`` copy is present — including the both-set case, where ``[asr]``
+    wins. Never mutates ``data``; a non-table ``[output]`` is left untouched so the existing
+    "must be a TOML table" TypeError still fires. (P1.M3.T1.S2 / BUG-005 follow-up.)
+    """
+    out_section = data.get("output")
+    if not isinstance(out_section, Mapping) or "graceful_stop" not in out_section:
+        return dict(data)  # nothing to migrate (a malformed [output] is the Mapping check's job)
+    warnings.warn(
+        "[output].graceful_stop is deprecated; use [asr].graceful_stop — the value is applied",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    normalized = dict(data)
+    normalized["output"] = {k: v for k, v in out_section.items() if k != "graceful_stop"}
+    asr_section = data.get("asr")
+    if not isinstance(asr_section, Mapping):
+        asr_section = {}
+    if "graceful_stop" not in asr_section:  # [asr] wins when both set
+        normalized["asr"] = {**asr_section, "graceful_stop": out_section["graceful_stop"]}
+    return normalized
+
+
 @dataclass
 class VoiceTypingConfig:
     """Top-level config aggregating all PRD §4.5 sub-sections."""
@@ -675,6 +707,8 @@ class VoiceTypingConfig:
         header like [outpt] would otherwise silently disable an entire feature.
         Malformed TOML is caught upstream by tomllib (TOMLDecodeError); a scalar where
         a table is expected raises TypeError via the Mapping check here.
+        A deprecated `[output].graceful_stop` is accepted as an alias of `[asr].graceful_stop`
+        — moved, applied, and warned once (P1.M3.T1.S2).
         """
         # BUG-006 fail-fast gate BEFORE any overlay runs: reject typo'd section names.
         # Difference (not a whitelist match) so {} and known subsets stay valid; table
@@ -685,6 +719,9 @@ class VoiceTypingConfig:
                 f"unknown config table(s): {', '.join(f'[{t}]' for t in sorted(unknown))}; "
                 f"known tables: {', '.join(sorted(_KNOWN_TABLES))}"
             )
+
+        # Deprecated [output].graceful_stop → [asr] BEFORE the unknown-key gate (P1.M3.T1.S2).
+        data = _absorb_deprecated_output_graceful_stop(data)
 
         def _overlay(section_cls, table_name):
             section = data.get(table_name, {})

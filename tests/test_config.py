@@ -412,11 +412,14 @@ def test_unknown_table_error_names_known_set():
 # ---------------------------------------------------------------------------
 
 def test_prd_sample_output_graceful_stop_names_section_key_and_known_set():
-    """PRD §4.5's own sample ([output] graceful_stop) → friendly error, never a raw TypeError."""
+    """S1's pre-alias PRD repro pin — after the P1.M3.T1.S2 alias lands the PRD-sample SHAPE
+    LOADS (pinned by the alias tests below); this pin now guards the genuinely-unknown-key
+    variant (graceful_stopp) so S1's gate coverage survives the alias: friendly error, never
+    a raw TypeError."""
     with pytest.raises(ValueError) as e:
-        VoiceTypingConfig.from_toml({"asr": {"language": "en"}, "output": {"graceful_stop": False}})
+        VoiceTypingConfig.from_toml({"asr": {"language": "en"}, "output": {"graceful_stopp": False}})
     m = str(e.value)
-    assert "[output]" in m and "graceful_stop" in m
+    assert "[output]" in m and "graceful_stopp" in m
     assert "known: backend, append_space, streaming, stream_chunks, delivery, tmux_pane_seed" in m
 
 
@@ -444,11 +447,76 @@ def test_unknown_key_error_does_not_leak_value():
 
 
 def test_unknown_key_via_load_file_names_section(tmp_path):
-    """The PRD repro through the FILE path (load → from_toml) fails the same way."""
+    """The genuinely-unknown-key repro through the FILE path (load → from_toml) fails the same
+    way — converted from S1's pre-alias PRD repro (graceful_stop), which the P1.M3.T1.S2 alias
+    now loads (pinned by the alias tests below)."""
+    f = tmp_path / "c.toml"
+    f.write_text('[asr]\nlanguage = "en"\n[output]\ngraceful_stopp = false\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[output\] unknown key\(s\) graceful_stopp"):
+        VoiceTypingConfig.load(str(f))
+
+
+# ---------------------------------------------------------------------------
+# Deprecated [output].graceful_stop → [asr].graceful_stop alias (P1.M3.T1.S2 / BUG-005 follow-up)
+# PRD §4.5's sample places graceful_stop under [output]; the alias keeps it loading with ONE warning.
+# ---------------------------------------------------------------------------
+
+
+def test_output_graceful_stop_alias_loads_with_one_warning():
+    with pytest.warns(DeprecationWarning) as rec:
+        cfg = VoiceTypingConfig.from_toml({"asr": {"language": "en"}, "output": {"graceful_stop": False}})
+    assert cfg.asr.graceful_stop is False            # applied onto [asr]
+    assert cfg.output == OutputConfig()              # no stray attribute on [output]
+    assert len(rec) == 1                             # exactly ONE warning
+    msg = str(rec[0].message)
+    assert "[output].graceful_stop is deprecated" in msg and "[asr].graceful_stop" in msg, msg
+
+
+def test_output_graceful_stop_alias_via_prd_sample_file(tmp_path):
     f = tmp_path / "c.toml"
     f.write_text('[asr]\nlanguage = "en"\n[output]\ngraceful_stop = false\n', encoding="utf-8")
-    with pytest.raises(ValueError, match=r"\[output\] unknown key\(s\) graceful_stop"):
-        VoiceTypingConfig.load(str(f))
+    with pytest.warns(DeprecationWarning) as rec:
+        cfg = VoiceTypingConfig.load(str(f))
+    assert cfg.asr.graceful_stop is False
+    assert len(rec) == 1
+
+
+def test_output_graceful_stop_alias_asr_wins_when_both_set():
+    with pytest.warns(DeprecationWarning) as rec:
+        cfg = VoiceTypingConfig.from_toml({"asr": {"graceful_stop": True}, "output": {"graceful_stop": False}})
+    assert cfg.asr.graceful_stop is True             # [asr] wins
+    assert cfg.output == OutputConfig()              # the [output] copy is dropped
+    assert len(rec) == 1                             # same single warning
+
+
+def test_output_graceful_stop_alias_no_warning_when_neither_set():
+    import warnings as _w
+    with _w.catch_warnings(record=True) as rec:
+        _w.simplefilter("always")
+        cfg = VoiceTypingConfig.from_toml({"asr": {"language": "en"}, "output": {"backend": "ydotool"}})
+    assert cfg.output.backend == "ydotool"
+    assert [w for w in rec if issubclass(w.category, Warning)] == []   # zero warnings of any kind
+
+
+def test_output_graceful_stop_alias_wrong_type_still_raises():
+    # The moved value is validated by AsrConfig.__post_init__ exactly like asr.graceful_stop (BUG-007).
+    with pytest.warns(DeprecationWarning):
+        with pytest.raises(TypeError, match="graceful_stop"):
+            VoiceTypingConfig.from_toml({"asr": {}, "output": {"graceful_stop": "false"}})
+
+
+def test_output_graceful_stop_alias_does_not_mask_non_table_output():
+    with pytest.raises(TypeError, match="must be a TOML table"):
+        VoiceTypingConfig.from_toml({"asr": {}, "output": "not-a-table"})
+
+
+def test_output_graceful_stop_alias_does_not_mutate_caller_mapping():
+    data = {"asr": {"language": "en"}, "output": {"graceful_stop": False, "backend": "ydotool"}}
+    with pytest.warns(DeprecationWarning):
+        VoiceTypingConfig.from_toml(data)
+    assert "graceful_stop" in data["output"]         # the caller's mapping is untouched
+    assert data["output"]["backend"] == "ydotool"
+    assert "graceful_stop" not in data["asr"]
 
 
 def test_all_known_tables_load():

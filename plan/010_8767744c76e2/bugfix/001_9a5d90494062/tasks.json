@@ -147,14 +147,14 @@
           "type": "Milestone",
           "id": "P1.M3",
           "title": "Config load robustness (unknown keys, deprecated [output].graceful_stop)",
-          "status": "Researching",
+          "status": "Complete",
           "description": "An unknown key inside a known table surfaces as a raw dataclass TypeError and crash-loops the daemon under Restart=on-failure — and PRD §4.5's own sample triggers it. Replace it with the friendly [section] error format and accept the documented misplaced key as a deprecated alias.",
           "tasks": [
             {
               "type": "Task",
               "id": "P1.M3.T1",
               "title": "Friendly unknown-key rejection and a deprecated [output].graceful_stop alias (BUG-005)",
-              "status": "Researching",
+              "status": "Complete",
               "description": "Make VoiceTypingConfig.from_toml reject unknown keys and tables with the friendly '[section] ...' ValueError format, log config errors as one line in daemon.main, and accept `[output].graceful_stop` with a deprecation warning mapped to `[asr].graceful_stop`.",
               "subtasks": [
                 {
@@ -176,7 +176,7 @@
                   "type": "Subtask",
                   "id": "P1.M3.T1.S2",
                   "title": "Accept [output].graceful_stop as a deprecated alias of [asr].graceful_stop",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M3.T1.S1"
@@ -204,14 +204,14 @@
               "type": "Task",
               "id": "P1.M4.T1",
               "title": "Contraction-safe vocabulary boundaries (BUG-006)",
-              "status": "Planned",
+              "status": "Ready",
               "description": "`correct()` treats the apostrophe as a word boundary, so a `won -> one` rule rewrites \"I won't go\" to \"I one't go\". Treat U+0027/U+2019 as a word character when sandwiched between two alphanumerics.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T1.S1",
                   "title": "Treat an apostrophe between alphanumerics as a word character in correct()",
-                  "status": "Planned",
+                  "status": "Ready",
                   "story_points": 2,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/vocabulary.py:557-560 `_is_word_char(ch) = ch.isalnum() or ch == '_'`; `correct()` (562-608) tests the left neighbour `text[idx[pos-1]]` and the right neighbour `text[idx[end]]` with it, so `'` is a boundary and `won` matches inside `won't`.\n2. INPUT: `_fold_map(text)` (541-554: casefolded text + `idx` mapping folded position -> original index), `correct()`, and `pending_tail_start()` (610+, same boundary logic); tests/test_vocabulary_correct.py (21 tests incl. test_open_partial_waits_for_right_boundary).\n3. LOGIC: Add a helper that is true when the ORIGINAL char at a given index is `'` (U+0027) or `’` (U+2019) AND both its original neighbours are `str.isalnum()`. Use it at BOTH boundary checks of `correct()`: the LEFT boundary at folded `pos` is NOT a boundary when `text[idx[pos-1]]` is such an apostrophe (a match must not start mid-contraction), and the RIGHT boundary at folded `end` is NOT a boundary when `text[idx[end]]` is one. Guard text start/end and the folded-vs-original index difference through `_fold_map`. Keep right_closed hold semantics, longest-match, no chaining, casefold behavior, and `pending_tail_start` intact (add a test that `pending_tail_start('I won', rules)` still holds). Tests: `correct(\"I won't go\", {'one': ['won']}, right_closed=True)` unchanged; `don't stop` with `do not: [don]` unchanged; `I won the race` still becomes `I one the race`; the typographic `’`; an apostrophe at a word edge (`'won`, `won'`) stays a boundary; case-variant heard forms.\n4. OUTPUT: Contraction stems are never rewritten; whole-word/phrase behavior otherwise unchanged (all 21 existing tests pass).\n5. DOCS: [Mode A] Update the `correct()` and `_is_word_char` docstrings and the module docstring's boundary rule in vocabulary.py. README's vocabulary section does not spell out the boundary rule — no README change.",
@@ -228,14 +228,14 @@
               "type": "Task",
               "id": "P1.M4.T2",
               "title": "Bound FrameReader runaway-drain memory (BUG-007)",
-              "status": "Planned",
+              "status": "Researching",
               "description": "editor_protocol.FrameReader._drain_runaway keeps appending chunks until a newline or EOF with no cap, so a newline-less peer grows the buffer to stream size. Discard chunks instead of accumulating; only scan each chunk for the newline.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M4.T2.S1",
                   "title": "Make _drain_runaway discard chunks instead of accumulating them",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — voice_typing/editor_protocol.py:135-155 `_drain_runaway` loops `buf += chunk` until a newline/EOF with NO cap; `read_frame_bytes` (110-133) is correct (checks the cap before each recv). The module docstring promises 'never buffers past the cap'. Existing regression guards: tests/test_editor_protocol.py:130 `test_reader_oversize_with_newline_resyncs_then_next_frame`, :141 (coalesced variant), :244 (handle-level).\n2. INPUT: `FrameReader(recv, max_bytes=MAX_FRAME_BYTES, chunk_size=4096)`, the `_unread` protocol-handoff seam, the three resync tests above.\n3. LOGIC: Rewrite `_drain_runaway`: scan the CURRENT `buf` once for `\\n`; then for each further `chunk = self._recv(self._chunk)` search ONLY the chunk — on a hit set `self._unread = chunk[i+1:]` and return; on EOF/OSError clear `_unread` as today. Never append to an accumulating buffer (memory O(chunk_size)). Add a test with a `recv` stub yielding ~3 MiB of `z` in 64 KiB chunks with no newline, then a newline and a valid frame: assert `read_frame_bytes()` raises `FrameError('frame-too-large')`, the next read returns the valid frame (no phantom empty frame), and add a growth guard (e.g. a recv stub that fails the test if the reader's internal buffer exceeds max_bytes + chunk_size). Use a small max_bytes to keep it fast. MOCKING: the plain-callable `recv` already used by the file's tests.\n4. OUTPUT: A bounded drain that still resyncs; the three existing resync tests pass.\n5. DOCS: [Mode A] Update the FrameReader/module docstring wording to state the drain consumes through the newline WITHOUT buffering. No README change (MAX_FRAME_BYTES docs unchanged).",

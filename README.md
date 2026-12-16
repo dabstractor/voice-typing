@@ -372,6 +372,10 @@ While you speak:
   session (below) Stop always finishes the in-flight utterance regardless of
   `asr.graceful_stop`.
 
+`[output].graceful_stop` (the placement used by an older sample config) is accepted as a deprecated
+alias of `[asr].graceful_stop` — the value is applied and a `DeprecationWarning` is emitted once (shown
+with `PYTHONWARNINGS=default` or `-W default`; Python hides `DeprecationWarning` by default).
+
 Safety rails:
 
 - **Stranded tails freeze, never auto-delete.** If a commit can never land (a crash, an
