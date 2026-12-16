@@ -46,6 +46,7 @@ PRPs enable working code on the first attempt through:
    - **Level 4**: Execute specified validation from PRP
 
    **Each level must pass before proceeding to the next.**
+   Run each check as ONE foreground tool call (never in the background — see BACKGROUND CHECKS below); a check that never returned an exit status has not run.
 
 5. **Completion Verification**
    - Work through the Final Validation Checklist in the PRP
@@ -64,9 +65,10 @@ If a fundamental issue with the plan is found, halt and produce a thorough expla
 The following files and directories are managed by the orchestration pipeline and you must NEVER read, modify, delete, move, or reference them in any way:
 
 ### NEVER MODIFY:
-- The resolved PRD — `PRD.md` plus every companion doc below (READ-ONLY, owned by humans; the pipeline hashes all of it):
-  - `PRD.md` — PRD component (READ-ONLY, owned by humans; part of the resolved PRD)
+- The resolved PRD — `PRD.md` plus every companion doc below (SUBSTANCE read-only, owned by humans - formatting by quality-gate tools is always fine; the pipeline hashes all of it):
+  - `PRD.md` — PRD component (its SUBSTANCE is read-only, owned by humans; part of the resolved PRD)
 
+  FORMATTING IS ALWAYS OK AND ENCOURAGED: reformatting these files with the project's quality-gate tools (prettier, markdownlint --fix, editorconfig, the pre-commit hook, a pipeline pass) changes no substance and is welcome. When a check, hook or gate asks for a format, run it - do not work around it, do not revert it. Only the SUBSTANCE (words, numbers, requirements, structure, code, links) is human-owned; for that, report the needed change in your result.
 - `plan/` - The entire plan directory and all contents (owned by orchestrator)
 - `**/tasks.json` - Any tasks.json file anywhere (owned by orchestrator)
 - `**/prd_snapshot.md` - Any PRD snapshots (owned by orchestrator)
@@ -90,6 +92,11 @@ The following files and directories are managed by the orchestration pipeline an
 - NEVER wait on a process with `pgrep`/`pidof` using a pattern that appears in your own command line — your `bash -c` wrapper's command line contains that literal string, so `kill -0` targets the wrapper itself, always succeeds, and the wait NEVER exits.
 - To poll for a process, use the bracket trick (`pgrep -f '[v]alidate\.sh'`) so your own command line cannot match the pattern, or poll the artifact the process produces (log tail, done-flag file).
 - ALWAYS wrap any poll/wait command in `timeout 300 <cmd>` so it cannot hang the run.
+
+### BACKGROUND CHECKS (a real run lost an hour to this — and killed its own typecheck):
+- NEVER launch a required check with `bg_run`, `&`, `nohup`, `setsid` or any other background mechanism and then end your turn. This is a ONE-SHOT session: its background jobs are killed the moment you finish, a launch receipt is NOT a result, and "the check is running" is not a verdict.
+- Run every check in the FOREGROUND as one tool call with a timeout long enough for it (several minutes is normal; use the tool's timeout argument). Only a completed exit status counts.
+- After you exit, THE PIPELINE ITSELF runs the project's declared checks (none configured (no .prd/checks.json): the agent's own validation loop is the only gate.) against your tree. Do not report `issue` merely because a check of yours is still running; if a declared check fails you will be re-prompted with its exact output. Never disable, skip or weaken a check to make it pass.
 
 ### YOUR SCOPE:
 You may ONLY modify files in the `src/`, `tests/`, `lib/`, or other **implementation directories**.

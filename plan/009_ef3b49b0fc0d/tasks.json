@@ -766,7 +766,7 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "Ship the Neovim adapter",
-              "status": "Ready",
+              "status": "Complete",
               "description": "Keep an Insert-mode buffer/window pinned and insert each verified final via native byte-indexed buffer APIs, including on the live unsaved Pi external buffer. Per §4.8.1 E, adapt whisper.nvim's recording-toggle mapping pattern and lualine/statusline presentation (development reference only, license notices preserved) without its default bindings, whisper-stream process, model downloads or timer-driven insertion.",
               "subtasks": [
                 {
@@ -843,7 +843,7 @@
                   "type": "Subtask",
                   "id": "P1.M2.T2.S4",
                   "title": "Expose Neovim actions for independent opt-in use",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T5.S2",
