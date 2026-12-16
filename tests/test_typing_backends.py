@@ -216,6 +216,7 @@ def test_auto_tmux_paste_into_the_focused_pane_else_keystrokes(recorder, monkeyp
     front = focus.TmuxFront(4009648, "main", "%12", "/dev/pts/5", "zsh", 3, 9)
     state = {"front": front}
     monkeypatch.setattr(focus, "focused_tmux", lambda: state["front"])
+    monkeypatch.setattr(focus, "tmux_focus", lambda *a, **k: ("none", None))  # BUG-003: hermetic classifier
     b = make_backend(OutputConfig(backend="auto"))
     b.type_text("hello")
     b.press_backspace(2)
@@ -640,3 +641,78 @@ def test_press_backspace_is_abstract_on_abc():
 
     with pytest.raises(TypeError):
         _OnlyTypeText()  # press_backspace missing -> uninstantiable (genuinely abstract)
+
+
+# === BUG-003 / P1.M1.T3.S2: an ambiguous tmux target uses keystrokes, never a guessed pane ==========
+_AMBIG = "tmux target ambiguous"
+
+
+def _amb_backend(monkeypatch, *, seam_front, focus_state):
+    """make_backend('auto') with BOTH focus seams patched: focused_tmux (pane source) + tmux_focus."""
+    monkeypatch.setattr(focus, "focused_tmux", lambda: seam_front)
+    monkeypatch.setattr(focus, "tmux_focus", lambda *a, **k: focus_state)
+    return make_backend(OutputConfig(backend="auto"))
+
+
+def test_ambiguous_tmux_target_uses_keystrokes_not_a_guessed_pane(recorder, monkeypatch):
+    """Two tmux clients under ONE window pid: no load-buffer/paste-buffer/send-keys; wtype only."""
+    b = _amb_backend(monkeypatch, seam_front=None, focus_state=("ambiguous", None))
+    b.type_text("hello")
+    b.press_backspace(4)
+    assert recorder.argvs == [
+        ("wtype", "-d", "12", "--", "hello"),
+        ("wtype", "-d", "12", "-k", "Backspace", "-k", "Backspace", "-k", "Backspace", "-k", "Backspace"),
+    ]
+    assert not any(argv[0] == "tmux" for argv in recorder.argvs)
+
+
+def test_ambiguous_backspace_never_sends_tmux_send_keys(recorder, monkeypatch):
+    """The destructive half of BUG-003: a Rev-3 rewind must not BSpace a pane the engine never typed."""
+    b = _amb_backend(monkeypatch, seam_front=None, focus_state=("ambiguous", None))
+    b.press_backspace(9)
+    assert recorder.argvs == [("wtype", "-d", "12") + ("-k", "Backspace",) * 9]
+
+
+def test_ambiguous_warning_is_logged_once_per_transition(recorder, monkeypatch, caplog):
+    state = {"s": ("ambiguous", None)}
+    b = _amb_backend(monkeypatch, seam_front=None, focus_state=None)
+    monkeypatch.setattr(focus, "tmux_focus", lambda *a, **k: state["s"])
+    with caplog.at_level(logging.WARNING, logger="voice_typing.typing_backends"):
+        b.type_text("a"); b.type_text("b"); b.type_text("c")      # 3 deltas, still ambiguous
+        assert sum(_AMBIG in r.getMessage() for r in caplog.records) == 1
+        state["s"] = ("none", None); b.type_text("d")               # left ambiguity: silent, re-arms
+        state["s"] = ("ambiguous", None); b.type_text("e")          # ambiguous again: ONE new line
+        assert sum(_AMBIG in r.getMessage() for r in caplog.records) == 2
+    assert recorder.argvs == [("wtype", "-d", "12", "--", t) for t in "abcde"]
+
+
+def test_none_state_is_silent(recorder, monkeypatch, caplog):
+    b = _amb_backend(monkeypatch, seam_front=None, focus_state=("none", None))
+    with caplog.at_level(logging.WARNING, logger="voice_typing.typing_backends"):
+        b.type_text("x")
+    assert recorder.argvs == [("wtype", "-d", "12", "--", "x")]
+    assert not any(_AMBIG in r.getMessage() for r in caplog.records)
+
+
+def test_pane_comes_from_the_seam_never_from_the_classifier(recorder, monkeypatch):
+    a = focus.TmuxFront(1, "a", "%A", None, "zsh", 0, 0)
+    other = focus.TmuxFront(2, "b", "%B", None, "zsh", 0, 0)
+    # The classifier claims a DIFFERENT single client: the seam's front is the pane.
+    b = _amb_backend(monkeypatch, seam_front=a, focus_state=("single", other))
+    b.type_text("x")
+    assert recorder.argvs == [("tmux", "load-buffer", "-"), ("tmux", "paste-buffer", "-d", "-t", "%A")]
+    # The classifier claims 'single' but the seam says None: keystrokes, never %B.
+    recorder.calls.clear()
+    b = _amb_backend(monkeypatch, seam_front=None, focus_state=("single", other))
+    b.type_text("y")
+    assert recorder.argvs == [("wtype", "-d", "12", "--", "y")]
+
+
+def test_focus_state_classifier_bug_never_blocks_typing(recorder, monkeypatch, caplog):
+    def boom():
+        raise RuntimeError("classifier")
+    b = _amb_backend(monkeypatch, seam_front=None, focus_state=None)
+    monkeypatch.setattr(focus, "tmux_focus", boom)
+    with caplog.at_level(logging.WARNING, logger="voice_typing.typing_backends"):
+        b.type_text("x")                     # must not raise
+    assert recorder.argvs == [("wtype", "-d", "12", "--", "x")]

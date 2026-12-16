@@ -269,8 +269,16 @@ class TmuxBackend(TypingBackend):
     goes to the injected fallback, so ONE config value keeps dictation working everywhere.
     A failed tmux op falls back ONCE per call; a failed focus probe means "not tmux-focused".
 
+    The pane comes ONLY from focus.focused_tmux(), which returns a front ONLY when exactly ONE tmux
+    client runs under the focused window pid. With two or more (splits/tabs of ONE terminal: BUG-003)
+    the target is AMBIGUOUS and no pane is ever guessed: text and backspaces go to the injected
+    keystroke fallback (which lands in the focused split — the correct target) and ONE WARNING per
+    transition is logged. focus_state (default focus.tmux_focus) is consulted only to classify a None
+    as 'ambiguous' vs 'none'; it can never supply a pane.
+
     Constructor seams (unit tests inject): resolve() -> focus.TmuxFront | None (default
-    focus.focused_tmux) and runner (default subprocess.run).
+    focus.focused_tmux), focus_state() -> (state, front) (default focus.tmux_focus; used only to
+    explain a None), and runner (default subprocess.run).
     """
 
     def __init__(
@@ -279,18 +287,45 @@ class TmuxBackend(TypingBackend):
         *,
         resolve: Callable[[], object | None] | None = None,
         runner: Callable[..., Any] | None = None,
+        focus_state: "Callable[[], tuple[str, object | None]] | None" = None,
     ) -> None:
         self._fallback = fallback if fallback is not None else _WtypeWithFallback()
         self._resolve = resolve if resolve is not None else _focused_tmux
         self._runner = runner if runner is not None else subprocess.run
+        # BUG-003 / P1.M1.T3.S2: classifies a None front as 'ambiguous' vs 'none' (never yields a pane).
+        self._focus_state = focus_state if focus_state is not None else _tmux_focus
+        self._ambiguity_logged = False   # one WARNING per ambiguous transition, not per delta
 
     def _pane(self) -> str | None:
+        """The focused client's pane id, or None (-> keystroke fallback). NEVER a guessed pane (BUG-003).
+
+        The pane comes only from the resolve seam (focus.focused_tmux), which yields a front ONLY when
+        exactly one tmux client runs under the focused window pid. On None, focus_state says why:
+        'ambiguous' (two or more clients under ONE window pid — splits/tabs) logs ONE WARNING per
+        transition; 'none' is silent. A raising probe or classifier means "not tmux-focused".
+        """
         try:
             front = self._resolve()
         except Exception:  # noqa: BLE001 — a probe bug must never block typing
             logger.warning("tmux focus probe raised", exc_info=True)
             return None
-        return front.pane_id if front is not None else None
+        if front is not None:
+            self._ambiguity_logged = False
+            return front.pane_id
+        try:
+            state, _front = self._focus_state()
+        except Exception:  # noqa: BLE001 — a classifier bug must never block typing either
+            state = "none"
+        if state == "ambiguous":
+            if not self._ambiguity_logged:
+                logger.warning(
+                    "tmux target ambiguous (two or more tmux clients under the focused "
+                    "window); using keystrokes into the focused window"
+                )
+                self._ambiguity_logged = True
+        else:
+            self._ambiguity_logged = False
+        return None
 
     def type_text(self, text: str) -> None:
         if not text:
@@ -365,3 +400,13 @@ def _focused_tmux() -> "focus.TmuxFront | None":
     from voice_typing import focus
 
     return focus.focused_tmux()
+
+
+def _tmux_focus() -> "tuple[str, object | None]":
+    """Default focus_state seam of TmuxBackend: focus.tmux_focus() -> ('none'|'single'|'ambiguous', front).
+
+    Bound at CALL time so tests can patch focus.tmux_focus; consulted only to CLASSIFY a None
+    front (BUG-003 / P1.M1.T3.S2) — the pane itself always comes from the resolve seam."""
+    from voice_typing import focus
+
+    return focus.tmux_focus()
