@@ -13,7 +13,12 @@ against it together. Written FIRST (TDD) — it is RED until textproc.py lands.
 from __future__ import annotations
 
 from voice_typing.config import FilterConfig
-from voice_typing.textproc import apply_streaming_guards, clean
+from voice_typing.textproc import (
+    apply_streaming_guards,
+    clean,
+    has_unsafe_controls,
+    strip_unsafe_controls,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -205,3 +210,94 @@ def test_guards_no_cased_char_still_strips_mid_sentence_period():
     # "word." <-> "word and" waffle class at the source
     assert apply_streaming_guards("hi", ".") == ""
     assert apply_streaming_guards("hi", "5.") == "5"
+
+
+# ---------------------------------------------------------------------------
+# BUG-008 (P1.M4.T3.S1) — control-byte/bidi guard: strip_unsafe_controls /
+# has_unsafe_controls + the clean() step-1 application. The set is ONE
+# documented code-point set: C0 U+0000-U+001F, C1 U+0080-U+009F, zero-width
+# U+200B-U+200D / U+2060 / U+FEFF, bidi U+202A-U+202E / U+2066-U+2069.
+# ---------------------------------------------------------------------------
+
+def test_strip_deletes_ansi_escape_sequence():
+    # The item's flagship vector: a terminal color escape typed as VISIBLE text.
+    assert strip_unsafe_controls("hello \x1b[31mworld") == "hello [31mworld"
+
+
+def test_strip_deletes_nul_without_inserting_a_space():
+    # DELETE, never replace: NUL is not a word separator (Critical #4).
+    assert strip_unsafe_controls("nul\x00byte") == "nulbyte"
+
+
+def test_strip_deletes_zero_width_space():
+    assert strip_unsafe_controls("zero\u200bwidth") == "zerowidth"
+
+
+def test_strip_deletes_bidi_override_and_pop():
+    assert strip_unsafe_controls("a\u202Ecb\u202C") == "acb"
+
+
+def test_strip_deletes_c1_controls_and_bel():
+    assert strip_unsafe_controls("a\x85b\x9fc\x07d") == "abcd"  # NEL, APB, BEL
+
+
+def test_strip_deletes_zwj_word_joiner_and_bom():
+    assert strip_unsafe_controls("zw\u200dj\u2060word\ufeff") == "zwjword"
+
+
+def test_strip_deletes_bidi_isolates():
+    # U+2066 (LRI) iso U+2067 U+2068 U+2069 (RLI/FSI/PDI) x U+2069 → "isox"
+    assert strip_unsafe_controls("\u2066iso\u2067\u2068\u2069x\u2069") == "isox"
+
+
+def test_strip_is_identity_on_clean_text_including_empty():
+    clean_text = "Hello, world! café naïve 🐍 — 42 facts (really)."
+    assert strip_unsafe_controls(clean_text) == clean_text
+    assert strip_unsafe_controls("") == ""
+
+
+def test_has_unsafe_controls_true_for_every_range_group():
+    for ch in ("\x00", "\x9f", "\u200b", "\u2060", "\ufeff", "\u202a", "\u2069"):
+        assert has_unsafe_controls(ch), f"missed range group {ch!r}"
+        assert has_unsafe_controls(f"before{ch}after")
+
+
+def test_has_unsafe_controls_false_for_clean_unicode():
+    assert not has_unsafe_controls("Hello, world!")
+    assert not has_unsafe_controls("café naïve 🐍")
+    assert not has_unsafe_controls("")
+
+
+def test_has_unsafe_controls_tab_is_true_honest_c0():
+    # Critical #7: a tab IS C0 — the predicate does NOT special-case whitespace.
+    assert has_unsafe_controls("\t")
+    assert has_unsafe_controls("line1\nline2")
+
+
+def test_clean_applies_the_strip_to_the_item_vectors():
+    cfg = FilterConfig()
+    assert clean("hello \x1b[31mworld", cfg) == "hello [31mworld"
+    assert clean("nul\x00byte", cfg) == "nulbyte"
+    assert clean("zero\u200bwidth", cfg) == "zerowidth"
+    assert clean("a\u202Ecb\u202C", cfg) == "acb"
+
+
+def test_clean_min_chars_evaluates_the_stripped_result():
+    # Critical #5: 'a\x00' strips to 'a' (1 char) — below the default min_chars=2.
+    assert clean("a\x00", FilterConfig()) is None
+    assert clean("ab\x00", FilterConfig()) == "ab"
+
+
+def test_clean_blocklist_matches_after_stripping():
+    # The default blocklist holds "bye." — 'bye\x00' strips to 'bye' and matches.
+    assert clean("bye\x00", FilterConfig()) is None
+
+
+def test_clean_whitespace_contract_survives_the_strip_order():
+    # Critical #1 (join FIRST, strip SECOND): \t\n\r are C0 AND whitespace — the
+    # join collapses them to spaces before the strip can delete them (no fusion).
+    assert clean("Hello\tworld", FilterConfig()) == "Hello world"
+    assert clean("one\n\ntwo\r\nthree", FilterConfig()) == "one two three"
+    # Clean multi-word Unicode text is byte-identical through the whole pipeline.
+    text = "café naïve 🐍 — hello, world!"
+    assert clean(text, FilterConfig()) == text

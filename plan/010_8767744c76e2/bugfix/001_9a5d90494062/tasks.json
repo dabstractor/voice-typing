@@ -259,7 +259,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S1",
                   "title": "Add textproc.strip_unsafe_controls / has_unsafe_controls and apply in clean()",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 1,
                   "dependencies": [],
                   "context_scope": "CONTRACT DEFINITION:\n1. RESEARCH NOTE: Verified — textproc.clean step 1 is only `' '.join(text.split())`; ESC/NUL/BEL, U+200B and U+202E/U+202C pass verbatim (PRD repro). `clean()` is called only on the final paths (daemon.py:2308, 4184); typing_backends.py never filters. Vocabulary field validation (vocabulary.py:150-154) rejects only \\n/\\r.\n2. INPUT: `FilterConfig` (voice_typing/config.py:531), the clean() pipeline contract (PRD §4.7), tests/test_textproc.py (31 tests).\n3. LOGIC: Add a PURE `strip_unsafe_controls(text: str) -> str` and a predicate `has_unsafe_controls(text: str) -> bool` in voice_typing/textproc.py, both driven by ONE explicit, documented code-point set: C0 U+0000-U+001F, C1 U+0080-U+009F, zero-width U+200B-U+200D/U+2060/U+FEFF, bidi U+202A-U+202E/U+2066-U+2069. Call the strip in `clean()` step 1 (before the whitespace join; `\\t\\n\\r` are removed by the join anyway — document the order). Tests: `'hello \\x1b[31mworld'` -> `'hello [31mworld'`; `'nul\\x00byte'` -> `'nulbyte'`; `'zero\\u200bwidth'` -> `'zerowidth'`; `'a\\u202Ecb\\u202C'` -> `'acb'`; clean text is byte-identical to today; `min_chars` applies to the stripped result.\n4. OUTPUT: `textproc.strip_unsafe_controls` and `textproc.has_unsafe_controls` exported for P1.M4.T3.S2 (vocabulary validation) and P1.M4.T3.S3 (streaming choke point) — they MUST import these, never re-implement the set.\n5. DOCS: [Mode A] textproc.py module docstring PIPELINE list and `clean()` docstring: add the control-byte/bidi strip step (PRD §4.7 intent, §4.2 R.3 delivery rule).",
@@ -274,7 +274,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T3.S2",
                   "title": "Reject control/bidi characters in vocabulary term and heard fields",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 1,
                   "dependencies": [
                     "P1.M4.T3.S1"

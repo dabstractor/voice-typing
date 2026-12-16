@@ -6,7 +6,11 @@ so it is trivially unit-testable (PRD test T2).
 
 PIPELINE (PRD §4.7), in order:
   1. strip() + drop trailing newlines + collapse internal whitespace runs to
-     single spaces.
+     single spaces, THEN delete control/bidi code points (C0/C1 controls,
+     zero-width, bidi overrides — BUG-008; PRD §4.7 intent, §4.2sexies R.3
+     "No control bytes ... escape sequences"). ORDER MATTERS: the join runs
+     FIRST so whitespace-class C0 controls (\t\n\r) collapse to spaces as
+     before; the strip then deletes only the non-whitespace controls.
   2. reject (-> None) if len(cleaned) < cfg.min_chars.
   3. reject (-> None) if the lowercase, trailing-punctuation-stripped form of
      the cleaned text is in the blocklist (the blocklist is normalized the
@@ -26,6 +30,9 @@ CONSUMED BY: daemon.on_final (P1.M4.T1.S2) as:
     if txt is not None: <type txt + " " when cfg.output.append_space>
   and (P1.M2.T6.S1) voice_typing.streaming.StreamingOutput.on_partial, which applies
   apply_streaming_guards() to every delta/revised-tail before typing it.
+  Also P1.M4.T3.S2 (has_unsafe_controls — vocabulary field validation) and
+  P1.M4.T3.S3 (strip_unsafe_controls — the streaming type_text choke point); both
+  import these primitives and never re-implement the set.
 
 NO SIDE EFFECTS, NO I/O. Deterministic and pure.
 """
@@ -40,6 +47,47 @@ _TRAILING_PUNCT = (
     ".!?," + ";"
 )  # written split to avoid an editor auto-trim of trailing punctuation
 
+# ONE explicit, documented code-point set — the single source of truth for the
+# control-byte/bidi guard (BUG-008; PRD §4.7 intent, §4.2sexies R.3 "No control
+# bytes ... escape sequences"). Inclusive (lo, hi) ranges. Consumers (P1.M4.T3.S2
+# vocabulary validation, P1.M4.T3.S3 streaming choke point) MUST import the two
+# functions below — never re-implement this set. Deliberately OUT of the set:
+# U+00AD (soft hyphen — legitimate in words), U+200E/U+200F (LRM/RLM — debatable,
+# out of contract), and every other format char outside the contract.
+_UNSAFE_CONTROL_RANGES: tuple[tuple[int, int], ...] = (
+    (0x0000, 0x001F),  # C0 controls: NUL, BEL, ESC (ANSI/escape sequences in a terminal) ...
+    (0x0080, 0x009F),  # C1 controls (8-bit escape sequences)
+    (0x200B, 0x200D),  # zero-width space / non-joiner / joiner (invisible, corrupts typed text)
+    (0x202A, 0x202E),  # bidi embedding / override / pop (display spoofing: RLO)
+    (0x2060, 0x2060),  # word joiner
+    (0x2066, 0x2069),  # bidi isolates (LRI/RLI/FSI/PDI)
+    (0xFEFF, 0xFEFF),  # zero-width no-break space (BOM)
+)
+_UNSAFE_CONTROLS: frozenset[str] = frozenset(
+    chr(cp) for lo, hi in _UNSAFE_CONTROL_RANGES for cp in range(lo, hi + 1)
+)
+
+
+def strip_unsafe_controls(text: str) -> str:
+    """Delete every control/bidi code point in _UNSAFE_CONTROLS (BUG-008). PURE.
+
+    DELETE, never replace with a space: 'nul\\x00byte' -> 'nulbyte'. Clean text is
+    returned identically. Note: \\t\\n\\r are C0 members — clean() runs the
+    whitespace join BEFORE this strip so those collapse to spaces instead of being
+    deleted (word fusion); standalone callers deleting them here is the contract.
+    """
+    return "".join(ch for ch in text if ch not in _UNSAFE_CONTROLS)
+
+
+def has_unsafe_controls(text: str) -> bool:
+    """True iff `text` contains any member of _UNSAFE_CONTROLS (BUG-008). PURE; short-circuits.
+
+    Honest about ALL members: a tab is C0, so has_unsafe_controls("\\t") is True.
+    Callers that only care about visible corruption may compare len(text) vs
+    len(strip_unsafe_controls(text)).
+    """
+    return any(ch in _UNSAFE_CONTROLS for ch in text)
+
 
 def clean(text: str, cfg: FilterConfig) -> str | None:
     """Normalize + filter a finalized utterance (PRD §4.7).
@@ -52,12 +100,18 @@ def clean(text: str, cfg: FilterConfig) -> str | None:
     Returns:
         The cleaned text, or None if it should be dropped (too short, or a
         known hallucination). Never appends a space (the caller's job).
+        Control/bidi code points are deleted (never replaced) before the
+        length/blocklist gates.
     """
     # Step 1: strip + drop trailing newlines + collapse internal whitespace
-    # runs to single spaces. str.split() (no args) splits on ANY whitespace run
-    # and discards leading/trailing empties, so join() yields a fully-stripped,
-    # single-space-joined string in one expression.
-    cleaned = " ".join(text.split())
+    # runs to single spaces, THEN delete control/bidi code points (BUG-008).
+    # ORDER MATTERS: the join runs FIRST so whitespace-class C0 controls
+    # (\t\n\r) collapse to spaces as before; the strip then deletes only the
+    # non-whitespace controls (ESC/NUL/BEL, C1, zero-width, bidi). str.split()
+    # (no args) splits on ANY whitespace run and discards leading/trailing
+    # empties, so join() yields a fully-stripped, single-space-joined string in
+    # one expression. Clean text is unchanged.
+    cleaned = strip_unsafe_controls(" ".join(text.split()))
 
     # Step 2: min-length gate (on the CLEANED length).
     if len(cleaned) < cfg.min_chars:
