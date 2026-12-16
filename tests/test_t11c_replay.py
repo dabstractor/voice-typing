@@ -191,3 +191,130 @@ def test_verdict_rules(harness):
     # missing lag (paced lane not run): latency clause unevaluable, recall still decides
     assert v(0.5, 0.7, 2, 2, None, None) == "BENEFIT"
     assert v(0.5, 0.55, 2, 2, None, None) == "NO MEASUREABLE BENEFIT"
+
+# --- (h) BUG/T11c alias arm (plan/010 P1.M2.T1.S1) ------------------------------------------------
+def test_alias_profile_adds_exactly_one_rule(harness, tmp_path):
+    """The alias profile (hints ON + corrections) carries EXACTLY ONE rule mapping the
+    configured heard variant to the term; the hint-only store stays rule-free."""
+    from voice_typing.vocabulary import correct
+
+    terms = ("hyprland", "kitty")
+    hints, counts = harness.build_profile(tmp_path, terms, alias=("hyprland", "Hyperland"))
+    assert hints == list(terms)
+    assert counts["alias"] == ("hyprland", "Hyperland")
+    rules = counts["alias_rules"]
+    # compile_rules adds an implicit SELF-rule for a term with corrections; the heard
+    # variant must map to the term EXACTLY ONCE.
+    heard_rules = [r for r in rules if r.heard.casefold() == "hyperland"]
+    assert len(heard_rules) == 1, heard_rules
+    assert heard_rules[0].term == "hyprland"
+    assert correct("I use Hyperland daily", rules, right_closed=True) == "I use hyprland daily"
+    # the no-alias call is byte-identical: hint-only, rules == [], no alias data
+    _h2, counts2 = harness.build_profile(tmp_path / "noalias", terms)
+    assert counts2["rules_on"] == 0 and counts2["rules_off"] == 0
+    assert "alias" not in counts2 and "alias_rules" not in counts2
+
+
+def test_alias_rows_exact_is_case_sensitive_and_heard_counted(harness):
+    """exact = the configured (CASE-SENSITIVE) spelling in the corrected final;
+    heard_in_on counts the HEARD variant in the corrections-OFF (ON) final;
+    non-domain utterances are excluded."""
+    utts = [
+        harness.Utterance(uid="d01", category="domain", text="I use hyprland daily.",
+                          terms=(), source="tts"),
+        harness.Utterance(uid="d02", category="domain", text="config in neovim.",
+                          terms=(), source="tts"),
+        harness.Utterance(uid="u01", category="unrelated", text="bread milk apples.",
+                          terms=(), source="tts"),
+    ]
+    on = {"d01": harness.ArmResult(arm="on", final="Hyperland rocks"),
+          "d02": harness.ArmResult(arm="on", final="neovim rocks")}
+    al = {"d01": harness.ArmResult(arm="alias", final="hyprland rocks"),
+          "d02": harness.ArmResult(arm="alias", final="Hyprland rocks")}
+    rows = harness.alias_rows(utts, on, al, "hyprland", "Hyperland")
+    assert [r.uid for r in rows] == ["d01", "d02"]      # u01 excluded (non-domain)
+    assert rows[0].exact is True                         # "hyprland" in "hyprland rocks"
+    assert rows[0].heard_in_on == 1                      # "Hyperland" in the ON final
+    assert rows[1].exact is False                        # "Hyprland" is NOT "hyprland"
+    assert rows[1].heard_in_on == 0                      # no heard variant in the ON final
+    summary = harness.summarize_alias(rows, "hyprland", "Hyperland")
+    assert (summary.domain_utts, summary.exact, summary.heard_total_on) == (2, 1, 1)
+
+
+def test_verdict_signature_has_no_alias_argument(harness):
+    """The evidence rule is STRUCTURAL: verdict() sees off/on only — no alias parameter."""
+    import inspect
+
+    params = list(inspect.signature(harness.verdict).parameters)
+    assert params == ["rec_off", "rec_on", "subs_off", "subs_on", "lag_off", "lag_on"]
+    assert harness.verdict(0.5, 0.7, 2, 2, 1.0, 1.1) == "BENEFIT"
+
+
+def test_default_out_is_round_agnostic_and_copy_to_none(harness):
+    """--out defaults under the gitignored tools/asr-lab/results/ (NO plan/ component);
+    --copy-to defaults to None (no copy unless explicit)."""
+    out = str(harness.DEFAULT_OUT)
+    assert out.endswith("tools/asr-lab/results/t11c")
+    assert "plan" not in Path(out).parts
+    gitignore = (harness.REPO / ".gitignore").read_text(encoding="utf-8")
+    assert "tools/asr-lab/results/" in gitignore
+    assert harness.DEFAULT_COPY_TO is None
+    args = harness._parse_args([])
+    assert args.out == out
+    assert args.copy_to is None
+
+
+def test_help_documents_alias_and_defaults():
+    proc = subprocess.run([PYTHON, str(SCRIPT), "--help"], capture_output=True,
+                          text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert "--alias" in proc.stdout
+    assert "hyprland:Hyperland" in proc.stdout
+    assert "tools/asr-lab/results/" in proc.stdout
+    assert "plan/009" not in proc.stdout, "no prior-round plan paths in the defaults"
+
+
+def test_dry_run_table_includes_alias_arm(tmp_path):
+    """The dry run (EMPTY PATH) prints the alias arm + the new default record path and
+    still imports nothing heavy."""
+    empty_bin = tmp_path / "emptybin"
+    empty_bin.mkdir()
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(
+        "import runpy, sys\n"
+        "sys.argv = ['t11c_replay.py', '--dry-run', '--scratch-root', "
+        f"{str(tmp_path)!r}, '--out', {str(tmp_path)!r}]\n"
+        "code = 0\n"
+        "try:\n"
+        f"    runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+        "except SystemExit as e:\n"
+        "    code = e.code if isinstance(e.code, int) else 0\n"
+        "bad = [k for k in sys.modules if k.split('.')[0] in "
+        f"{_HEAVY_ROOTS!r} or k in {_HEAVY_EXACT!r}]\n"
+        "print('HEAVY-LEAK:', bad)\n"
+        "print('EXIT:', code)\n"
+        "sys.exit(1 if bad else 0)\n",
+        encoding="utf-8")
+    proc = subprocess.run([PYTHON, str(wrapper)], capture_output=True, text=True,
+                          timeout=90, env={"PATH": str(empty_bin), "HOME": str(tmp_path)})
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert "HEAVY-LEAK: []" in proc.stdout, "dry run must import nothing heavy"
+    assert "EXIT: 0" in proc.stdout
+    assert "alias" in proc.stdout
+    assert "hyprland <- Hyperland" in proc.stdout
+    assert "results/t11c" in proc.stdout, "the new default record path must be shown"
+
+
+def test_forced_not_run_record_has_alias_section(tmp_path):
+    """The NOT RUN record carries the alias section header, marked not-run (never
+    fabricated rows)."""
+    proc = subprocess.run(
+        [PYTHON, str(SCRIPT), "--min-free-mib", "999999",
+         "--scratch-root", str(tmp_path), "--out", str(tmp_path)],
+        capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 3, (proc.returncode, proc.stdout, proc.stderr)
+    text = (tmp_path / "t11c_results.md").read_text(encoding="utf-8")
+    assert "## Alias confirmation" in text
+    idx = text.index("## Alias confirmation")
+    section = text[idx:idx + 400]
+    assert "not run" in section.lower(), "the alias section must be marked not-run"

@@ -198,14 +198,14 @@
               "type": "Task",
               "id": "P1.M2.T1",
               "title": "Extend the T11c harness with the corrections-enabled alias arm",
-              "status": "Ready",
+              "status": "Complete",
               "description": "tools/asr-lab/t11c_replay.py is hint-only by its own docstring; PRD T11c additionally requires confirming that a recurring alias yields the exact final spelling with corrections enabled. Its default output paths also still point at the prior round's directories.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T1.S1",
                   "title": "Add the corrections-enabled alias arm and round-agnostic output defaults",
-                  "status": "Ready",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M1.T3.S2"
@@ -223,14 +223,14 @@
               "type": "Task",
               "id": "P1.M2.T2",
               "title": "GPU-gated T11c evidence run",
-              "status": "Planned",
+              "status": "Researching",
               "description": "Run the completed harness on a quiet GPU and record the outcome under this round's architecture directory.",
               "subtasks": [
                 {
                   "type": "Subtask",
                   "id": "P1.M2.T2.S1",
                   "title": "Run T11c (A/B + alias arm) and record the result",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M2.T1.S1"

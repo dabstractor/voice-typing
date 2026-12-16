@@ -3,12 +3,16 @@
 Replays a pinned, category-balanced utterance set (domain terms in sentences / plausible
 confusables / unrelated sentences) through the REAL daemon decode path (the shipped
 PromptedExecutor + AudioToTextRecorder wiring) TWICE — hotword hints OFF vs ON with an EMPTY
-correction set, so ONLY recognition differs — and writes one bounded evidence record
-(``t11c_results.md``). When the GPU is busy or CUDA is unavailable it writes the same record
-with ``Status: NOT RUN`` and the reason, and exits 3. NOT RUN is a first-class outcome: the
-harness never fabricates a benefit, never counts deterministic ``--instead-of``-style
-replacements as recognition, never runs or stops the daemon, and touches nothing under
-voice_typing/ or integrations/.
+correction set, so ONLY recognition differs — PLUS a third ALIAS arm that confirms a
+recurring domain term's configured spelling with corrections ENABLED (the daemon's own
+final-acceptance ``correct(..., right_closed=True)``; ``--alias TERM:HEARD``, default
+``hyprland:Hyperland``). The OFF/ON arms stay correction-free; the alias arm's deterministic
+replacements are reported in their own section and are NEVER counted as recognition
+improvement. Writes one bounded evidence record (``t11c_results.md``). When the GPU is busy
+or CUDA is unavailable it writes the same record with ``Status: NOT RUN`` and the reason, and
+exits 3. NOT RUN is a first-class outcome: the harness never fabricates a benefit, never
+counts deterministic ``--instead-of``-style replacements as recognition, never runs or stops
+the daemon, and touches nothing under voice_typing/ or integrations/.
 
 Usage:
     timeout 600 ../../.venv/bin/python t11c_replay.py [options]     # from tools/asr-lab
@@ -17,10 +21,19 @@ Usage:
 Options:
     --out DIR            record directory (record written as DIR/t11c_results.md). A path
                          ending in .md is taken as the record FILE itself.
-                         Default: plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/P1M4T6S1
-    --copy-to DIR        best-effort copy of the record (architecture/). A .md path is the
-                         file. Failure prints "not copied: ..." — never fatal.
-                         Default: plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/architecture
+                         Default: tools/asr-lab/results/t11c (gitignored — round-agnostic;
+                         a committed copy only via an explicit --out/--copy-to)
+    --copy-to DIR        best-effort copy of the record (e.g. architecture/). A .md path is
+                         the file. Failure prints "not copied: ..." — never fatal.
+                         Default: none (no copy unless the flag is passed explicitly)
+    --alias TERM:HEARD   the ALIAS arm: a recurring domain term (TERM, the configured
+                         spelling) plus the heard spelling it corrects (default
+                         hyprland:Hyperland). The arm decodes the SAME utterances with
+                         hints ON and applies the daemon's final-acceptance correction
+                         (correct(final, rules, right_closed=True)); rows report whether the
+                         final spells TERM exactly (case-sensitive) and how often the heard
+                         variant appeared in the corrections-OFF arm. Replacements are never
+                         recognition evidence. An empty value disables the arm.
     --min-free-mib N     preflight VRAM threshold (default 3072). free = total - used from
                          nvidia-smi; below threshold => NOT RUN (gpu_busy), exit 3.
     --max-utterances N   truncate category-balanced (default 12; hard cap 40; >40 is a usage
@@ -32,8 +45,8 @@ Options:
                          decode only; paced = the T1 real-time feed pattern (partials +
                          finals + latency).
     --terms-file PATH    one term per line (replaces the PINNED default term list). Terms
-                         only — the profile is hint-only; correction spellings are T11b's
-                         evidence and are out of scope here.
+                         only — the OFF/ON profiles stay hint-only; the corrections-enabled
+                         confirmation is the ALIAS arm's job (``--alias``).
     --scratch-root DIR   parent of the scratch dir (default $TMPDIR or /tmp). ONE bounded
                          mkdtemp(prefix="t11c-") holds the XDG store + synthesized WAVs
                          (<= ~5 MB) and is removed on exit (finally + atexit).
@@ -119,6 +132,12 @@ _LOUD_MEAN = 200        # int16 mean-|sample| threshold for a "speech" slice (PR
 _FINAL_WAIT_S = 90.0    # per-utterance paced final wait; a timeout means WEDGED -> exit 1
 _RECORD_MAX_LINES = 300
 _FINAL_TRUNC = 60
+# Round-agnostic output defaults (plan/010 P1.M2.T1.S1): the record lands under the
+# GITIGNORED tools/asr-lab/results/ tree; a committed copy only via an explicit
+# --out/--copy-to. Nothing under plan/ is written by default.
+DEFAULT_OUT = REPO / "tools" / "asr-lab" / "results" / "t11c"
+DEFAULT_COPY_TO = None
+DEFAULT_ALIAS = "hyprland:Hyperland"
 
 
 class HarnessFailure(Exception):
@@ -137,8 +156,9 @@ class Utterance:
 
 @dataclasses.dataclass
 class ArmResult:             # one utterance x one arm
-    arm: str                 # "off" | "on"
-    final: str               # RAW hypothesis (never corrected)
+    arm: str                 # "off" | "on" | "alias"
+    final: str               # RAW hypothesis (never corrected) — for the ALIAS arm, the
+                             # corrected final (the daemon's final-acceptance rewrite)
     decode_ms: float | None = None          # final lane
     first_partial_s: float | None = None    # paced lane: first partial - speech onset
     final_lag_s: float | None = None        # paced lane: final callback - last speech sample
@@ -156,6 +176,25 @@ class CategoryStats:         # per category x arm — the numbers in the record
     final_lag_med: float | None = None
     final_lag_p95: float | None = None
     churn_med: int | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class AliasRow:              # one DOMAIN utterance x (ON arm, ALIAS arm) — the T11c
+    uid: str                 # confirmation table. exact is CASE-SENSITIVE (the PRD's
+    category: str            # "exact final spelling … configured casing"); heard_in_on
+    on_final: str            # counts the HEARD variant in the corrections-OFF final.
+    alias_final: str         # hints ON + correct(final, rules, right_closed=True)
+    exact: bool
+    heard_in_on: int
+
+
+@dataclasses.dataclass
+class AliasSummary:
+    term: str
+    heard: str
+    domain_utts: int = 0
+    exact: int = 0
+    heard_total_on: int = 0
 
 
 # --- metric law: pure functions (the hermetic test pins these) ---------------------------------
@@ -222,6 +261,38 @@ def unwanted_substitutions(pairs: list[tuple[str, str]],
             if h > r:
                 total += h - r
     return total
+
+
+def alias_rows(utts: list[Utterance], on_results: dict, alias_results: dict,
+               term: str, heard: str) -> list[AliasRow]:
+    """Per-DOMAIN-utterance alias confirmation rows (PRD T11c acceptance #15).
+
+    exact = the configured spelling occurs in the CORRECTED final — CASE-SENSITIVE
+    ("hyprland" in "hyprland rocks"; "Hyprland" is NOT exact). heard_in_on counts the
+    HEARD variant in the corrections-OFF (ON-arm) final via normalized whole-word n-grams
+    (0 when absent). Non-domain utterances carry no configured term -> excluded. Pure.
+    """
+    needle = norm_tokens(heard)
+    rows: list[AliasRow] = []
+    for u in utts:
+        if u.category != "domain":
+            continue
+        on = on_results.get(u.uid)
+        al = alias_results.get(u.uid)
+        if on is None or al is None:
+            continue
+        rows.append(AliasRow(uid=u.uid, category=u.category,
+                             on_final=on.final, alias_final=al.final,
+                             exact=(term in al.final),
+                             heard_in_on=count_ngram(norm_tokens(on.final), needle)))
+    return rows
+
+
+def summarize_alias(rows: list[AliasRow], term: str, heard: str) -> AliasSummary:
+    """Pure aggregate of the alias rows (never feeds verdict()/term-recall)."""
+    return AliasSummary(term=term, heard=heard, domain_utts=len(rows),
+                        exact=sum(1 for r in rows if r.exact),
+                        heard_total_on=sum(r.heard_in_on for r in rows))
 
 
 def _median(vals: list[float]) -> float | None:
@@ -304,14 +375,22 @@ def preflight(min_free_mib: int) -> tuple[bool, dict]:
 
 
 # --- profile build (REAL store code, scratch XDG) -----------------------------------------------
-def build_profile(scratch: Path, terms: tuple[str, ...] | list[str]) -> tuple[list[str], dict]:
+def build_profile(scratch: Path, terms: tuple[str, ...] | list[str],
+                  alias: tuple[str, str] | None = None) -> tuple[list[str], dict]:
     """Build the hint-only "t11c" profile in a SCRATCH XDG and resolve both arms.
 
-    PROHIBITION (PRD §4.11 / BUG-005): terms are added WITHOUT ``instead_of=`` (no correction
-    spelling ever) — deterministic replacements are T11b's evidence, never recognition
-    evidence. The harness never applies the correction pass to a hypothesis; the profile is
-    hint-only and ``rules == []`` is asserted below (the record states corrections:
-    disabled (rules=0)).
+    PROHIBITION (PRD §4.11 / BUG-005): the OFF/ON terms are added WITHOUT ``instead_of=``
+    (no correction spelling ever) — deterministic replacements are never recognition
+    evidence. The OFF/ON arms never apply the correction pass; that profile is hint-only
+    and ``rules == []`` is asserted below (the record states corrections: disabled
+    (rules=0)).
+    ``alias=(TERM, HEARD)`` (plan/010 P1.M2.T1.S1) builds a SECOND profile in a separate
+    store dir (scratch/xdg-alias, profile "t11c-alias"): every term as a hint PLUS the
+    recurring term's ``instead_of=HEARD`` correction — the daemon's own final-acceptance
+    configuration (PRD §4.11 / acceptance #15). Its hints + compiled rules ride back in
+    ``counts`` (alias/alias_hints/alias_rules); the ALIAS arm applies
+    ``correct(final, rules, right_closed=True)`` and is reported SEPARATELY — verdict()
+    and term-recall see off/on only. The no-alias path is byte-identical.
     Returns (on_arm_hints, counts). Hints travel as list[str], never a pre-joined string.
     """
     from voice_typing.vocabulary import VocabularyStore, store_path  # stdlib-only module
@@ -325,8 +404,25 @@ def build_profile(scratch: Path, terms: tuple[str, ...] | list[str]) -> tuple[li
     assert on.rules == [], "hint-only profile must yield NO rewrite rules"
     assert off.hints == [], "the off arm must carry no hints"
     assert off.rules == [], "the off arm must carry no rules"
-    return list(on.hints), {"terms": len(terms),
-                            "rules_on": len(on.rules), "rules_off": len(off.rules)}
+    counts: dict = {"terms": len(terms),
+                    "rules_on": len(on.rules), "rules_off": len(off.rules)}
+    if alias is None:
+        return list(on.hints), counts
+    # --- the ALIAS profile: a SEPARATE store dir; the hint-only store stays rule-free ---
+    term, heard = alias
+    sta = VocabularyStore(store_path(xdg_config_home=str(scratch / "xdg-alias")))
+    for t in terms:
+        sta.add(t, profile="t11c-alias")
+    sta.add(term, instead_of=heard, profile="t11c-alias")
+    eff = sta.effective("t11c-alias")
+    # compile_rules adds an implicit SELF-rule for a term WITH corrections; pin that the
+    # configured heard variant maps to the term exactly once.
+    heard_rules = [r for r in eff.rules if r.heard.casefold() == heard.casefold()]
+    assert len(heard_rules) == 1 and heard_rules[0].term == term, (eff.rules, alias)
+    counts["alias"] = (term, heard)
+    counts["alias_hints"] = list(eff.hints)
+    counts["alias_rules"] = list(eff.rules)
+    return list(on.hints), counts
 
 
 # --- utterance set ------------------------------------------------------------------------------
@@ -664,8 +760,38 @@ def _trunc(s: str) -> str:
     return (s[:_FINAL_TRUNC] + "…") if len(s) > _FINAL_TRUNC else (s or "∅")
 
 
+def _render_alias_section(alias, arows, asummary, lane: str) -> list[str]:
+    """The ALIAS confirmation section (PRD T11c acceptance #15). Structural evidence rule:
+    deterministic replacements are reported HERE and never fed to verdict()/term-recall."""
+    lines = ["", "## Alias confirmation (corrections enabled)", ""]
+    if alias is None:
+        lines += ["Not run — the alias arm is disabled (--alias \"\").", ""]
+        return lines
+    term, heard = alias
+    if not arows:
+        lines += [f"Not run — the {lane} lane produced no final-lane alias results.", ""]
+        return lines
+    lines += [f"Arm: the same utterances decoded with hints ON, then the daemon's own "
+              f"final-acceptance correction ``correct(final, rules, right_closed=True)`` "
+              f"(profile term {term!r} <- heard {heard!r}).", "",
+              "| uid | cat | ON final (raw) | ALIAS final (corrected) | exact | heard in ON |",
+              "|---|---|---|---|---|---|"]
+    for r in arows:
+        lines.append(f"| {r.uid} | {r.category} | {_trunc(r.on_final)} | "
+                     f"{_trunc(r.alias_final)} | {'yes' if r.exact else 'no'} | "
+                     f"{r.heard_in_on} |")
+    lines += ["",
+              f"Summary: {asummary.exact}/{asummary.domain_utts} domain utterances spell the "
+              f"configured term EXACTLY (case-sensitive {term!r}); the heard variant {heard!r} "
+              f"appeared {asummary.heard_total_on}x in the corrections-OFF (ON) finals.",
+              "",
+              "Deterministic replacements are not evidence that recognition improved; see "
+              "the OFF/ON sections for that."]
+    return lines
+
+
 def render_not_run(env: dict, min_free_mib: int) -> list[str]:
-    lines = ["# T11c — hotword hint replay (hints OFF vs ON)", "",
+    lines = ["# T11c — hotword hint replay (hints OFF vs ON) + alias confirmation", "",
              "Status: NOT RUN",
              f"reason: {env.get('reason', 'unknown')}",
              f"detail: {env.get('detail', '')}"]
@@ -679,7 +805,10 @@ def render_not_run(env: dict, min_free_mib: int) -> list[str]:
               f"- GPU: {env.get('gpu', '?')}  used/total/free: {env.get('used_mib', '?')}/"
               f"{env.get('total_mib', '?')}/{env.get('free_mib', '?')} MiB",
               f"- generated: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
-              ""]
+              "",
+              "## Alias confirmation (corrections enabled)", "",
+              "Not run — no record was produced (see Status above); alias rows are never "
+              "fabricated.", ""]
     return lines[:_RECORD_MAX_LINES]
 
 
@@ -687,8 +816,10 @@ def render_record(env: dict, cfg, fit: dict, terms: tuple[str, ...], utts: list[
                   rows: list[tuple[Utterance, ArmResult, ArmResult]], stats: dict,
                   verdict_text: str, caveats: list[str], fw_version: str | None,
                   git_head: str | None, unverified: list[str], mix: str, run_s: float,
-                  lane: str) -> list[str]:
-    lines = ["# T11c — hotword hint replay (hints OFF vs ON)", "",
+                  lane: str, alias: tuple[str, str] | None = None,
+                  arows: list | None = None,
+                  asummary: "AliasSummary | None" = None) -> list[str]:
+    lines = ["# T11c — hotword hint replay (hints OFF vs ON) + alias confirmation", "",
              "Status: RUN",
              f"PRD §4.11 / BUG-005, test plan T11c, acceptance #15. Lane: {lane}. "
              f"Wall time: {run_s:.0f}s.",
@@ -718,8 +849,9 @@ def render_record(env: dict, cfg, fit: dict, terms: tuple[str, ...], utts: list[
               "never entries; fitted with the real tokenizer into the _HINT_TOKEN_CAP "
               "budget)",
               f"- OFF arm hotwords: applied={fit['off_applied']} (state=none)",
-              "- Every metric below is computed on the RAW hypothesis; the correction pass "
-              "is never applied (alias->spelling confirmation is T11b evidence).",
+              "- Every OFF/ON metric below is computed on the RAW hypothesis (corrections "
+              "disabled); the corrections-enabled ALIAS arm is reported in its own section — "
+              "deterministic replacements are never recognition evidence.",
               "",
               f"## Utterance set (n={len(utts)})", "",
               "| uid | category | source | derived terms | reference |",
@@ -767,6 +899,7 @@ def render_record(env: dict, cfg, fit: dict, terms: tuple[str, ...], utts: list[
             hit_cell = f"{len(hit_off)}/{len(u.terms)} -> {len(hit_on)}/{len(u.terms)}"
         lines.append(f"| {u.uid} | {u.category} | {ref_terms} | {hit_cell} | "
                      f"{subs_off}->{subs_on} | {_trunc(off.final)} | {_trunc(on.final)} |")
+    lines += _render_alias_section(alias, arows, asummary, lane)
     lines += ["",
               "## Verdict", "",
               f"{verdict_text}", "",
@@ -897,7 +1030,8 @@ def _summarize(rows: list[tuple[Utterance, ArmResult, ArmResult]], terms: tuple[
     caveats = [
         "synthetic espeak voice unless voice: clips were included (check the audio mix line)",
         f"n = {len(rows)} utterances",
-        "corrections disabled — alias->spelling is T11b evidence",
+        "OFF/ON arms: corrections disabled (rules=0) — the corrections-enabled alias "
+        "confirmation is reported in its own section",
         "evidence for the PRD owner's judgement, not an automatic pass",
     ]
     if lag_off is None or lag_on is None:
@@ -915,7 +1049,7 @@ def _real_run(args, scratch: Path, terms: tuple[str, ...], env: dict) -> int:
     from voice_typing.prompt_engine import PromptedExecutor
 
     cfg = VoiceTypingConfig.load()  # the daemon's own config (XDG -> repo search order)
-    hints, fit = build_profile(scratch, terms)
+    hints, fit = build_profile(scratch, terms, alias=args.alias)
     utts = build_utterances(terms, args.max_utterances)
     synthesize(scratch, utts)
 
@@ -931,9 +1065,21 @@ def _real_run(args, scratch: Path, terms: tuple[str, ...], env: dict) -> int:
     lang = cfg.asr.language or "en"
 
     fit.update({"on_applied": 0, "on_omitted": 0, "on_states": [], "off_applied": 0})
-    empty = {"off": 0, "on": 0}
-    total = {"off": 0, "on": 0}
+    # ALIAS arm (plan/010 P1.M2.T1.S1): hints ON + the daemon's final-acceptance
+    # correction, reported SEPARATELY — it never feeds verdict()/term-recall. Final lane
+    # only (the confirmation is about spelling, not latency); a paced-only run skips it.
+    alias = args.alias                      # (term, heard) | None
+    alias_lane = alias is not None and args.lane in ("both", "final")
+    arms = ("off", "on") + (("alias",) if alias is not None else ())
+    empty = {a: 0 for a in arms}
+    total = {a: 0 for a in arms}
     rows: list[tuple[Utterance, ArmResult, ArmResult]] = []
+    on_by_uid: dict[str, ArmResult] = {}
+    alias_by_uid: dict[str, ArmResult] = {}
+    if alias is not None:
+        from voice_typing.vocabulary import correct  # stdlib-only; the daemon's final pass
+        alias_hints = fit.get("alias_hints") or []
+        alias_rules = fit.get("alias_rules") or []
 
     rec = col = helpers = None
     if args.lane in ("both", "paced"):
@@ -963,11 +1109,18 @@ def _real_run(args, scratch: Path, terms: tuple[str, ...], env: dict) -> int:
             discard = i == 0
             r_fin_off = r_fin_on = res_fin_off = res_fin_on = None
             r_pac_off = r_pac_on = res_pac_off = res_pac_on = None
+            r_fin_alias = None
             if args.lane in ("both", "final"):
                 audio_f32 = _load_audio(utt_wav(utt, scratch), "float32")
                 r_fin_off, res_fin_off = run_final_lane(executor, utt, None, lang, audio_f32)
                 r_fin_on, res_fin_on = run_final_lane(executor, utt, hints, lang, audio_f32)
                 _check_off(res_fin_off)
+                if alias_lane:
+                    r_raw, _res_alias = run_final_lane(executor, utt, alias_hints, lang,
+                                                       audio_f32)
+                    r_fin_alias = dataclasses.replace(
+                        r_raw, arm="alias",
+                        final=correct(r_raw.final, alias_rules, right_closed=True))
             if args.lane in ("both", "paced"):
                 samples = _load_audio(utt_wav(utt, scratch), "int16")
                 r_pac_off, res_pac_off = run_paced_lane(rec, executor, utt, None, lang,
@@ -980,11 +1133,17 @@ def _real_run(args, scratch: Path, terms: tuple[str, ...], env: dict) -> int:
             off = _merge_arm("off", r_fin_off, r_pac_off)
             on = _merge_arm("on", r_fin_on, r_pac_on)
             rows.append((utt, off, on))
+            on_by_uid[utt.uid] = on
             for arm in ("off", "on"):
                 r = off if arm == "off" else on
                 total[arm] += 1
                 if not r.final.strip():
                     empty[arm] += 1
+            if r_fin_alias is not None:
+                alias_by_uid[utt.uid] = r_fin_alias
+                total["alias"] += 1
+                if not r_fin_alias.final.strip():
+                    empty["alias"] += 1
             # hint-fit counts from the MEASURED installs (final lane preferred; paced when
             # the final lane did not run) — counts only, never entries.
             res_off = res_fin_off if res_fin_off is not None else res_pac_off
@@ -1003,18 +1162,24 @@ def _real_run(args, scratch: Path, terms: tuple[str, ...], env: dict) -> int:
 
     # transcribe() NEVER raises (empty on failure): >50% empty finals in an arm is a MODEL
     # failure, never data (PRP Known Gotchas).
-    for arm in ("off", "on"):
+    for arm in arms:
         if total[arm] and empty[arm] / total[arm] > 0.5:
             raise HarnessFailure(
                 f">50% empty finals in the {arm!r} arm ({empty[arm]}/{total[arm]}) — model "
                 "failure, not data")
 
     stats, verdict_text, caveats, unverified = _summarize(rows, terms, env)
+    arows: list[AliasRow] = []
+    asummary: AliasSummary | None = None
+    if alias is not None:
+        arows = alias_rows(utts, on_by_uid, alias_by_uid, alias[0], alias[1])
+        asummary = summarize_alias(arows, alias[0], alias[1])
     mix = (f"{sum(1 for u in utts if u.source == 'tts')} pinned TTS + "
            f"{sum(1 for u in utts if u.source != 'tts')} real voice clips")
     lines = render_record(env, cfg, fit, terms, utts, rows, stats, verdict_text, caveats,
                           _FW_VERSION[0], _GIT_HEAD[0], unverified, mix,
-                          time.time() - t_start, args.lane)
+                          time.time() - t_start, args.lane,
+                          alias=alias, arows=arows, asummary=asummary)
     _write_record(_record_path(args.out), _copy_path(args.copy_to), lines)
     return 0
 
@@ -1026,12 +1191,17 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--out",
-                   default=str(REPO / "plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/P1M4T6S1"),
-                   help="record directory (DIR/t11c_results.md); a .md path is the file")
-    p.add_argument("--copy-to",
-                   default=str(REPO / "plan/009_ef3b49b0fc0d/bugfix/003_60b4123602a1/architecture"),
-                   help="best-effort copy target (architecture/); failure prints a reason")
+    p.add_argument("--out", default=str(DEFAULT_OUT),
+                   help="record directory (DIR/t11c_results.md); a .md path is the file "
+                        "(default: the gitignored tools/asr-lab/results/t11c)")
+    p.add_argument("--copy-to", default=None,
+                   help="best-effort copy target (e.g. an architecture/ dir); failure prints "
+                        "a reason (default: none — no copy unless passed explicitly)")
+    p.add_argument("--alias", default=DEFAULT_ALIAS, metavar="TERM:HEARD",
+                   help="ALIAS arm: configured term + the heard spelling it corrects "
+                        f"(default {DEFAULT_ALIAS}); decodes with hints ON and applies "
+                        "correct(right_closed=True). Replacements are never recognition "
+                        "evidence. An empty value disables the arm.")
     p.add_argument("--min-free-mib", type=int, default=3072,
                    help="preflight VRAM threshold (default 3072)")
     p.add_argument("--max-utterances", type=int, default=None,
@@ -1050,6 +1220,19 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     args.max_utterances = args.max_utterances or _DEFAULT_MAX_UTT
     if args.max_utterances > _MAX_UTT_CAP:
         p.error(f"--max-utterances above {_MAX_UTT_CAP} is the hard cap (runtime budget)")
+    # --alias TERM:HEARD -> (term, heard); an EMPTY value disables the arm; malformed input
+    # is a usage error (exit 2), never a runtime failure.
+    if args.alias == "":
+        args.alias = None
+    else:
+        parts = args.alias.split(":")
+        if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+            p.error("--alias must be TERM:HEARD (e.g. hyprland:Hyperland); "
+                    "an empty value disables the arm")
+        term, heard = parts[0].strip(), parts[1].strip()
+        if term.casefold() == heard.casefold():
+            p.error("--alias TERM and HEARD must differ (case-insensitive)")
+        args.alias = (term, heard)
     return args
 
 
@@ -1057,6 +1240,13 @@ def _print_table(utts: list[Utterance], hints: list[str], counts: dict) -> None:
     print(f"# T11c dry run — profile \"t11c\": {counts['terms']} terms, "
           f"rules_on={counts['rules_on']} rules_off={counts['rules_off']} "
           "(corrections: disabled (rules=0))")
+    if counts.get("alias") is not None:
+        term, heard = counts["alias"]
+        print(f"# alias arm: {term} <- {heard} (hints ON + corrections enabled via "
+              "correct(right_closed=True); deterministic replacements are NOT recognition "
+              "evidence)")
+    print(f"# record default: {DEFAULT_OUT / 't11c_results.md'} (gitignored; --out "
+          "overrides; no default copy)")
     print(f"# utterance set (n={len(utts)}); hints: {len(hints)} terms\n")
     print(f"{'uid':<8} {'category':<11} {'source':<16} derived terms | reference")
     for u in utts:
@@ -1083,7 +1273,7 @@ def _dispatch(args, scratch: Path) -> int:
         return 1
     if args.dry_run:
         # THE only mode that bypasses the preflight: no nvidia-smi, no heavy import, no record.
-        hints, counts = build_profile(scratch, terms)
+        hints, counts = build_profile(scratch, terms, alias=args.alias)
         utts = build_utterances(terms, args.max_utterances)
         _print_table(utts, hints, counts)
         return 0
