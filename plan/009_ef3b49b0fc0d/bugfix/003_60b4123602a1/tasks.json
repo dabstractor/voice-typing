@@ -361,7 +361,7 @@
               "type": "Task",
               "id": "P1.M4.T1",
               "title": "Vocabulary store module and correction engine",
-              "status": "Researching",
+              "status": "Complete",
               "description": "New stdlib-only voice_typing/vocabulary.py: XDG store with atomic locked writes, profiles and precedence, validation; plus the deterministic whole-word correction function.",
               "subtasks": [
                 {
@@ -383,7 +383,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T1.S2",
                   "title": "correct(): whole-word case-insensitive longest-match --instead-of corrections with the right-boundary rule",
-                  "status": "Researching",
+                  "status": "Complete",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T1.S1"
@@ -409,7 +409,7 @@
                   "type": "Subtask",
                   "id": "P1.M4.T2.S1",
                   "title": "voicectl vocab add|list|remove|use (daemon-less, exit 64 on usage, 1 on store errors)",
-                  "status": "Planned",
+                  "status": "Researching",
                   "story_points": 2,
                   "dependencies": [
                     "P1.M4.T1.S1",

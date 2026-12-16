@@ -55,6 +55,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
+from collections.abc import Iterable
+
 import fcntl
 
 SCHEMA_VERSION = 1
@@ -483,3 +485,80 @@ class VocabularyStore:
             except OSError:
                 pass
             raise
+
+
+# ---------------------------------------------------------------------------
+# Correction engine (P1.M4.T1.S2, PRD §4.11 / architecture contract 2)
+# ---------------------------------------------------------------------------
+
+
+def _fold_map(text: str) -> "tuple[str, list[int]]":
+    """Casefold `text` per CHARACTER, returning (folded, idx) where idx[p] is the ORIGINAL
+    index of the character that produced folded position p (idx[len(folded)] == len(text)).
+
+    Whole-string casefold changes length for some chars ('ß' -> 'ss'); slicing the original with
+    folded indices would desync. Per-character folding keeps a position-exact map.
+    """
+    folded_parts: "list[str]" = []
+    idx: "list[int]" = []
+    for i, ch in enumerate(text):
+        f = ch.casefold()
+        folded_parts.append(f)
+        idx.extend([i] * len(f))
+    idx.append(len(text))
+    return "".join(folded_parts), idx
+
+
+def _is_word_char(ch: str) -> bool:
+    """A word character per the §4.11 boundary rule: str.isalnum() or '_'."""
+    return ch.isalnum() or ch == "_"
+
+
+def correct(text: str, rules: "Iterable[Rule]", *, right_closed: bool) -> str:
+    """Rewrite user-taught 'heard' spellings to their preferred terms (PRD §4.11).
+
+    Whole words/phrases only (never substrings); case-insensitive via casefold; the user's exact
+    stored casing is emitted; surrounding punctuation is preserved; the longest applicable match
+    wins at each position; each occurrence is replaced once and the output is never re-scanned
+    (no chaining). Boundary = text start/end or a char that is not (str.isalnum() or '_').
+
+    right_closed: True when `text` ends at a known boundary (a final's utterance end) — a match
+    ending at text end qualifies. False for a live partial — a match ending at text end WAITS
+    until its right neighbour is known; only a real non-word right neighbour qualifies.
+
+    Pure: no I/O, no Unicode normalisation. Returns `text` unchanged when empty or no live rule.
+    """
+    if not text:
+        return text
+    live = [r for r in rules if r.heard.casefold()]
+    if not live:
+        return text
+    folded, idx = _fold_map(text)
+    n = len(folded)
+    # Longest heard first; do not rely on the caller's ordering. Term emitted verbatim.
+    order = sorted(live, key=lambda r: (-len(r.heard.casefold()), r.heard.casefold()))
+    out: "list[str]" = []
+    pos = 0
+    while pos < n:
+        hit = None
+        if pos == 0 or not _is_word_char(text[idx[pos - 1]]):       # left boundary
+            for rule in order:
+                heard = rule.heard.casefold()
+                if not folded.startswith(heard, pos):
+                    continue
+                end = pos + len(heard)
+                if end < n:
+                    if _is_word_char(text[idx[end]]):
+                        continue                                        # word char → not a boundary
+                elif not right_closed:
+                    continue                                            # text end, boundary unknown
+                hit = (rule, end)
+                break
+        if hit is None:
+            ch = text[idx[pos]]                                        # copy ONE original char
+            out.append(ch)
+            pos += len(ch.casefold())
+        else:
+            out.append(hit[0].term)                                    # user's exact casing
+            pos = hit[1]                                               # jump past; never re-scan
+    return "".join(out)
