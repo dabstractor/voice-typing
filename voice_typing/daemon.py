@@ -192,7 +192,7 @@ import voice_typing.ducking_heal as ducking_heal  # crash-safety heal (P1.M2.T3.
 # P1.M4.T2.S2 (PRD §4.11): the personal-vocabulary store — ControlServer re-validates the
 # request field "vocab" BEFORE any arm state change (architecture contract 6). Stdlib-only
 # module (json/os/tempfile/pathlib/fcntl): the import-purity rule holds, no torch/RealtimeSTT.
-from voice_typing.vocabulary import VocabularyError, default_store
+from voice_typing.vocabulary import VocabularyError, correct, default_store
 
 if TYPE_CHECKING:
     # Type hint only — never executed at runtime, so importing daemon.py is safe even while
@@ -2640,6 +2640,17 @@ class VoiceTypingDaemon:
         P1.M1.T4.S4: for a native session this hook is lifecycle-only — it returns right
         after the gate (partials never reach the stream engine, recovery or latency; the
         paired 'speech' event drives _touch_speech for the idle clock).
+
+        P1.M4.T4.S1 (PRD §4.11 contract 5): the partial is CORRECTED before it reaches the
+        engine — `correct(text, self._vocab.rules, right_closed=False)` immediately before
+        `on_partial`, AFTER every native return (native preview stays raw; block mode mirrors
+        the corrected text). Ordering is the whole contract: the displayed tail is always a
+        corrected partial, so the engine's minimal-edit diff compares corrected-vs-displayed
+        (never raw-vs-corrected) and the vocabulary rewrite lands in ONE minimal edit at the
+        moment the right boundary is known — right_closed=False makes a match ending at text
+        end WAIT (an incomplete 'Hyperlan' is never rewritten). `correct` is pure and runs on
+        this reader thread; it is NEVER called from the stop/drain/cancel paths, so a tail
+        left by immediate stop is never rewritten.
         """
         if (
             not self._listening.is_set()
@@ -2658,6 +2669,13 @@ class VoiceTypingDaemon:
         if self._native_ended_gate:  # validation Issue 1: a straggler partial of an ENDED
             return  # native session (fence-cleared→_disarm window) must not mirror into
         #   the generic stream engine — same race window as on_final's gate above.
+        # PRD §4.11 contract 5 (P1.M4.T4.S1): correct BEFORE the diff (see docstring).
+        # getattr guard: duck-typed test daemons never run __init__ (self._vocab may be
+        # absent); _VocabSession.rules defaults to []. No I/O, no locks, no text logging.
+        rules = getattr(self, "_vocab", None)
+        text = correct(
+            text, rules.rules if rules is not None else [], right_closed=False
+        )
         self._stream.on_partial(text)
         # P1.M6.T2.S2 (R.6): the engine tail is now current — newest visible fragment wins.
         # Defensive getattr (the _pending_tail_len seam style): minimal stream doubles in the
