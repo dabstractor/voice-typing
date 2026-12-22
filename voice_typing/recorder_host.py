@@ -318,6 +318,7 @@ class RecorderHost:
         # drops the cancelled utterance. Spawn-context (same as the Process) like _abort_event.
         self._cancel_event: Any = ctx.Event()
         self._proc: Any = None
+        self._strata_watcher: threading.Thread | None = None
         # Single-flight lock for stop(): serializes concurrent callers (SIGTERM signal thread +
         # main-thread finally both reach host.stop()) so exactly ONE join+killpg teardown runs; the
         # 2nd caller blocks on the lock, then sees _proc is None and no-ops. See stop() (bugfix
@@ -480,7 +481,18 @@ class RecorderHost:
         self._generation += 1
         self._prime_ack = None
         self._prime_evt.clear()
-        self._proc.start()
+        strata = os.environ.get("VOICE_TYPING_STRATA")
+        if strata and not self._force_cpu and self._cfg.asr.device == "cuda":
+            from voice_typing.strata_vram import start_recorder
+
+            try:
+                self._strata_watcher = start_recorder(self._proc, strata)
+            except Exception:
+                if self._proc.pid is None:
+                    self._proc = None  # stop() cannot join a never-started process
+                raise
+        else:
+            self._proc.start()
         # Reader thread dispatches events -> never block the daemon main loop. daemon=True so it
         # never blocks daemon shutdown.
         self._reader = threading.Thread(
@@ -763,6 +775,9 @@ class RecorderHost:
                 self._proc.join(timeout=2.0)
             self._dead = True
             self._proc = None
+            # Let a normal daemon shutdown finish the bounded cache return.
+            if self._strata_watcher is not None:
+                self._strata_watcher.join(timeout=2.0)
 
     # --- internals ---
 

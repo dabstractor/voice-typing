@@ -3133,16 +3133,27 @@ def test_main_is_callable():
 # ===========================================================================
 
 
-def _install_fake_pyaudio(monkeypatch, *, device_input_channels):
+def _install_fake_pyaudio(
+    monkeypatch, *, device_input_channels, capture_fails=False, open_blocks_for=0.0
+):
     """Install a fake 'pyaudio' module in sys.modules; _probe_mic's `import pyaudio` binds to it.
 
     device_input_channels: list of maxInputChannels per device index (the probe keeps those >0).
+    capture_fails: open() of the default input raises, as PortAudio does when nothing will route.
+    open_blocks_for: seconds open() sleeps first, to model a wedged audio stack.
     """
 
     class _Dev(dict):
         pass
 
-    devices = [_Dev(maxInputChannels=ch) for ch in device_input_channels]
+    devices = [_Dev(maxInputChannels=ch, defaultSampleRate=48000) for ch in device_input_channels]
+
+    class _Stream:
+        def read(self, frames, exception_on_overflow=True):
+            return b"\0\0" * frames
+
+        def close(self):
+            pass
 
     class _PA:
         def get_device_count(self):
@@ -3151,10 +3162,23 @@ def _install_fake_pyaudio(monkeypatch, *, device_input_channels):
         def get_device_info_by_index(self, i):
             return devices[i]
 
+        def get_default_input_device_info(self):
+            for i, dev in enumerate(devices):
+                if dev["maxInputChannels"] > 0:
+                    return _Dev(index=i, **dev)
+            raise OSError("No default input device")
+
+        def open(self, **kwargs):
+            if open_blocks_for:
+                _time.sleep(open_blocks_for)
+            if capture_fails:
+                raise OSError(-9999, "Unanticipated host error")
+            return _Stream()
+
         def terminate(self):
             pass
 
-    fake = type("M", (), {"PyAudio": _PA})
+    fake = type("M", (), {"PyAudio": _PA, "paInt16": 8})
     monkeypatch.setitem(sys.modules, "pyaudio", fake)
     return fake
 
@@ -3175,6 +3199,27 @@ def test_probe_mic_fails_when_no_input_devices(tmp_path, monkeypatch):
     d, *_ = _make_daemon()
     ok, err = d._probe_mic()
     assert ok is False and isinstance(err, str) and err
+
+
+def test_probe_mic_unavailable_when_default_input_will_not_capture(monkeypatch):
+    # 2026-12-21: the default mic was unplugged. Every remaining source enumerated fine, but
+    # WirePlumber routed nothing to it ('no target node available') and each open failed --
+    # which used to be reported as 'mic: ok'.
+    _install_fake_pyaudio(monkeypatch, device_input_channels=[0, 2, 0], capture_fails=True)
+    d, *_ = _make_daemon()
+    ok, err = d._probe_mic()
+    assert ok is False and err == (
+        "default input device 1 will not capture ([Errno -9999] Unanticipated host error)"
+    )
+
+
+def test_probe_mic_reports_a_wedged_capture_without_waiting(monkeypatch):
+    # A blocked PortAudio open must not hold self._lock: bounded join, degraded, never raises.
+    _install_fake_pyaudio(monkeypatch, device_input_channels=[2], open_blocks_for=0.5)
+    monkeypatch.setattr(daemon, "_MIC_CAPTURE_PROBE_TIMEOUT_S", 0.05)
+    d, *_ = _make_daemon()
+    ok, err = d._probe_mic()
+    assert ok is False and err == "default input device probe timed out after 0.05s"
 
 
 def test_probe_mic_raises_when_pyaudio_unavailable(monkeypatch):

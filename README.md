@@ -876,6 +876,34 @@ under a lock, so the SIGTERM signal-handler thread and the main-thread `finally`
 block no longer race a second, parallel teardown (that double-teardown was what blew
 the 15 s budget on `systemctl stop` while armed).
 
+### Sharing CUDA memory with a local Strata server (optional)
+
+Strata's `--vram-elastic` enables resizing, but it doesn't detect Whisper's
+allocations. To borrow expert-cache space only while Whisper is resident, add a
+`systemctl --user edit voice-typing` drop-in (use the IPv4 address and port
+Strata actually listens on, on this same machine):
+
+```ini
+[Service]
+Environment=VOICE_TYPING_STRATA=127.0.0.1:31490
+Environment=VOICE_TYPING_STRATA_RESERVE_MIB=1536
+```
+
+In `[asr]`, try `lite_model = "small.en"`, `device = "cuda"`,
+`compute_type = "int8_float16"` and `auto_unload_idle_seconds = 5.0`. Restart
+`voice-typing` after editing. Shorter idle time gives the cache back sooner but
+makes the next arm cold. The target (default 1536 MiB) is **total free memory**,
+not memory added to Strata's baseline; cache segments limit its precision.
+
+On cold load, the daemon posts only `reserve_mib` to local `/v1/vram`. On recorder
+exit it sends `null` to restore Strata's startup reserve. This assumes one cache
+manager. A stopped server needs no handoff. A busy server resizes between requests;
+if it doesn't answer in five seconds, the arm fails and a reset is requested.
+Check the `Strata VRAM` journal lines for actual free memory and expert slots. Strata frees a
+target only down to its expert-cache floor, so it can report less than asked; the daemon then
+logs a `Strata VRAM shortfall` warning and loads anyway.
+Unset `VOICE_TYPING_STRATA` to disable the integration (the default).
+
 ## Running the tests
 
 The pytest suite is hermetic: daemon-constructing tests build against a fake media ducker via

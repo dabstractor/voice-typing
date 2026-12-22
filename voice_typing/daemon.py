@@ -3557,7 +3557,9 @@ class VoiceTypingDaemon:
         self._mic_probe_at = time.monotonic()  # stamp AFTER storing the result
 
     def _probe_mic(self) -> tuple[bool, str | None]:
-        """Lazy PyAudio probe: is at least one input device available? Returns (ok, error|None).
+        """Lazy PyAudio probe: is an input device present, and will the DEFAULT one capture?
+
+        Returns (ok, error|None).
 
         Mirrors RealtimeSTT's own AudioInputWorker device discovery (core/audio_input_worker.py:
         enumerate devices, keep those with maxInputChannels > 0). pyaudio is imported INSIDE this
@@ -3593,20 +3595,30 @@ class VoiceTypingDaemon:
                 os.close(_null_fd)
             os.close(_saved_stderr_fd)
             raise
+        settled, capture = True, (True, None)
         try:
             inputs = [
                 i
                 for i in range(pa.get_device_count())
                 if (pa.get_device_info_by_index(i).get("maxInputChannels") or 0) > 0
             ]
+            # Enumerating is not capturing: a source WirePlumber will not route to still lists
+            # here (2026-12-21: the default mic was unplugged, every remaining port read "not
+            # available", and each open failed with 'no target node available'). Prove it opens.
+            if inputs:
+                settled, capture = _probe_default_input_capture(
+                    pa, pyaudio, _MIC_CAPTURE_PROBE_TIMEOUT_S
+                )
         finally:
-            pa.terminate()
+            # A worker still blocked inside PortAudio must not have its interface yanked away.
+            if settled:
+                pa.terminate()
             # Restore stderr ASAP so nothing after the probe is silenced.
             os.dup2(_saved_stderr_fd, 2)
             os.close(_saved_stderr_fd)
         if not inputs:
             return False, "no PyAudio input devices available"
-        return True, None
+        return capture
 
     def _safe_abort(self) -> None:
         """Abort the recorder ONLY when a thread is blocked inside text() (validation Issue 1).
@@ -5737,6 +5749,66 @@ class VoiceTypingDaemon:
 _CONTEXT_MAX_BYTES: int = (
     4096  # §4.8.1 A: newest <= 4 KiB of pre-caret text (code-point boundary)
 )
+
+
+# How long the reachability probe may wait on ONE open of the default input. Generous for a
+# healthy stack (tens of ms); it exists so a wedged one cannot hold self._lock for long.
+_MIC_CAPTURE_PROBE_TIMEOUT_S = 2.0
+
+
+def _probe_default_input_capture(
+    pa: Any, pyaudio_module: Any, timeout: float
+) -> tuple[bool, tuple[bool, str | None]]:
+    """Open the DEFAULT input the way RealtimeSTT does (paInt16, mono; 16 kHz, then the device
+    rate) and read one chunk. Returns (settled, (ok, error)); settled=False means the worker is
+    still blocked inside PortAudio, so the caller must not terminate `pa` under it.
+
+    Runs on a helper thread with a bounded join: _probe_mic is called on the daemon main loop under
+    self._lock, and a hung audio stack must not stall the control socket (voicectl would time out).
+    """
+
+    outcome: list[tuple[bool, str | None]] = []
+
+    def _worker() -> None:
+        try:
+            index = pa.get_default_input_device_info()["index"]
+            device_rate = int(pa.get_device_info_by_index(index).get("defaultSampleRate") or 0)
+            rates = [16000]
+            if 0 < device_rate != 16000:
+                rates.append(device_rate)
+            failure: Exception | None = None
+            for rate in rates:
+                stream = None
+                try:
+                    stream = pa.open(
+                        format=pyaudio_module.paInt16,
+                        channels=1,
+                        rate=rate,
+                        input=True,
+                        frames_per_buffer=1024,
+                        input_device_index=index,
+                    )
+                    stream.read(1024, exception_on_overflow=False)
+                    outcome.append((True, None))
+                    return
+                except Exception as exc:  # this rate would not open or read
+                    failure = exc
+                finally:
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+            outcome.append((False, f"default input device {index} will not capture ({failure})"))
+        except Exception as exc:  # no default input, or PortAudio refused the device info
+            outcome.append((False, f"default input device unusable ({exc})"))
+
+    worker = threading.Thread(target=_worker, name="vt-mic-probe", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if not outcome:
+        return False, (False, f"default input device probe timed out after {timeout:g}s")
+    return True, outcome[0]
 
 
 def _normalize_context(text: object) -> str:

@@ -1217,6 +1217,11 @@ def _run_worker_and_drain(monkeypatch, *, partial_source, first_build_raises):
             raise RuntimeError("cuda boom")
         return rec
 
+    # The prompt probe runs before build_recorder. Never allocate real GPU
+    # memory or contact the model hub during this in-process unit test.
+    monkeypatch.setattr(daemon_mod.cuda_check, "resolve_device_and_models", dict)
+    monkeypatch.setattr(recorder_host, "_default_prompt_executor_factory",
+                        lambda *args: SimpleNamespace(warmup=lambda: None))
     monkeypatch.setattr(daemon_mod, "build_recorder", _fake_build)
     monkeypatch.setattr(recorder_host.os, "setsid", lambda: None)
 
